@@ -7,6 +7,7 @@ if (( $# != 1 )) || [[ ! -f "$1" ]]; then
 fi
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+artwork=waftmail-dmg.tiff
 mount_dir=$(hdiutil attach "$1" -readonly -nobrowse -noautoopen -plist | python3 -c '
 import plistlib
 import sys
@@ -27,7 +28,7 @@ fi
 
 if [[ ! -s "$mount_dir/.DS_Store" ]] ||
     ! LC_ALL=C grep -aFq 'backgroundImageAlias' "$mount_dir/.DS_Store" ||
-    ! cmp -s "$repo/src-tauri/installer/macos/waftmail-dmg.png" "$mount_dir/.background/waftmail-dmg.png"; then
+    ! cmp -s "$repo/src-tauri/installer/macos/$artwork" "$mount_dir/.background/$artwork"; then
   echo '::error::The branded disk image is missing its Finder layout or background.'
   exit 1
 fi

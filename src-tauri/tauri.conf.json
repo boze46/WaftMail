@@ -44,8 +44,8 @@
     ],
     "macOS": {
       "dmg": {
-        "background": "installer/macos/waftmail-dmg.png",
-        "windowSize": { "width": 680, "height": 404 },
+        "background": "installer/macos/waftmail-dmg.tiff",
+        "windowSize": { "width": 680, "height": 426 },
         "appPosition": { "x": 185, "y": 210 },
         "applicationFolderPosition": { "x": 495, "y": 210 }
       }
