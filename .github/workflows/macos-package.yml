@@ -80,4 +80,4 @@ jobs:
             target/aarch64-apple-darwin/release/bundle/dmg/Waft_*_aarch64.dmg
             target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

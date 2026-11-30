@@ -89,7 +89,7 @@ jobs:
           name: windows-x64-test-installer
           path: src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   verify:
     name: verify

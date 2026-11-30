@@ -199,7 +199,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.installers }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   publish:
     name: Publish the verified installers to Releases

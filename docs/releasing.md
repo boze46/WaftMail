@@ -30,4 +30,6 @@ Windows 当前生成未签名的 x64 NSIS 安装包，发布说明会注明这�
 3. **Desktop release** 校验标签和 CI 后并行构建三个平台。macOS 对最终 DMG 做公证、附票据并运行 Gatekeeper 校验。Windows 验证 NSIS 安装、启动和卸载。Linux 验证 DEB 安装、卸载及两个格式在虚拟显示器中的启动。工作流把四个安装包、`SHA256SUMS.txt` 和 `LICENSE` 上传到同一版本，核对附件后自动公开。
 4. 下载安装包，对比 SHA-256。macOS 可以运行 `shasum -a 256 -c SHA256SUMS.txt`，Windows 可以用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Waft_0.1.0_x64-setup.exe`。按 [发布候选验收](testing.md#发布候选验收) 复核真实桌面和测试邮箱场景。
 
-构建或签名失败时，查看对应平台日志。基础设施故障可以重跑原任务，代码修复需要通过新的 CI 并按版本管理发布。工作流可以补齐自身留下的草稿，已有公开版本使用新标签发修订。
+各工作流上传到 Actions 的临时产物在上传后保留 1 天。正式安装包从 GitHub Releases 下载。
+
+构建或签名失败时，查看对应平台日志。基础设施故障可以重跑原任务，代码修复需要通过新的 CI 并按版本管理发布。补传发布附件时，可在各平台的临时产物到期前通过 `resume_run` 复用已验证的安装包，产物到期后需重新打包。工作流可以补齐自身留下的草稿，已有公开版本使用新标签发修订。
