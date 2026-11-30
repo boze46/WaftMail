@@ -236,6 +236,8 @@ export interface SyncStatusPayload {
   state: "idle" | "syncing" | "error";
   detail: string;
   pendingOpsCount: number;
+  /** The detail describes paused actions that the user resolves in Settings > Accounts. */
+  needsReview?: boolean;
 }
 
 export interface SyncDataChange {

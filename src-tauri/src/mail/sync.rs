@@ -44,6 +44,17 @@ pub(crate) async fn auth_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
 }
 
 fn emit_status(app: &AppHandle, account_id: &str, state: &str, detail: String, pending: i64) {
+    send_status(app, account_id, state, detail, pending, false);
+}
+
+fn send_status(
+    app: &AppHandle,
+    account_id: &str,
+    state: &str,
+    detail: String,
+    pending: i64,
+    needs_review: bool,
+) {
     let _ = app.emit(
         "waftmail://sync-status",
         SyncStatusPayload {
@@ -51,8 +62,54 @@ fn emit_status(app: &AppHandle, account_id: &str, state: &str, detail: String, p
             state: state.into(),
             detail,
             pending_ops_count: pending,
+            needs_review,
         },
     );
+}
+
+const MISSING_TARGET: &str = "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。";
+
+/// Failures that stop an operation until the user looks at it; retrying alone cannot help.
+fn is_review_reason(error: &str) -> bool {
+    [
+        imap::MOVE_OUTCOME_UNKNOWN,
+        imap::MOVE_UNSUPPORTED,
+        imap::MOVE_TARGET_UNCLEAR,
+        imap::ARCHIVE_CREATE_FAILED,
+        imap::CHANGED_FOLDER,
+        MISSING_TARGET,
+    ]
+    .contains(&error)
+}
+
+/// What keeps the account from being up to date, in the words the window shows. Operations
+/// paused for the user are counted with their reason, so the window can send the user to
+/// settings instead of offering a retry that would skip them again.
+pub(crate) fn problem_detail(
+    db: &Database,
+    account_id: &str,
+    error: Option<String>,
+    pending: i64,
+) -> (String, bool) {
+    let review = db.review_summary(account_id).ok().flatten();
+    match (error, review) {
+        (Some(error), _) if !is_review_reason(&error) => (error, false),
+        (_, Some((count, reason))) => (format!("有 {count} 项邮件操作需要你处理：{reason}"), true),
+        (Some(error), None) => (error, false),
+        (None, None) => (format!("仍有 {pending} 项远端操作等待确认或重试"), false),
+    }
+}
+
+fn emit_problem(
+    app: &AppHandle,
+    db: &Database,
+    account_id: &str,
+    error: Option<String>,
+    pending: i64,
+) -> String {
+    let (detail, needs_review) = problem_detail(db, account_id, error, pending);
+    send_status(app, account_id, "error", detail.clone(), pending, needs_review);
+    detail
 }
 
 fn emit_data_changes(app: &AppHandle, db: &Database) {
@@ -209,7 +266,7 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         }
         Ok(()) => {}
         Err(e) => {
-            emit_status(app, account_id, "error", e.clone(), pending);
+            emit_problem(app, db, account_id, Some(e.clone()), pending);
         }
     }
     emit_data_changes(app, db);
@@ -334,13 +391,7 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
             );
             Ok(cnt)
         }
-        result => {
-            let err = result
-                .err()
-                .unwrap_or_else(|| format!("仍有 {after_pending} 项远端操作等待确认或重试"));
-            emit_status(app, account_id, "error", err.clone(), after_pending);
-            Err(err)
-        }
+        result => Err(emit_problem(app, db, account_id, result.err(), after_pending)),
     };
     // Publish unannounced commits even if the provider failed partway through the sync.
     emit_data_changes(app, db);
@@ -381,8 +432,6 @@ async fn drain_batch(
         if failed_slots.contains(&op.slot_key) {
             continue;
         }
-        const MISSING_TARGET: &str =
-            "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。";
         let mut move_started = false;
         let res = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             let payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json)
@@ -447,6 +496,7 @@ async fn drain_batch(
                         imap::apply_imap_action(
                             live,
                             db,
+                            &account.id,
                             &op.op_id,
                             &payload,
                             dest.as_deref(),
@@ -475,11 +525,7 @@ async fn drain_batch(
                 } else {
                     e
                 };
-                if matches!(
-                    e.as_str(),
-                    imap::MOVE_OUTCOME_UNKNOWN | imap::MOVE_UNSUPPORTED
-                        | imap::MOVE_TARGET_UNCLEAR | imap::CHANGED_FOLDER | MISSING_TARGET
-                ) {
+                if is_review_reason(&e) {
                     db.mark_op_for_review(&op.op_id, &e)?;
                 } else {
                     db.fail_pending_op(&op.op_id, &e)?;

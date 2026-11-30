@@ -2078,6 +2078,19 @@ impl Database {
         Ok(changed > 0)
     }
 
+    /// How many of the account's operations wait for the user, and why the oldest one stopped.
+    pub fn review_summary(&self, account_id: &str) -> Result<Option<(i64, String)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT COUNT(*) OVER (), COALESCE(last_error, '') FROM pending_ops
+             WHERE account_id=?1 AND state='review' ORDER BY seq LIMIT 1",
+            [account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
     pub fn sync_review_items(&self) -> Result<Vec<crate::models::SyncReviewItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt=conn.prepare("SELECT p.op_id,p.account_id,COALESCE(t.subject,'原邮件已变更'),

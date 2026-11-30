@@ -448,6 +448,9 @@ pub struct SyncStatusPayload {
     pub state: String, // "idle" | "syncing" | "error"
     pub detail: String,
     pub pending_ops_count: i64,
+    /// The detail describes paused operations that only the user can resolve in settings.
+    #[serde(default)]
+    pub needs_review: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

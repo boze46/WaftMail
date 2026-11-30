@@ -769,5 +769,14 @@
   "上一步": "Retour",
   "跳过引导": "Passer la visite",
   "稍后再说": "Plus tard",
-  "第 {0} 步，共 {1} 步": "Étape {0} sur {1}"
+  "第 {0} 步，共 {1} 步": "Étape {0} sur {1}",
+  "有 {0} 项邮件操作需要你处理：{1}": "{0} actions sur les e-mails nécessitent votre attention : {1}",
+  "去处理": "Vérifier",
+  "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。": "Le serveur de messagerie n'a pas de dossier d'archive et sa création a échoué. L'archivage est suspendu.",
+  "IMAP 创建归档文件夹超时": "Délai dépassé lors de la création du dossier d'archive IMAP",
+  "无法确认唯一的系统文件夹，移动已暂停。": "Impossible d'identifier un seul dossier système correspondant. Le déplacement est suspendu.",
+  "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。": "Cette boîte ne permet pas encore de déplacer les e-mails en toute sécurité. Utilisez sa version web.",
+  "移动结果未核实。请先检查原文件夹和目标文件夹，再处理这条操作。": "Le déplacement n'a pas pu être confirmé. Vérifiez les dossiers d'origine et de destination avant de traiter cette action.",
+  "邮件目录版本无法核实，旧操作已暂停。请在刷新后对目标邮件重新操作，并在设置的邮箱页关闭旧操作。": "La version du dossier n'a pas pu être vérifiée. L'ancienne action est suspendue. Actualisez, refaites l'action sur le message, puis ignorez l'ancienne action dans Réglages > Comptes.",
+  "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。": "Le dossier de destination a été supprimé. Choisissez un autre dossier, puis ignorez l'ancienne action dans Réglages > Comptes."
 }

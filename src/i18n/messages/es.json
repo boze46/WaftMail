@@ -769,5 +769,14 @@
   "上一步": "Atrás",
   "跳过引导": "Omitir la visita",
   "稍后再说": "Ahora no",
-  "第 {0} 步，共 {1} 步": "Paso {0} de {1}"
+  "第 {0} 步，共 {1} 步": "Paso {0} de {1}",
+  "有 {0} 项邮件操作需要你处理：{1}": "{0} acciones de correo requieren tu atención: {1}",
+  "去处理": "Revisar",
+  "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。": "El servidor de correo no tiene carpeta de archivo y no se pudo crear, así que el archivado está en pausa.",
+  "IMAP 创建归档文件夹超时": "Se agotó el tiempo al crear la carpeta de archivo por IMAP",
+  "无法确认唯一的系统文件夹，移动已暂停。": "No se pudo identificar una única carpeta del sistema, así que el movimiento está en pausa.",
+  "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。": "Este buzón aún no permite mover correos de forma segura. Usa su versión web.",
+  "移动结果未核实。请先检查原文件夹和目标文件夹，再处理这条操作。": "No se pudo confirmar el movimiento. Revisa las carpetas de origen y destino antes de resolver esta acción.",
+  "邮件目录版本无法核实，旧操作已暂停。请在刷新后对目标邮件重新操作，并在设置的邮箱页关闭旧操作。": "No se pudo verificar la versión de la carpeta, así que la acción anterior está en pausa. Actualiza, repite la acción en el mensaje y descarta la acción anterior en Ajustes > Cuentas.",
+  "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。": "Se eliminó la carpeta de destino. Elige otra carpeta y descarta la acción anterior en Ajustes > Cuentas."
 }

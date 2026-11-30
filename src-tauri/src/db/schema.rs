@@ -296,6 +296,26 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         )?;
         tx.commit()?;
     }
+    upgrade_to_v5(conn)?;
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 6 {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 6 {
+            // Archiving on a server without an archive folder used to stop before any mail
+            // moved. Waftmail now creates the folder, so those paused archives run once more.
+            tx.execute(
+                "UPDATE pending_ops SET state='pending', next_attempt_at=0
+                 WHERE state='review' AND last_error=?1
+                   AND json_extract(payload_json, '$.action')='archive'",
+                ["无法确认唯一的系统文件夹，移动已暂停。"],
+            )?;
+            tx.pragma_update(None, "user_version", 6)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn upgrade_to_v5(conn: &Connection) -> rusqlite::Result<()> {
     if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 5 {
         return Ok(());
     }

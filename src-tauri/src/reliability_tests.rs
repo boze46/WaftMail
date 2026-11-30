@@ -1840,3 +1840,225 @@ async fn same_mail_corpus_across_gmail_outlook_and_imap() {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+/// A scripted IMAP server for a mailbox without an archive folder, modelled on QQ Mail.
+/// A created folder lands under `parent` when one is given, the way some providers file new
+/// folders. `exists` starts the server with that folder already there. Returns the client
+/// side and the commands the server received.
+fn archive_server(
+    parent: Option<&'static str>,
+    accept_create: bool,
+    exists: bool,
+) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (client, wire) = tokio::io::duplex(64 * 1024);
+    let task = tokio::spawn(async move {
+        let (read, mut write) = tokio::io::split(wire);
+        let mut lines = BufReader::new(read).lines();
+        let archive = parent.map_or("Archive".to_string(), |p| format!("{p}/Archive"));
+        let mut created = exists;
+        let mut commands = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let (tag, cmd) = line.split_once(' ').unwrap();
+            commands.push(cmd.to_owned());
+            let mut reply = String::new();
+            let mut status = "OK done";
+            if cmd.starts_with("LIST ") {
+                let names = [
+                    "INBOX",
+                    "Sent Messages",
+                    "Drafts",
+                    "Deleted Messages",
+                    "Junk",
+                    "&UXZO1mWHTvZZOQ-/&bNVfi1tYaGM-",
+                ];
+                for name in names.into_iter().chain(created.then_some(archive.as_str())) {
+                    reply += &format!("* LIST (\\HasNoChildren) \"/\" \"{name}\"\r\n");
+                }
+            } else if cmd.starts_with("CREATE ") {
+                if accept_create && !created {
+                    created = true;
+                } else {
+                    status = "NO [ALREADYEXISTS] not allowed";
+                }
+            } else if cmd == "CAPABILITY" {
+                reply.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n");
+            } else if cmd.starts_with("SELECT ") || cmd.starts_with("EXAMINE ") {
+                reply.push_str("* 0 EXISTS\r\n* OK [UIDVALIDITY 10] epoch\r\n* OK [UIDNEXT 9] next\r\n");
+            } else if cmd.starts_with("LOGOUT") {
+                reply.push_str("* BYE bye\r\n");
+            }
+            reply += &format!("{tag} {status}\r\n");
+            write.write_all(reply.as_bytes()).await.unwrap();
+            if cmd.starts_with("LOGOUT") {
+                break;
+            }
+        }
+        commands
+    });
+    (Box::new(client), task)
+}
+
+async fn archive_session(stream: crate::mail::imap::BoxedStream) -> crate::mail::imap::ImapSession {
+    async_imap::Client::new(stream)
+        .login("reader", "fixture")
+        .await
+        .map_err(|(err, _)| err)
+        .unwrap()
+}
+
+fn inbox_message(db: &Database, a: &str, uid: i64, subject: &str) -> String {
+    let mut message = source(a, &format!("{a}:inbox"), 10, subject);
+    message.id = format!("{a}:inbox:10:{uid}");
+    message.provider_msg_id = Some(message.id.clone());
+    message.rfc_message_id = format!("<{subject}-{uid}@example.invalid>");
+    message.remote_uid = Some(uid);
+    db.upsert_message(message).unwrap()
+}
+
+fn queue_archive(db: &Database, thread: &str) -> (PendingOp, crate::db::MutationOpPayload) {
+    let op = db
+        .mutate_threads(&ThreadMutationRequest {
+            thread_ids: vec![thread.into()],
+            action: "archive".into(),
+            target_folder_id: None,
+            snooze_until: None,
+        })
+        .unwrap()
+        .remove(0);
+    let payload = serde_json::from_str(&op.payload_json).unwrap();
+    (op, payload)
+}
+
+#[tokio::test]
+async fn archiving_without_a_server_archive_folder_creates_one_and_keeps_using_it() {
+    use crate::mail::imap;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let parent = "&UXZO1mWHTvZZOQ-";
+    let filed = format!("{parent}/Archive");
+
+    // First archive: the server has no archive folder, so one is created and used.
+    let (first, first_payload) = queue_archive(&db, &inbox_message(&db, &a, 7, "first"));
+    let (second, second_payload) = queue_archive(&db, &inbox_message(&db, &a, 8, "second"));
+    let (stream, server) = archive_server(Some(parent), true, false);
+    let mut session = archive_session(stream).await;
+    let mut moves = imap::ImapMoveContext::default();
+    for (op, payload) in [(&first, &first_payload), (&second, &second_payload)] {
+        let mut started = false;
+        imap::apply_imap_action(&mut session, &db, &a, &op.op_id, payload, None, &mut moves, &mut started)
+            .await
+            .unwrap();
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    drop(session);
+    let commands = server.await.unwrap();
+    // The second operation in the same run reuses the folder instead of creating another.
+    assert_eq!(commands.iter().filter(|c| c.starts_with("CREATE ")).count(), 1, "{commands:?}");
+    assert!(commands.contains(&"CREATE \"Archive\"".to_string()), "{commands:?}");
+    assert!(commands.contains(&format!("SUBSCRIBE \"{filed}\"")), "{commands:?}");
+    assert!(commands.contains(&format!("UID MOVE 7 \"{filed}\"")), "{commands:?}");
+    assert!(commands.contains(&format!("UID MOVE 8 \"{filed}\"")), "{commands:?}");
+
+    // Later runs find the folder they created, and the folder sync shows it as the archive.
+    let (third, third_payload) = queue_archive(&db, &inbox_message(&db, &a, 9, "third"));
+    let (stream, server) = archive_server(Some(parent), false, true);
+    let mut session = archive_session(stream).await;
+    let mut moves = imap::ImapMoveContext::default();
+    let mut started = false;
+    imap::apply_imap_action(&mut session, &db, &a, &third.op_id, &third_payload, None, &mut moves, &mut started)
+        .await
+        .unwrap();
+    db.complete_pending_op(&third.op_id).unwrap();
+    let config = db.get_account(&a).unwrap().unwrap().server_config;
+    let dir = scratch();
+    imap::sync_imap_account(Some(session), &db, &a, "reader@example.invalid", &config, "", false, &dir)
+        .await
+        .unwrap();
+    let commands = server.await.unwrap();
+    assert!(commands.iter().all(|c| !c.starts_with("CREATE ")), "{commands:?}");
+    assert!(commands.contains(&format!("UID MOVE 9 \"{filed}\"")), "{commands:?}");
+    let folder = db
+        .list_folders(Some(&a))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.remote_name == filed)
+        .unwrap();
+    assert_eq!((folder.role.as_str(), folder.name.as_str()), ("archive", "归档"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn archive_folder_created_at_the_top_level_is_recognised_by_its_name() {
+    use crate::mail::imap;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let (op, payload) = queue_archive(&db, &inbox_message(&db, &a, 7, "first"));
+    let (stream, server) = archive_server(None, true, false);
+    let mut session = archive_session(stream).await;
+    let mut moves = imap::ImapMoveContext::default();
+    let mut started = false;
+    imap::apply_imap_action(&mut session, &db, &a, &op.op_id, &payload, None, &mut moves, &mut started)
+        .await
+        .unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(commands.contains(&"CREATE \"Archive\"".to_string()), "{commands:?}");
+    assert!(commands.contains(&"SUBSCRIBE \"Archive\"".to_string()), "{commands:?}");
+    assert!(commands.contains(&"UID MOVE 7 \"Archive\"".to_string()), "{commands:?}");
+    // Its name already marks it as the archive; nothing extra is remembered for it.
+    assert_eq!(db.get_sync_cursor(&a, "imap_created_archive").unwrap(), None);
+}
+
+#[tokio::test]
+async fn archive_folder_creation_refused_pauses_for_the_user_without_moving_mail() {
+    use crate::mail::imap;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let (op, payload) = queue_archive(&db, &inbox_message(&db, &a, 7, "first"));
+    let (stream, server) = archive_server(None, false, false);
+    let mut session = archive_session(stream).await;
+    let mut moves = imap::ImapMoveContext::default();
+    let mut started = false;
+    let result =
+        imap::apply_imap_action(&mut session, &db, &a, &op.op_id, &payload, None, &mut moves, &mut started).await;
+    drop(session);
+    let commands = server.await.unwrap();
+    assert_eq!(result.unwrap_err(), imap::ARCHIVE_CREATE_FAILED);
+    assert!(!started);
+    assert!(commands.iter().all(|c| !c.contains("MOVE")), "{commands:?}");
+
+    // The window names the paused operation and its reason instead of offering a retry.
+    db.mark_op_for_review(&op.op_id, imap::ARCHIVE_CREATE_FAILED).unwrap();
+    let detail = |error: Option<&str>| {
+        crate::mail::sync::problem_detail(&db, &a, error.map(str::to_owned), 1)
+    };
+    let paused = (format!("有 1 项邮件操作需要你处理：{}", imap::ARCHIVE_CREATE_FAILED), true);
+    assert_eq!(detail(None), paused);
+    assert_eq!(detail(Some(imap::ARCHIVE_CREATE_FAILED)), paused);
+    assert_eq!(detail(Some("网络不可用")), ("网络不可用".to_string(), false));
+    db.dismiss_review_op(&op.op_id).unwrap();
+    assert_eq!(detail(None), ("仍有 1 项远端操作等待确认或重试".to_string(), false));
+}
+
+#[test]
+fn upgrading_retries_archives_paused_before_any_mail_moved() {
+    let dir = scratch();
+    let path = dir.join("paused-archive.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let (unclear, _) = queue_archive(&db, &inbox_message(&db, &a, 7, "unclear"));
+    let (unknown, _) = queue_archive(&db, &inbox_message(&db, &a, 8, "unknown"));
+    db.mark_op_for_review(&unclear.op_id, crate::mail::imap::MOVE_TARGET_UNCLEAR).unwrap();
+    db.mark_op_for_review(&unknown.op_id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN).unwrap();
+    drop(db);
+    rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 5).unwrap();
+
+    let db = Database::open(&path).unwrap();
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.iter().map(|op| op.op_id.as_str()).collect::<Vec<_>>(), [unclear.op_id.as_str()]);
+    let review = db.sync_review_items().unwrap();
+    assert_eq!(review.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), [unknown.op_id.as_str()]);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}

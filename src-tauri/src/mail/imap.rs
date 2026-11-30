@@ -211,7 +211,7 @@ async fn sync_session(
 ) -> Result<usize, String> {
     let mut total_synced = 0_usize;
 
-    let mut remote_folders = list_remote_folders(&mut session).await?;
+    let mut remote_folders = account_folders(&mut session, db, account_id).await?;
 
     // Ensure INBOX is synced first, plus Sent / Archive / Drafts / Trash / Spam
     remote_folders.sort_by_key(|folder| match folder.role {
@@ -651,6 +651,11 @@ async fn move_uids(
 pub(crate) const CHANGED_FOLDER: &str = "邮件目录版本无法核实，旧操作已暂停。请在刷新后对目标邮件重新操作，并在设置的邮箱页关闭旧操作。";
 pub(crate) const MOVE_UNSUPPORTED: &str = "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。";
 pub(crate) const MOVE_TARGET_UNCLEAR: &str = "无法确认唯一的系统文件夹，移动已暂停。";
+pub(crate) const ARCHIVE_CREATE_FAILED: &str = "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。";
+/// Name of the folder created on servers that offer no archive folder of their own.
+const ARCHIVE_FOLDER_NAME: &str = "Archive";
+/// Remembers that folder per account: servers may file it under a parent of their choosing.
+const CREATED_ARCHIVE_SCOPE: &str = "imap_created_archive";
 pub(crate) const MOVE_OUTCOME_UNKNOWN: &str = "移动结果未核实。请先检查原文件夹和目标文件夹，再处理这条操作。";
 
 #[derive(Default)]
@@ -660,9 +665,11 @@ pub(crate) struct ImapMoveContext {
 }
 
 /// Applies one queued change on a logged-in session. Discard the session after an error.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_imap_action(
     session: &mut ImapSession,
     db: &Database,
+    account_id: &str,
     op_id: &str,
     payload: &MutationOpPayload,
     target: Option<&str>,
@@ -686,7 +693,12 @@ pub(crate) async fn apply_imap_action(
         "notSpam" | "unarchive" => Some("INBOX"),
         "trash" | "spam" | "archive" => {
             if moves.folders.is_none() {
-                moves.folders = Some(list_remote_folders(session).await?);
+                moves.folders = Some(account_folders(session, db, account_id).await?);
+            }
+            let has_archive = moves.folders.iter().flatten().any(|folder| folder.role == "archive");
+            if action == "archive" && !has_archive {
+                let before = moves.folders.take().unwrap_or_default();
+                moves.folders = Some(create_archive_folder(session, db, account_id, &before).await?);
             }
             let mut candidates = moves.folders.iter().flatten().filter(|folder| folder.role == action);
             let folder = candidates.next().ok_or(MOVE_TARGET_UNCLEAR)?;
@@ -817,6 +829,82 @@ async fn list_remote_folders(session: &mut ImapSession) -> Result<Vec<RemoteFold
     }
     resolve_folder_roles(&mut folders);
     Ok(folders)
+}
+
+/// The server's folders, with the archive folder Waftmail created earlier counted as such.
+async fn account_folders(
+    session: &mut ImapSession,
+    db: &Database,
+    account_id: &str,
+) -> Result<Vec<RemoteFolder>, String> {
+    let mut folders = list_remote_folders(session).await?;
+    let created = db.get_sync_cursor(account_id, CREATED_ARCHIVE_SCOPE)?;
+    adopt_created_archive(&mut folders, created.as_deref());
+    Ok(folders)
+}
+
+fn adopt_created_archive(folders: &mut [RemoteFolder], created: Option<&str>) {
+    let Some(created) = created else { return };
+    if folders.iter().any(|folder| folder.role == "archive") {
+        return;
+    }
+    if let Some(folder) = folders
+        .iter_mut()
+        .find(|folder| folder.remote_name == created && folder.role == "label")
+    {
+        folder.role = "archive";
+    }
+}
+
+/// Creates an archive folder on a server that has none, and returns the folder list with it.
+/// The server decides where the folder lands (some file new folders under a parent), so the
+/// folder that appeared is looked up in a fresh listing and remembered for later syncs.
+async fn create_archive_folder(
+    session: &mut ImapSession,
+    db: &Database,
+    account_id: &str,
+    before: &[RemoteFolder],
+) -> Result<Vec<RemoteFolder>, String> {
+    let created = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        session.create(ARCHIVE_FOLDER_NAME),
+    )
+    .await
+    .map_err(|_| "IMAP 创建归档文件夹超时")?;
+    let mut after = list_remote_folders(session).await?;
+    let remote_name = if let Some(folder) = after.iter().find(|folder| folder.role == "archive") {
+        // A top-level "Archive" is recognised by its name alone, as is one another client made.
+        if created.is_err() {
+            return Ok(after);
+        }
+        folder.remote_name.clone()
+    } else {
+        if created.is_err() {
+            return Err(ARCHIVE_CREATE_FAILED.into());
+        }
+        let mut appeared = after.iter_mut().filter(|folder| {
+            folder.role == "label"
+                && !before.iter().any(|old| old.remote_name == folder.remote_name)
+                && folder
+                    .decoded_name
+                    .rsplit(['/', '.'])
+                    .next()
+                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(ARCHIVE_FOLDER_NAME))
+        });
+        let (Some(folder), None) = (appeared.next(), appeared.next()) else {
+            return Err(ARCHIVE_CREATE_FAILED.into());
+        };
+        db.set_sync_cursor(account_id, CREATED_ARCHIVE_SCOPE, &folder.remote_name)?;
+        folder.role = "archive";
+        folder.remote_name.clone()
+    };
+    // Clients that show only subscribed folders should list it as well.
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        session.subscribe(&remote_name),
+    )
+    .await;
+    Ok(after)
 }
 
 fn resolve_folder_roles(folders: &mut [RemoteFolder]) {

@@ -983,7 +983,16 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const count = await api.syncAccount(accountId);
       toast.success(count > 0 ? uiText("已同步 {0} 封新邮件", count) : uiText("邮箱已是最新状态"));
     } catch (e) {
-      toast.error(uiDiagnostic(e));
+      // Paused actions are not retried by syncing again; point to where they are resolved.
+      const paused = Object.values(get().syncStatus).some(
+        (status) => status.state === "error" && status.needsReview
+      );
+      toast.error(uiDiagnostic(e), paused ? {
+        action: {
+          label: uiText("去处理"),
+          onClick: () => get().setSettingsOpen(true, "accounts"),
+        },
+      } : undefined);
     }
   },
 

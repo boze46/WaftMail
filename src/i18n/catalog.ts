@@ -41,7 +41,7 @@ export function translate(
     : pattern;
 }
 
-export function translateDiagnostic(language: UiLanguage, source: string) {
+export function translateDiagnostic(language: UiLanguage, source: string): string {
   if (language === DEFAULT_UI_LANGUAGE || !/\p{Script=Han}/u.test(source)) return source;
   const exact = translate(language, source);
   if (exact !== source) return exact;
@@ -50,13 +50,20 @@ export function translateDiagnostic(language: UiLanguage, source: string) {
     const match = pattern.exec(source);
     if (match) {
       const values: string[] = [];
-      indexes.forEach((index, position) => { values[index] = match[position + 1]; });
+      indexes.forEach((index, position) => {
+        values[index] = translateDiagnostic(language, match[position + 1]);
+      });
       return translate(language, key, values);
     }
   }
   const separator = source.search(/[:：]/);
   if (separator < 0) return source;
   const heading = source.slice(0, separator);
+  // A leading account address ("name@example.com: …") stays; the message after it is translated.
+  if (!/\p{Script=Han}/u.test(heading)) {
+    const rest = source.slice(separator + 1).trimStart();
+    return heading + ": " + translateDiagnostic(language, rest);
+  }
   const translated = translate(language, heading);
   return heading === translated
     ? source

@@ -489,6 +489,7 @@ export const MessageList = memo(function MessageList() {
     mutateThreads,
     updateSettings,
     syncNow,
+    setSettingsOpen,
   } = useWaftmailSelect(
     "threads",
     "hasMoreThreads",
@@ -511,7 +512,8 @@ export const MessageList = memo(function MessageList() {
     "clearSelection",
     "mutateThreads",
     "updateSettings",
-    "syncNow"
+    "syncNow",
+    "setSettingsOpen"
   );
 
   const parentRef = useRef<HTMLDivElement>(null);
@@ -989,15 +991,19 @@ export const MessageList = memo(function MessageList() {
                     : "text-[var(--waftmail-ink-3)]"
                 )}
               >
-                {(syncingEntry || errorEntry)?.detail}
+                {uiDiagnostic((syncingEntry || errorEntry)?.detail ?? "")}
               </span>
               {errorEntry && (
                 <button
                   type="button"
-                  onClick={() => void syncNow(errorEntry.accountId)}
+                  onClick={() =>
+                    errorEntry.needsReview
+                      ? setSettingsOpen(true, "accounts")
+                      : void syncNow(errorEntry.accountId)
+                  }
                   className="shrink-0 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                 >
-                  {uiText("重试")}
+                  {errorEntry.needsReview ? uiText("去处理") : uiText("重试")}
                 </button>
               )}
             </div>
