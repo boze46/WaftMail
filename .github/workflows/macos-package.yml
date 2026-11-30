@@ -14,7 +14,7 @@ jobs:
   package:
     name: Sign and notarize the Apple silicon DMG
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     environment: macos-release
     env:
