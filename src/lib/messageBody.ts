@@ -1,3 +1,4 @@
+import { uiText } from "@/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/tauri";
 import type { MessageBody, MessageDetail, SecurityAnalysis } from "@/types/mail";
@@ -18,7 +19,7 @@ function getBody(id: string, version: number): Promise<MessageBody> {
   const inFlight = pending.get(key);
   if (inFlight) return inFlight;
   const request = api.getMessageBody(id, version).then((body) => {
-    if (!body) throw new Error("邮件内容已更新，请刷新后重试");
+    if (!body) throw new Error(uiText("邮件内容已更新，请刷新后重试"));
     const bytes = 2 * (body.htmlBody.length + body.textBody.length +
       Object.values(body.inlinePreviews).reduce((sum, value) => sum + value.length, 0));
     if (bytes <= maxBytes) {

@@ -1,3 +1,5 @@
+import type { UiLanguage } from "@/i18n/languages";
+
 export type ProviderKind =
   | "gmail"
   | "outlook"
@@ -244,6 +246,7 @@ export interface SyncDataChange {
 }
 
 export interface AppSettings {
+  language: UiLanguage;
   theme: "system" | "light" | "dark";
   listDensity: "card" | "list";
   shortcutPreset: "modern" | "gmail";

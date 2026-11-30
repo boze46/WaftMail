@@ -786,6 +786,23 @@ fn normal_remote_images_are_enabled_by_default_and_saved_blocking_is_respected()
 }
 
 #[test]
+fn interface_language_defaults_for_legacy_settings_and_round_trips() {
+    let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("language");
+    legacy["theme"] = json!("dark");
+    let mut settings: AppSettings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(settings.language, "zh-CN");
+    assert_eq!(settings.theme, "dark");
+
+    let db = Database::open_in_memory().unwrap();
+    settings.language = "zh-Hant".into();
+    db.save_settings(&settings).unwrap();
+    let restored = db.get_settings().unwrap();
+    assert_eq!(restored.language, "zh-Hant");
+    assert_eq!(restored.theme, "dark");
+}
+
+#[test]
 fn upgrading_mailboxes_restores_automatic_images_after_the_old_blocking_migration() {
     let dir = scratch();
     let settings = AppSettings {

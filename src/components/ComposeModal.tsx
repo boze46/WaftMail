@@ -1,3 +1,4 @@
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
@@ -92,6 +93,7 @@ function draftFingerprint(req: ComposeRequest): string {
 }
 
 export function ComposeModal() {
+  useUiLanguage();
   const {
     compose: liveCompose,
     accounts,
@@ -152,7 +154,7 @@ export function ComposeModal() {
       TextStyle,
       Color,
       TextAlign.configure({ types: ["heading", "paragraph"] }),
-      Placeholder.configure({ placeholder: "输入正文内容…（支持 ⌘↩ 发送）" }),
+      Placeholder.configure({ placeholder: uiText("输入正文内容…（支持 ⌘↩ 发送）") }),
     ],
     content: compose.htmlBody || "",
     onUpdate: () => setRevision((n) => n + 1),
@@ -227,7 +229,7 @@ export function ComposeModal() {
       0
     );
     timer.current = window.setTimeout(
-      () => void persist(false).catch((e) => toast.error(String(e))),
+      () => void persist(false).catch((e) => toast.error(uiDiagnostic(e))),
       attachmentChars > 1_000_000 ? 1500 : 350
     );
     return () => window.clearTimeout(timer.current);
@@ -244,7 +246,7 @@ export function ComposeModal() {
       closeCompose();
       return true;
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
       return false;
     } finally {
       submitting.current = false;
@@ -270,7 +272,7 @@ export function ComposeModal() {
           if (!present.current) return;
           if (filesInProgress.current) {
             event.preventDefault();
-            toast.info("附件正在读取，请稍后关闭窗口");
+            toast.info(uiText("附件正在读取，请稍后关闭窗口"));
             return;
           }
           if (!dirty.current) return;
@@ -281,7 +283,7 @@ export function ComposeModal() {
             await persist(true);
             await win.destroy();
           } catch (e) {
-            toast.error(String(e));
+            toast.error(uiDiagnostic(e));
           }
         });
         if (stopped) off();
@@ -297,13 +299,13 @@ export function ComposeModal() {
 
   const runAiPolish = async (action: string, customInstruction = aiPrompt) => {
     if (!aiConfig?.enabled) {
-      toast.info("请先在「设置 → AI 助手」启用并配置模型");
+      toast.info(uiText("请先在「设置 → AI 助手」启用并配置模型"));
       setSettingsOpen(true, "ai");
       return;
     }
     const draftText = editor?.getText().trim() || "";
     if (!draftText && !customInstruction.trim()) {
-      toast.info("请先输入几句想法，或直接在下方输入 AI 协作指令");
+      toast.info(uiText("请先输入几句想法，或直接在下方输入 AI 协作指令"));
       return;
     }
     setAiBusy(true);
@@ -317,7 +319,7 @@ export function ComposeModal() {
       });
       setAiPreview(res);
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       setAiBusy(false);
     }
@@ -336,7 +338,7 @@ export function ComposeModal() {
     }
     setAiPreview(null);
     setAiPrompt("");
-    toast.success(mode === "replace" ? "已应用 AI 优化结果" : "已追加到正文末尾");
+    toast.success(mode === "replace" ? uiText("已应用 AI 优化结果") : uiText("已追加到正文末尾"));
   };
 
   useEffect(() => {
@@ -370,7 +372,7 @@ export function ComposeModal() {
     if (!files) return;
     for (const file of Array.from(files)) {
       if (file.size > 20 * 1024 * 1024) {
-        toast.error(`附件 ${file.name} 超过 20 MB 限制`);
+        toast.error(uiText("附件 {0} 超过 20 MB 限制", file.name));
         continue;
       }
       setReadingFiles((n) => n + 1);
@@ -393,7 +395,7 @@ export function ComposeModal() {
             setAttachments((prev) => [...prev, { ...base, dataBase64: b64 }]);
           }
         })
-        .catch(() => toast.error("附件读取失败，请重新选择"))
+        .catch(() => toast.error(uiText("附件读取失败，请重新选择")))
         .finally(() => setReadingFiles((n) => n - 1));
     }
   };
@@ -401,7 +403,7 @@ export function ComposeModal() {
   const handleSend = async () => {
     if (submitting.current || readingFiles) return;
     if (request.to.length + request.cc.length + request.bcc.length === 0) {
-      toast.error("请至少填写一位收件人");
+      toast.error(uiText("请至少填写一位收件人"));
       return;
     }
 
@@ -413,26 +415,26 @@ export function ComposeModal() {
       /(附件|attached|attachment|附上)/i.test(`${subject} ${textBody}`)
     ) {
       const ok = window.confirm(
-        "正文中似乎提到了“附件”，但您还没有添加任何文件，确定直接发送吗？"
+        uiText("正文中似乎提到了“附件”，但您还没有添加任何文件，确定直接发送吗？")
       );
       if (!ok) return;
     }
 
     if (!subject.trim()) {
-      const ok = window.confirm("邮件主题为空，确定发送吗？");
+      const ok = window.confirm(uiText("邮件主题为空，确定发送吗？"));
       if (!ok) return;
     }
 
     if (compose.mode === "reply" || compose.mode === "replyAll" || request.inReplyTo != null) {
       const rows = [
-        { label: "发件账号", value: accounts.find((a) => a.id === request.accountId)?.email ?? request.accountId },
-        { label: "收件人", value: request.to.join("\n") },
-        { label: "抄送", value: request.cc.join("\n") },
-        { label: "密送", value: request.bcc.join("\n") },
+        { label: uiText("发件账号"), value: accounts.find((a) => a.id === request.accountId)?.email ?? request.accountId },
+        { label: uiText("收件人"), value: request.to.join("\n") },
+        { label: uiText("抄送"), value: request.cc.join("\n") },
+        { label: uiText("密送"), value: request.bcc.join("\n") },
       ].filter((row) => row.value);
       const accepted = await confirmMailAction({
-        title: "确认回复收件人", reason: compose.replyNotice || "请核对下面的实际投递地址。",
-        rows, cancel: "返回编辑", accept: "确认发送",
+        title: uiText("确认回复收件人"), reason: compose.replyNotice || uiText("请核对下面的实际投递地址。"),
+        rows, cancel: uiText("返回编辑"), accept: uiText("确认发送"),
       });
       if (!accepted || !present.current) return;
     }
@@ -443,12 +445,12 @@ export function ComposeModal() {
       await saves.current.catch(() => undefined);
       await sendCompose({
         ...request,
-        subject: subject.trim() || "(无主题)",
+        subject: subject.trim() || uiText("(无主题)"),
         htmlBody,
         textBody,
       });
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       submitting.current = false;
       setSavingDraft(false);
@@ -462,11 +464,11 @@ export function ComposeModal() {
     window.clearTimeout(timer.current);
     try {
       await persist(true);
-      toast.success("已保存至草稿箱");
+      toast.success(uiText("已保存至草稿箱"));
       closeCompose();
-      void refreshAll().catch((e) => toast.error(String(e)));
+      void refreshAll().catch((e) => toast.error(uiDiagnostic(e)));
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       submitting.current = false;
       setSavingDraft(false);
@@ -502,15 +504,15 @@ export function ComposeModal() {
           <div className="h-11 px-4 flex items-center justify-between border-b border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-list-bg)]">
             <span className="text-[13px] font-semibold text-[var(--waftmail-ink)]">
               {compose.mode === "new"
-                ? "新邮件"
+                ? uiText("新邮件")
                 : compose.mode === "forward"
-                ? "转发邮件"
-                : "回复邮件"}
+                ? uiText("转发邮件")
+                : uiText("回复邮件")}
             </span>
             <div className="flex items-center gap-1">
               <PressButton
                 size="icon"
-                tooltip={liveCompose.fullscreen ? "还原窗口" : "全屏编辑"}
+                tooltip={liveCompose.fullscreen ? uiText("还原窗口") : uiText("全屏编辑")}
                 onClick={toggleComposeFullscreen}
               >
                 {liveCompose.fullscreen ? (
@@ -521,7 +523,7 @@ export function ComposeModal() {
               </PressButton>
               <PressButton
                 size="icon"
-                tooltip="关闭"
+                tooltip={uiText("关闭")}
                 onClick={() => void closeWithSave()}
               >
                 <X className="w-4 h-4" />
@@ -533,7 +535,7 @@ export function ComposeModal() {
           {/* Addressing Rows */}
           <div className="px-4 py-1.5 divide-y divide-[var(--waftmail-border-subtle)] border-b border-[var(--waftmail-border-subtle)] text-[12.5px]">
             <div className="flex items-center gap-2 py-1.5">
-              <span className="w-12 text-[var(--waftmail-ink-3)]">发件人</span>
+              <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("发件人")}</span>
               <Popover.Root open={fromPickerOpen} onOpenChange={setFromPickerOpen}>
                 <Popover.Trigger asChild>
                   <button
@@ -547,7 +549,7 @@ export function ComposeModal() {
                       <span className="truncate text-[var(--waftmail-ink)]">
                         {activeAccount
                           ? `${activeAccount.displayName} <${activeAccount.email}>`
-                          : "选择发件账号"}
+                          : uiText("选择发件账号")}
                       </span>
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)] shrink-0" />
@@ -589,7 +591,7 @@ export function ComposeModal() {
             </div>
 
             <div className="relative flex items-center gap-2 py-1.5">
-              <span className="w-12 text-[var(--waftmail-ink-3)]">收件人</span>
+              <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("收件人")}</span>
               <div className="flex-1 flex flex-wrap items-center gap-1">
                 <AnimatePresence initial={false}>
                   {toList.map((email) => (
@@ -631,7 +633,7 @@ export function ComposeModal() {
                       );
                     }
                   }}
-                  placeholder="输入邮箱并回车…"
+                  placeholder={uiText("输入邮箱并回车…")}
                   className="flex-1 min-w-[140px] bg-transparent text-[var(--waftmail-ink)] outline-none"
                 />
               </div>
@@ -642,7 +644,7 @@ export function ComposeModal() {
                     onClick={() => setShowCc(true)}
                     className="text-[11.5px] text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)]"
                   >
-                    抄送
+                    {uiText("抄送")}
                   </button>
                 )}
                 {!showBcc && (
@@ -651,7 +653,7 @@ export function ComposeModal() {
                     onClick={() => setShowBcc(true)}
                     className="text-[11.5px] text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)]"
                   >
-                    密送
+                    {uiText("密送")}
                   </button>
                 )}
               </div>
@@ -700,7 +702,7 @@ export function ComposeModal() {
                   className="overflow-hidden"
                 >
                   <div className="flex items-center gap-2 py-1.5">
-                    <span className="w-12 text-[var(--waftmail-ink-3)]">抄送</span>
+                    <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("抄送")}</span>
                     <div className="flex-1 flex flex-wrap items-center gap-1">
                       {ccList.map((email) => (
                         <span
@@ -738,7 +740,7 @@ export function ComposeModal() {
                             );
                           }
                         }}
-                        placeholder="抄送地址…"
+                        placeholder={uiText("抄送地址…")}
                         className="flex-1 bg-transparent text-[var(--waftmail-ink)] outline-none"
                       />
                     </div>
@@ -757,7 +759,7 @@ export function ComposeModal() {
                   className="overflow-hidden"
                 >
                   <div className="flex items-center gap-2 py-1.5">
-                    <span className="w-12 text-[var(--waftmail-ink-3)]">密送</span>
+                    <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("密送")}</span>
                     <div className="flex-1 flex flex-wrap items-center gap-1">
                       {bccList.map((email) => (
                         <span
@@ -795,7 +797,7 @@ export function ComposeModal() {
                             );
                           }
                         }}
-                        placeholder="密送地址…"
+                        placeholder={uiText("密送地址…")}
                         className="flex-1 bg-transparent text-[var(--waftmail-ink)] outline-none"
                       />
                     </div>
@@ -805,11 +807,11 @@ export function ComposeModal() {
             </AnimatePresence>
 
             <div className="flex items-center gap-2 py-1.5">
-              <span className="w-12 text-[var(--waftmail-ink-3)]">主题</span>
+              <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("主题")}</span>
               <input
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="邮件主题"
+                placeholder={uiText("邮件主题")}
                 className="flex-1 bg-transparent text-[13px] font-medium text-[var(--waftmail-ink)] outline-none"
               />
             </div>
@@ -870,7 +872,7 @@ export function ComposeModal() {
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--waftmail-ink)]">
                       <Sparkles className="w-3.5 h-3.5 text-[var(--waftmail-accent)]" />
-                      <span>AI 协同整理与润色</span>
+                      <span>{uiText("AI 协同整理与润色")}</span>
                     </div>
                     {!aiConfig?.enabled && (
                       <button
@@ -878,7 +880,7 @@ export function ComposeModal() {
                         onClick={() => setSettingsOpen(true, "ai")}
                         className="text-[11px] font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                       >
-                        配置 AI 模型 →
+                        {uiText("配置 AI 模型 →")}
                       </button>
                     )}
                   </div>
@@ -893,7 +895,7 @@ export function ComposeModal() {
                         onClick={() => void runAiPolish(act.id)}
                         className="rounded-full border border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-surface)] hover:bg-[var(--waftmail-wash-strong)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] transition-colors press-scale cursor-default disabled:opacity-50"
                       >
-                        {act.label}
+                        {uiText(act.label)}
                       </button>
                     ))}
                   </div>
@@ -911,7 +913,7 @@ export function ComposeModal() {
                       value={aiPrompt}
                       onChange={(e) => setAiPrompt(e.target.value)}
                       disabled={aiBusy}
-                      placeholder="告诉 AI 怎么一起改写，例如：语气更委婉，加上周五前给答复…"
+                      placeholder={uiText("告诉 AI 怎么一起改写，例如：语气更委婉，加上周五前给答复…")}
                       className="flex-1 bg-transparent text-[12px] text-[var(--waftmail-ink)] outline-none placeholder:text-[var(--waftmail-ink-3)]"
                     />
                     <PressButton
@@ -921,7 +923,7 @@ export function ComposeModal() {
                       disabled={aiBusy || !aiPrompt.trim()}
                       className="h-6 rounded-lg px-2.5 text-[11px]"
                     >
-                      {aiBusy ? "生成中…" : "执行"}
+                      {aiBusy ? uiText("生成中…") : uiText("执行")}
                     </PressButton>
                   </form>
 
@@ -945,13 +947,13 @@ export function ComposeModal() {
                             onClick={() => setAiPreview(null)}
                             className="text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] cursor-default"
                           >
-                            关闭预览
+                            {uiText("关闭预览")}
                           </button>
                         </div>
 
                         {aiPreview.revisedSubject && (
                           <div className="text-[11.5px] font-medium text-[var(--waftmail-ink)] bg-[var(--waftmail-wash)] rounded-md px-2 py-1">
-                            建议主题：{aiPreview.revisedSubject}
+                            {uiText("建议主题：{0}", aiPreview.revisedSubject)}
                           </div>
                         )}
 
@@ -962,18 +964,18 @@ export function ComposeModal() {
                         <div className="flex items-center justify-end gap-1.5 pt-1">
                           <PressButton
                             size="sm"
-                            onClick={() => void runAiPolish("custom", aiPrompt || "再换个说法润色")}
+                            onClick={() => void runAiPolish("custom", aiPrompt || uiText("再换个说法润色"))}
                             disabled={aiBusy}
                           >
                             <RotateCcw className="w-3 h-3" />
-                            <span>换一版</span>
+                            <span>{uiText("换一版")}</span>
                           </PressButton>
                           <PressButton
                             size="sm"
                             variant="subtle"
                             onClick={() => applyAiPreview("append")}
                           >
-                            追加到正文
+                            {uiText("追加到正文")}
                           </PressButton>
                           <PressButton
                             size="sm"
@@ -981,7 +983,7 @@ export function ComposeModal() {
                             onClick={() => applyAiPreview("replace")}
                           >
                             <Check className="w-3 h-3" />
-                            <span>采用替换</span>
+                            <span>{uiText("采用替换")}</span>
                           </PressButton>
                         </div>
                       </motion.div>
@@ -993,11 +995,11 @@ export function ComposeModal() {
           </AnimatePresence>
 
           {/* Formatting & Send Toolbar */}
-          <div className="px-3 py-2 border-t border-[var(--waftmail-border-subtle)] flex items-center justify-between gap-2 bg-[var(--waftmail-list-bg)]">
-            <div className="flex items-center gap-0.5">
+          <div className="px-3 py-2 border-t border-[var(--waftmail-border-subtle)] flex flex-wrap items-center gap-2 bg-[var(--waftmail-list-bg)]">
+            <div className="flex items-center gap-0.5 whitespace-nowrap">
               <PressButton
                 size="icon"
-                tooltip="粗体"
+                tooltip={uiText("粗体")}
                 aria-pressed={editor?.isActive("bold") ?? false}
                 onClick={() => editor?.chain().focus().toggleBold().run()}
                 className="aria-pressed:bg-[var(--waftmail-wash-strong)]"
@@ -1006,7 +1008,7 @@ export function ComposeModal() {
               </PressButton>
               <PressButton
                 size="icon"
-                tooltip="斜体"
+                tooltip={uiText("斜体")}
                 aria-pressed={editor?.isActive("italic") ?? false}
                 onClick={() => editor?.chain().focus().toggleItalic().run()}
                 className="aria-pressed:bg-[var(--waftmail-wash-strong)]"
@@ -1015,7 +1017,7 @@ export function ComposeModal() {
               </PressButton>
               <PressButton
                 size="icon"
-                tooltip="下划线"
+                tooltip={uiText("下划线")}
                 aria-pressed={editor?.isActive("underline") ?? false}
                 onClick={() => editor?.chain().focus().toggleUnderline().run()}
                 className="aria-pressed:bg-[var(--waftmail-wash-strong)]"
@@ -1024,7 +1026,7 @@ export function ComposeModal() {
               </PressButton>
               <PressButton
                 size="icon"
-                tooltip="项目符号列表"
+                tooltip={uiText("项目符号列表")}
                 aria-pressed={editor?.isActive("bulletList") ?? false}
                 onClick={() => editor?.chain().focus().toggleBulletList().run()}
                 className="aria-pressed:bg-[var(--waftmail-wash-strong)]"
@@ -1033,7 +1035,7 @@ export function ComposeModal() {
               </PressButton>
               <PressButton
                 size="icon"
-                tooltip="编号列表"
+                tooltip={uiText("编号列表")}
                 aria-pressed={editor?.isActive("orderedList") ?? false}
                 onClick={() =>
                   editor?.chain().focus().toggleOrderedList().run()
@@ -1043,7 +1045,7 @@ export function ComposeModal() {
                 <ListOrdered className="w-3.5 h-3.5" />
               </PressButton>
 
-              <PressButton size="icon" tooltip="添加附件" onClick={() => attachmentInput.current?.click()}>
+              <PressButton size="icon" tooltip={uiText("添加附件")} onClick={() => attachmentInput.current?.click()}>
                 <Paperclip className="w-3.5 h-3.5" />
               </PressButton>
               <input
@@ -1070,21 +1072,21 @@ export function ComposeModal() {
                 )}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>AI 润色整理</span>
+                <span>{uiText("AI 润色整理")}</span>
               </PressButton>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="ml-auto flex items-center gap-1.5 whitespace-nowrap">
               <PressButton
                 variant="ghost"
                 size="sm"
-                tooltip="保存草稿"
+                tooltip={uiText("保存草稿")}
                 disabled={savingDraft || readingFiles > 0}
                 onClick={() => void handleSaveDraft()}
                 className="rounded-full text-[var(--waftmail-ink-2)]"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{savingDraft ? "保存中…" : "存草稿"}</span>
+                <span>{savingDraft ? uiText("保存中…") : uiText("存草稿")}</span>
               </PressButton>
 
               <PressButton
@@ -1094,7 +1096,7 @@ export function ComposeModal() {
                 className="rounded-full px-4"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>发送 (⌘↩)</span>
+                <span>{uiText("发送 (⌘↩)")}</span>
               </PressButton>
             </div>
           </div>

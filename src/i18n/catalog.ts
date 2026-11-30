@@ -1,0 +1,64 @@
+import { DEFAULT_UI_LANGUAGE, type UiLanguage } from "./languages";
+import en from "./messages/en.json";
+import es from "./messages/es.json";
+import fr from "./messages/fr.json";
+import ja from "./messages/ja.json";
+import zhHant from "./messages/zh-Hant.json";
+
+const catalogs: Record<UiLanguage, Readonly<Record<string, string>>> = {
+  "zh-CN": {},
+  "zh-Hant": zhHant,
+  en,
+  ja,
+  fr,
+  es,
+};
+
+const diagnosticPatterns = Object.keys(en)
+  .filter((key) => /\{\d+\}/.test(key))
+  .map((key) => {
+    const parts = key.split(/(\{\d+\})/);
+    const indexes: number[] = [];
+    const pattern = parts.map((part, index) => {
+      if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      indexes.push(Number(part.slice(1, -1)));
+      return "(.+?)";
+    }).join("");
+    return { key, prefix: parts[0], indexes, pattern: new RegExp("^" + pattern + "$", "s") };
+  });
+
+export function translate(
+  language: UiLanguage,
+  source: string,
+  values: readonly unknown[] = [],
+): string {
+  const messages = catalogs[language] ?? catalogs[DEFAULT_UI_LANGUAGE];
+  const pattern = Object.prototype.hasOwnProperty.call(messages, source) ? messages[source] : source;
+  return values.length
+    ? pattern.replace(/\{(\d+)\}/g, (token, index: string) =>
+        Number(index) < values.length ? String(values[Number(index)]) : token,
+      )
+    : pattern;
+}
+
+export function translateDiagnostic(language: UiLanguage, source: string) {
+  if (language === DEFAULT_UI_LANGUAGE || !/\p{Script=Han}/u.test(source)) return source;
+  const exact = translate(language, source);
+  if (exact !== source) return exact;
+  for (const { key, prefix, indexes, pattern } of diagnosticPatterns) {
+    if (!prefix || !source.startsWith(prefix)) continue;
+    const match = pattern.exec(source);
+    if (match) {
+      const values: string[] = [];
+      indexes.forEach((index, position) => { values[index] = match[position + 1]; });
+      return translate(language, key, values);
+    }
+  }
+  const separator = source.search(/[:：]/);
+  if (separator < 0) return source;
+  const heading = source.slice(0, separator);
+  const translated = translate(language, heading);
+  return heading === translated
+    ? source
+    : translated + " · " + source.slice(separator + 1).trimStart();
+}

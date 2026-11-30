@@ -1,3 +1,4 @@
+import { uiText, useUiLanguage } from "@/i18n";
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
@@ -39,7 +40,7 @@ const SYSTEM_FOLDERS = [
   { role: "snoozed", label: "稍后处理", icon: Clock },
   { role: "sent", label: "已发送", icon: Send },
   { role: "drafts", label: "草稿箱", icon: FileText },
-  { role: "archive", label: "归档", icon: Archive },
+  { role: "archive", label: "归档邮件", icon: Archive },
   { role: "spam", label: "垃圾邮件", icon: ShieldAlert },
   { role: "trash", label: "废纸篓", icon: Trash2 },
 ] as const;
@@ -54,6 +55,7 @@ const LABEL_COLORS = [
 ];
 
 export function Sidebar() {
+  useUiLanguage();
   const {
     accounts,
     folders,
@@ -121,7 +123,7 @@ export function Sidebar() {
   const handleSetFolderColor = async (folderId: string, color: string) => {
     await api.updateFolderMeta(folderId, color, null);
     await refreshAll();
-    toast.success("标签颜色已更新");
+    toast.success(uiText("标签颜色已更新"));
   };
 
   const cycleTheme = () => {
@@ -153,7 +155,7 @@ export function Sidebar() {
         {!sidebarCollapsed && (
           <PressButton
             size="icon"
-            tooltip="收起侧栏"
+            tooltip={uiText("收起侧栏")}
             onClick={toggleSidebar}
             className="waftmail-liquid-pill w-8 h-8 p-0 justify-center text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)]"
           >
@@ -167,7 +169,7 @@ export function Sidebar() {
         {sidebarCollapsed && (
           <PressButton
             size="icon"
-            tooltip="展开侧栏"
+            tooltip={uiText("展开侧栏")}
             onClick={toggleSidebar}
             className="waftmail-liquid-pill mx-auto mb-1 w-8 h-8 p-0 justify-center text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)]"
           >
@@ -205,12 +207,12 @@ export function Sidebar() {
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-semibold text-[var(--waftmail-ink)] leading-tight">
-                    {currentAccount ? currentAccount.displayName : "全部邮箱"}
+                    {currentAccount ? currentAccount.displayName : uiText("全部邮箱")}
                   </div>
                   <div className="truncate text-[10.5px] text-[var(--waftmail-ink-3)] leading-tight mt-0.5 tabular-nums">
                     {currentAccount
                       ? currentAccount.email
-                      : `${accounts.length} 账号 · ${totalUnread} 未读`}
+                      : uiText("{0} 账号 · {1} 未读", accounts.length, totalUnread)}
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)] shrink-0" />
@@ -237,7 +239,7 @@ export function Sidebar() {
               >
                 <span className="flex items-center gap-2.5">
                   <Layers className="w-4 h-4 text-[var(--waftmail-accent)]" />
-                  <span>全部邮箱（统一视图）</span>
+                  <span>{uiText("全部邮箱（统一视图）")}</span>
                 </span>
                 {totalUnread > 0 && (
                   <span className="text-[11px] text-[var(--waftmail-ink-3)] tabular-nums">
@@ -270,7 +272,7 @@ export function Sidebar() {
                           {acc.displayName}
                         </span>
                         {acc.needsReauth && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--waftmail-amber)] shrink-0" title="需要重新授权" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--waftmail-amber)] shrink-0" title={uiText("需要重新授权")} />
                         )}
                         {st?.state === "syncing" && (
                           <span className="w-1.5 h-1.5 rounded-full bg-[var(--waftmail-accent)] animate-pulse shrink-0" />
@@ -298,7 +300,7 @@ export function Sidebar() {
                 className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-[var(--waftmail-accent-text)] hover:bg-[var(--waftmail-accent-soft)] cursor-default"
               >
                 <Plus className="w-4 h-4" />
-                <span>添加邮箱账号…</span>
+                <span>{uiText("添加邮箱账号…")}</span>
               </button>
             </Popover.Content>
           </Popover.Portal>
@@ -311,7 +313,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => openCompose()}
-            title="写邮件 (C)"
+            title={uiText("写邮件 (C)")}
             className="w-full h-[30px] flex items-center justify-center rounded-[7px] text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-wash)] press-scale cursor-default mb-1"
           >
             <SquarePen className="w-[15px] h-[15px] shrink-0" />
@@ -322,7 +324,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => setViewMode("flow")}
-          title={sidebarCollapsed ? "待处理" : undefined}
+          title={sidebarCollapsed ? uiText("待处理") : undefined}
           className={cn(
             "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[7px] text-[12.5px] transition-colors duration-120 press-scale cursor-default",
             sidebarCollapsed ? "justify-center px-0" : "pl-[10px] pr-2",
@@ -348,7 +350,7 @@ export function Sidebar() {
           />
           {!sidebarCollapsed && (
             <>
-              <span className="truncate flex-1 text-left">待处理</span>
+              <span className="truncate flex-1 text-left">{uiText("待处理")}</span>
               {flowUnread > 0 && (
                 <AnimatedNumber
                   value={flowUnread}
@@ -374,7 +376,7 @@ export function Sidebar() {
               key={item.role}
               type="button"
               onClick={() => void selectFolder(item.role, null)}
-              title={sidebarCollapsed ? item.label : undefined}
+              title={sidebarCollapsed ? uiText(item.label) : undefined}
               className={cn(
                 "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[7px] text-[12.5px] transition-colors duration-120 press-scale cursor-default",
                 sidebarCollapsed ? "justify-center px-0" : "pl-[10px] pr-2",
@@ -400,7 +402,7 @@ export function Sidebar() {
               />
               {!sidebarCollapsed && (
                 <>
-                  <span className="truncate flex-1 text-left">{item.label}</span>
+                  <span className="truncate flex-1 text-left">{uiText(item.label)}</span>
                   {count > 0 && (
                     <AnimatedNumber
                       value={count}
@@ -416,7 +418,7 @@ export function Sidebar() {
         {customFolders.length > 0 && !sidebarCollapsed && (
           <div className="pt-3.5">
             <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
-              文件夹 / 标签
+              {uiText("文件夹 / 标签")}
             </div>
             <div className="space-y-0.5">
               {customFolders.map((folder) => {
@@ -461,7 +463,7 @@ export function Sidebar() {
                     <ContextMenu.Portal>
                       <ContextMenu.Content className="waftmail-context-content z-[200] w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1.5 shadow-[var(--waftmail-modal-shadow)]">
                         <div className="px-2 py-1 text-[11px] text-[var(--waftmail-ink-3)]">
-                          选择标签颜色
+                          {uiText("选择标签颜色")}
                         </div>
                         <div className="flex items-center gap-1.5 px-2 py-1.5">
                           {LABEL_COLORS.map((c) => (
@@ -496,10 +498,10 @@ export function Sidebar() {
               className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default"
             >
               <Plus className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)]" />
-              <span>添加邮箱</span>
+              <span>{uiText("添加邮箱")}</span>
             </button>
             <div className="flex items-center gap-0.5">
-              <PressButton size="icon" tooltip="切换主题" onClick={cycleTheme}>
+              <PressButton size="icon" tooltip={uiText("切换主题")} onClick={cycleTheme}>
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.span
                     key={settings.theme}
@@ -521,7 +523,7 @@ export function Sidebar() {
               </PressButton>
               <PressButton
                 size="icon"
-                tooltip="设置"
+                tooltip={uiText("设置")}
                 shortcut="⌘,"
                 onClick={() => setSettingsOpen(true)}
               >
@@ -533,7 +535,7 @@ export function Sidebar() {
           <div className="w-full flex items-center justify-center">
             <PressButton
               size="icon"
-              tooltip="设置 (⌘,)"
+              tooltip={uiText("设置 (⌘,)")}
               onClick={() => setSettingsOpen(true)}
             >
               <Settings className="w-4 h-4" />

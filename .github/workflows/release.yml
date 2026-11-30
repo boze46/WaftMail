@@ -155,6 +155,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -177,7 +178,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bash .github/scripts/notarize-macos-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+        run: |
+          bash .github/scripts/verify-macos-installer.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          bash .github/scripts/notarize-macos-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
       - name: Build the Windows NSIS installer
         if: runner.os == 'Windows'
         run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci --no-sign -- --locked

@@ -1,3 +1,5 @@
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
+import { normalizeUiLanguage, UI_LANGUAGES } from "@/i18n/languages";
 import { Children, Fragment, useEffect, useId, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as Switch from "@radix-ui/react-switch";
@@ -29,7 +31,7 @@ import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { formatBytes } from "@/lib/emailSanitizer";
-import { TRANSLATION_LANGUAGES } from "@/lib/emailTranslator";
+import { languageLabel, TRANSLATION_LANGUAGES } from "@/lib/emailTranslator";
 import { cn } from "@/lib/cn";
 import type { Account, AiTestResult, TranslationTestResult } from "@/types/mail";
 
@@ -161,8 +163,8 @@ function SettingsSelectRow({
 }) {
   const id = useId();
   return (
-    <div className="flex items-center justify-between gap-4 px-4 py-2.5 min-h-[46px]">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 min-h-[46px]">
+      <div className="min-w-0 flex-1 basis-[9rem]">
         <label htmlFor={id} className="block text-[13px] text-[var(--waftmail-ink)] leading-snug">
           {title}
         </label>
@@ -172,13 +174,13 @@ function SettingsSelectRow({
           </div>
         )}
       </div>
-      <div className="relative shrink-0">
+      <div className="relative min-w-0 max-w-full shrink-0">
         <select
           id={id}
           aria-describedby={description ? `${id}-description` : undefined}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="h-[28px] appearance-none rounded-[7px] bg-[var(--waftmail-settings-control)] hover:bg-[var(--waftmail-settings-control-hover)] pl-3 pr-7 text-[12.5px] text-[var(--waftmail-ink)] cursor-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--waftmail-accent)]"
+          className="h-[28px] max-w-full appearance-none rounded-[7px] bg-[var(--waftmail-settings-control)] hover:bg-[var(--waftmail-settings-control-hover)] pl-3 pr-7 text-[12.5px] text-[var(--waftmail-ink)] cursor-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--waftmail-accent)]"
         >
           {options.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -210,6 +212,7 @@ function normalizeTab(t: SettingsTab): NavId {
 }
 
 export function SettingsModal() {
+  const locale = useUiLanguage();
   const {
     settingsOpen,
     settingsTab,
@@ -259,7 +262,7 @@ export function SettingsModal() {
         if (active) setReviewOps(items);
       })
       .catch((e) => {
-        if (active) toast.error(String(e));
+        if (active) toast.error(uiDiagnostic(e));
       });
     return () => {
       active = false;
@@ -276,9 +279,9 @@ export function SettingsModal() {
     try {
       await api.startOAuthAccount(account.provider, "", undefined, account.id);
       await refreshAll();
-      toast.success(`已重新授权 ${account.email}`);
+      toast.success(uiText("已重新授权 {0}", account.email));
     } catch (error) {
-      toast.error(String(error));
+      toast.error(uiDiagnostic(error));
     } finally {
       setReauthorizingId(null);
     }
@@ -378,13 +381,13 @@ export function SettingsModal() {
       setAiConfig(saved);
       if (!clearKey && !overrides) {
         setAiKeyInput("");
-        toast.success("AI 配置已保存");
+        toast.success(uiText("AI 配置已保存"));
       } else if (clearKey) {
         setAiKeyInput("");
-        toast.success("已清除 API Key");
+        toast.success(uiText("已清除 API Key"));
       }
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       setAiSaving(false);
     }
@@ -426,12 +429,12 @@ export function SettingsModal() {
       setTranslationConfig(saved);
       setTrKeyInput("");
       if (clearKey) {
-        toast.success("已清除翻译服务 API Key");
+        toast.success(uiText("已清除翻译服务 API Key"));
       } else {
-        toast.success("翻译配置已保存");
+        toast.success(uiText("翻译配置已保存"));
       }
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       setTrSaving(false);
     }
@@ -465,22 +468,22 @@ export function SettingsModal() {
   };
 
   const navItems: Array<{ id: NavId; label: string; icon: typeof Sliders }> = [
-    { id: "general", label: "通用", icon: Sliders },
-    { id: "accounts", label: "账号", icon: User },
-    { id: "reading", label: "阅读", icon: Eye },
-    { id: "compose", label: "撰写与签名", icon: PenLine },
-    { id: "ai", label: "AI 与安全", icon: Sparkles },
-    { id: "translation", label: "翻译", icon: Languages },
-    { id: "shortcuts", label: "快捷键", icon: Keyboard },
-    { id: "about", label: "关于", icon: Info },
+    { id: "general", label: uiText("通用"), icon: Sliders },
+    { id: "accounts", label: uiText("账号"), icon: User },
+    { id: "reading", label: uiText("阅读"), icon: Eye },
+    { id: "compose", label: uiText("撰写与签名"), icon: PenLine },
+    { id: "ai", label: uiText("AI 与安全"), icon: Sparkles },
+    { id: "translation", label: uiText("翻译"), icon: Languages },
+    { id: "shortcuts", label: uiText("快捷键"), icon: Keyboard },
+    { id: "about", label: uiText("关于"), icon: Info },
   ];
 
   const zoomValue = String(settings.textZoom);
   const zoomOptions = [
-    { value: "0.9", label: "较小 (90%)" },
-    { value: "1", label: "默认" },
-    { value: "1.1", label: "舒适 (110%)" },
-    { value: "1.25", label: "大号 (125%)" },
+    { value: "0.9", label: uiText("较小 (90%)") },
+    { value: "1", label: uiText("默认") },
+    { value: "1.1", label: uiText("舒适 (110%)") },
+    { value: "1.25", label: uiText("大号 (125%)") },
   ];
   if (!zoomOptions.some((option) => option.value === zoomValue)) {
     zoomOptions.push({ value: zoomValue, label: `${Math.round(settings.textZoom * 100)}%` });
@@ -489,33 +492,33 @@ export function SettingsModal() {
   const shortcutPairs =
     settings.shortcutPreset === "gmail"
       ? [
-          ["上一封 / 下一封", "K / J"],
-          ["归档完成", "E"],
-          ["稍后处理 (待处理 / 列表)", "L"],
-          ["标为未读", "⇧I"],
-          ["星标", "S"],
-          ["翻译邮件 / 显示原文", "T"],
-          ["回复 / 回复全部 / 转发", "R / A / F"],
-          ["写新邮件", "C"],
-          ["命令与秒搜面板", "⌘K"],
+          [uiText("上一封 / 下一封"), "K / J"],
+          [uiText("归档完成"), "E"],
+          [uiText("稍后处理 (待处理 / 列表)"), "L"],
+          [uiText("标为未读"), "⇧I"],
+          [uiText("星标"), "S"],
+          [uiText("翻译邮件 / 显示原文"), "T"],
+          [uiText("回复 / 回复全部 / 转发"), "R / A / F"],
+          [uiText("写新邮件"), "C"],
+          [uiText("命令与秒搜面板"), "⌘K"],
         ]
       : [
-          ["上一封 / 下一封", "↑ / ↓"],
-          ["归档完成", "E"],
-          ["稍后处理 (待处理 / 列表)", "L"],
-          ["切换已读 / 未读", "U"],
-          ["星标", "S"],
-          ["翻译邮件 / 显示原文", "T"],
-          ["回复 / 回复全部 / 转发", "R / ⇧R / F"],
-          ["写新邮件", "C"],
-          ["命令与秒搜面板", "⌘K"],
+          [uiText("上一封 / 下一封"), "↑ / ↓"],
+          [uiText("归档完成"), "E"],
+          [uiText("稍后处理 (待处理 / 列表)"), "L"],
+          [uiText("切换已读 / 未读"), "U"],
+          [uiText("星标"), "S"],
+          [uiText("翻译邮件 / 显示原文"), "T"],
+          [uiText("回复 / 回复全部 / 转发"), "R / ⇧R / F"],
+          [uiText("写新邮件"), "C"],
+          [uiText("命令与秒搜面板"), "⌘K"],
         ];
 
   return (
     <ModalDialog
       open={settingsOpen}
       onOpenChange={setSettingsOpen}
-      label="Waft 设置"
+      label={uiText("Waft 设置")}
       backdropClassName="z-[220] bg-black/32"
       panelClassName="w-full max-w-[820px] h-[590px] max-h-[86vh] flex overflow-hidden rounded-[18px] border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-settings-bg)] shadow-[var(--waftmail-modal-shadow)]"
     >
@@ -532,7 +535,7 @@ export function SettingsModal() {
                       aria-current={active ? "page" : undefined}
                       onClick={() => setTab(item.id)}
                       className={cn(
-                        "relative z-10 w-full h-[34px] flex items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] cursor-default transition-colors",
+                        "relative z-10 w-full min-h-[34px] flex items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[13px] cursor-default transition-colors",
                         active
                           ? "text-[var(--waftmail-ink)] font-medium"
                           : "text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)]"
@@ -547,18 +550,18 @@ export function SettingsModal() {
                       )}
                       <Icon
                         className={cn(
-                          "w-[16px] h-[16px]",
+                          "w-[16px] h-[16px] shrink-0",
                           active ? "text-[var(--waftmail-ink)]" : "text-[var(--waftmail-ink-2)]"
                         )}
                       />
-                      <span>{item.label}</span>
+                      <span className="flex-1 min-w-0 text-left leading-tight">{item.label}</span>
                     </button>
                   );
                 })}
               </div>
 
               <div className="px-2.5 text-[11px] text-[var(--waftmail-ink-3)] tabular-nums">
-                Waft · {accounts.length} 个账号
+                {uiText("Waft · {0} 个账号", accounts.length)}
               </div>
             </aside>
 
@@ -570,7 +573,7 @@ export function SettingsModal() {
                 </h3>
                 <PressButton
                   size="icon"
-                  tooltip="关闭设置"
+                  tooltip={uiText("关闭设置")}
                   onClick={() => setSettingsOpen(false)}
                   className="w-7 h-7 rounded-full text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-settings-control)]"
                 >
@@ -590,7 +593,15 @@ export function SettingsModal() {
                       <>
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="外观主题"
+                            title={uiText("界面语言")}
+                            value={settings.language}
+                            onChange={(language) =>
+                              void updateSettings({ language: normalizeUiLanguage(language) })
+                            }
+                            options={[...UI_LANGUAGES]}
+                          />
+                          <SettingsSelectRow
+                            title={uiText("外观主题")}
                             value={settings.theme}
                             onChange={(v) =>
                               void updateSettings({
@@ -598,13 +609,13 @@ export function SettingsModal() {
                               })
                             }
                             options={[
-                              { value: "system", label: "跟随系统" },
-                              { value: "light", label: "浅色外观" },
-                              { value: "dark", label: "深色外观" },
+                              { value: "system", label: uiText("跟随系统") },
+                              { value: "light", label: uiText("浅色外观") },
+                              { value: "dark", label: uiText("深色外观") },
                             ]}
                           />
                           <SettingsSelectRow
-                            title="列表密度"
+                            title={uiText("列表密度")}
                             value={settings.listDensity}
                             onChange={(v) =>
                               void updateSettings({
@@ -612,12 +623,12 @@ export function SettingsModal() {
                               })
                             }
                             options={[
-                              { value: "card", label: "卡片视图" },
-                              { value: "list", label: "紧凑单行" },
+                              { value: "card", label: uiText("卡片视图") },
+                              { value: "list", label: uiText("紧凑单行") },
                             ]}
                           />
                           <SettingsToggleRow
-                            title="打开邮件时自动标为已读"
+                            title={uiText("打开邮件时自动标为已读")}
                             checked={settings.markReadOnOpen}
                             onChange={(v) =>
                               void updateSettings({ markReadOnOpen: v })
@@ -627,15 +638,15 @@ export function SettingsModal() {
 
                         <SettingsCard>
                           <SettingsToggleRow
-                            title="回复后自动归档会话"
-                            description="发送回复后将当前会话移出收件箱，保持收件箱清空"
+                            title={uiText("回复后自动归档会话")}
+                            description={uiText("发送回复后将当前会话移出收件箱，保持收件箱清空")}
                             checked={settings.archiveAfterReply}
                             onChange={(v) =>
                               void updateSettings({ archiveAfterReply: v })
                             }
                           />
                           <SettingsToggleRow
-                            title="移至废纸篓前显示确认"
+                            title={uiText("移至废纸篓前显示确认")}
                             checked={settings.confirmBeforeTrash}
                             onChange={(v) =>
                               void updateSettings({ confirmBeforeTrash: v })
@@ -649,22 +660,22 @@ export function SettingsModal() {
                       <>
                         <SettingsCard>
                           <SettingsToggleRow
-                            title="阻止远程图片"
+                            title={uiText("阻止远程图片")}
                             checked={settings.blockRemoteImages}
                             onChange={(v) =>
                               void updateSettings({ blockRemoteImages: v })
                             }
                           />
                           <SettingsToggleRow
-                            title="阻止跟踪器"
+                            title={uiText("阻止跟踪器")}
                             checked={settings.blockTrackers}
                             onChange={(v) =>
                               void updateSettings({ blockTrackers: v })
                             }
                           />
                           <SettingsToggleRow
-                            title="打开邮件时自动获取 AI 复核意见"
-                            description="向所选服务发送发件域名、脱敏摘录和链接域名。风险等级由本地规则判断。"
+                            title={uiText("打开邮件时自动获取 AI 复核意见")}
+                            description={uiText("向所选服务发送发件域名、脱敏摘录和链接域名。风险等级由本地规则判断。")}
                             checked={aiAutoPhishing}
                             onChange={(v) => {
                               setAiAutoPhishing(v);
@@ -672,7 +683,7 @@ export function SettingsModal() {
                             }}
                           />
                           <SettingsToggleRow
-                            title="深色模式下调暗邮件"
+                            title={uiText("深色模式下调暗邮件")}
                             checked={settings.darkenMessages}
                             onChange={(v) =>
                               void updateSettings({ darkenMessages: v })
@@ -682,7 +693,7 @@ export function SettingsModal() {
 
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="文字大小"
+                            title={uiText("文字大小")}
                             value={zoomValue}
                             onChange={(v) =>
                               void updateSettings({ textZoom: Number(v) })
@@ -696,7 +707,7 @@ export function SettingsModal() {
                               }}
                               className="text-[var(--waftmail-ink-2)] leading-relaxed transition-[font-size] duration-150"
                             >
-                              阅读字号预览：安静、清晰、跟手 —— Waft（支持 ⌘+ / ⌘- 缩放）。
+                              {uiText("阅读字号预览：安静、清晰、跟手 —— Waft（支持 ⌘+ / ⌘- 缩放）。")}
                             </div>
                           </div>
                         </SettingsCard>
@@ -704,7 +715,7 @@ export function SettingsModal() {
                         {allowedSenders.length > 0 && (
                           <SettingsCard>
                             <div className="px-4 py-2.5 text-[12px] font-medium text-[var(--waftmail-ink-2)]">
-                              旧版图片许可记录 ({allowedSenders.length})
+                              {uiText("旧版图片许可记录 ({0})", allowedSenders.length)}
                             </div>
                             {allowedSenders.map((s) => (
                               <div
@@ -724,7 +735,7 @@ export function SettingsModal() {
                                   }}
                                   className="text-[12px] text-[var(--waftmail-red)] hover:underline cursor-default"
                                 >
-                                  移除
+                                  {uiText("移除")}
                                 </button>
                               </div>
                             ))}
@@ -737,8 +748,8 @@ export function SettingsModal() {
                       <>
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="撤销发送缓冲"
-                            description="点击发送后预留可撤回的时间窗口"
+                            title={uiText("撤销发送缓冲")}
+                            description={uiText("点击发送后预留可撤回的时间窗口")}
                             value={String(settings.sendDelaySeconds)}
                             onChange={(v) =>
                               void updateSettings({
@@ -746,9 +757,9 @@ export function SettingsModal() {
                               })
                             }
                             options={[
-                              { value: "0", label: "立即发送" },
-                              { value: "5", label: "5 秒" },
-                              { value: "10", label: "10 秒" },
+                              { value: "0", label: uiText("立即发送") },
+                              { value: "5", label: uiText("5 秒") },
+                              { value: "10", label: uiText("10 秒") },
                             ]}
                           />
                         </SettingsCard>
@@ -756,7 +767,7 @@ export function SettingsModal() {
                         {accounts.length > 0 && (
                           <SettingsCard>
                             <SettingsSelectRow
-                              title="默认签名账号"
+                              title={uiText("默认签名账号")}
                               value={sigAccId}
                               onChange={(id) => {
                                 setSigAccId(id);
@@ -774,7 +785,7 @@ export function SettingsModal() {
                             <div className="px-4 py-3.5 space-y-3">
                               <div className="space-y-1">
                                 <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                  发件人显示名称
+                                  {uiText("发件人显示名称")}
                                 </label>
                                 <input
                                   value={sigDisplayName}
@@ -784,13 +795,13 @@ export function SettingsModal() {
                               </div>
                               <div className="space-y-1">
                                 <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                  默认邮件签名
+                                  {uiText("默认邮件签名")}
                                 </label>
                                 <textarea
                                   rows={3}
                                   value={sigBody}
                                   onChange={(e) => setSigBody(e.target.value)}
-                                  placeholder="Best,&#10;Alex Chen"
+                                  placeholder={uiText("此致\nAlex Chen")}
                                   className="w-full rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 py-2 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)] resize-none"
                                 />
                               </div>
@@ -811,13 +822,13 @@ export function SettingsModal() {
                                         sigBody
                                       );
                                       await refreshAll();
-                                      toast.success("已保存签名设置");
+                                      toast.success(uiText("已保存签名设置"));
                                     } finally {
                                       setSigSaving(false);
                                     }
                                   }}
                                 >
-                                  {sigSaving ? "保存中…" : "保存签名"}
+                                  {sigSaving ? uiText("保存中…") : uiText("保存签名")}
                                 </PressButton>
                               </div>
                             </div>
@@ -830,14 +841,14 @@ export function SettingsModal() {
                       <>
                         <SettingsCard>
                           <SettingsToggleRow
-                            title="启用 AI 智能助手"
-                            description="支持钓鱼语义深检、一键智能回复与协同润色"
+                            title={uiText("启用 AI 智能助手")}
+                            description={uiText("支持钓鱼语义深检、一键智能回复与协同润色")}
                             checked={aiEnabled}
                             onChange={setAiEnabled}
                           />
                           <SettingsToggleRow
-                            title="打开邮件时自动获取 AI 复核意见"
-                            description="向所选服务发送发件域名、脱敏摘录和链接域名。风险等级由本地规则判断。"
+                            title={uiText("打开邮件时自动获取 AI 复核意见")}
+                            description={uiText("向所选服务发送发件域名、脱敏摘录和链接域名。风险等级由本地规则判断。")}
                             checked={aiAutoPhishing}
                             onChange={setAiAutoPhishing}
                           />
@@ -845,7 +856,7 @@ export function SettingsModal() {
 
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="服务商预设"
+                            title={uiText("服务商预设")}
                             value={aiPreset}
                             onChange={(id) => {
                               setAiPreset(id);
@@ -856,14 +867,14 @@ export function SettingsModal() {
                             }}
                             options={AI_PRESETS.map((p) => ({
                               value: p.id,
-                              label: p.label,
+                              label: uiText(p.label),
                             }))}
                           />
 
                           <div className="px-4 py-3.5 space-y-3">
                             <div className="space-y-1">
                               <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                API Base URL
+                                {uiText("API 基础地址")}
                               </label>
                               <input
                                 value={aiBaseUrl}
@@ -876,7 +887,7 @@ export function SettingsModal() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                               <div className="space-y-1">
                                 <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                  模型名称 Model
+                                  {uiText("模型名称 Model")}
                                 </label>
                                 <input
                                   value={aiModel}
@@ -889,7 +900,7 @@ export function SettingsModal() {
                               <div className="space-y-1">
                                 <div className="flex items-center justify-between">
                                   <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    API Key
+                                    {uiText("API 密钥")}
                                   </label>
                                   {aiConfig?.hasApiKey && (
                                     <button
@@ -897,7 +908,7 @@ export function SettingsModal() {
                                       onClick={() => void handleSaveAi(true)}
                                       className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
                                     >
-                                      清除密钥
+                                      {uiText("清除密钥")}
                                     </button>
                                   )}
                                 </div>
@@ -911,9 +922,9 @@ export function SettingsModal() {
                                     aiConfig?.hasApiKey &&
                                     aiConfig.providerPreset === aiPreset &&
                                     aiConfig.baseUrl === aiBaseUrl
-                                      ? "••••••••（已保存）"
+                                      ? uiText("••••••••（已保存）")
                                       : aiPreset === "ollama"
-                                        ? "本地 Ollama 可留空"
+                                        ? uiText("本地 Ollama 可留空")
                                         : "sk-..."
                                   }
                                   className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
@@ -936,7 +947,7 @@ export function SettingsModal() {
                                   <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                 )}
                                 <span className="flex-1 truncate">
-                                  {aiTestResult.message}
+                                  {uiDiagnostic(aiTestResult.message)}
                                 </span>
                                 {aiTestResult.latencyMs > 0 && (
                                   <span className="tabular-nums opacity-80">
@@ -953,7 +964,7 @@ export function SettingsModal() {
                                 disabled={aiTesting}
                                 onClick={() => void handleTestAi()}
                               >
-                                {aiTesting ? "测试中…" : "测试连接"}
+                                {aiTesting ? uiText("测试中…") : uiText("测试连接")}
                               </PressButton>
                               <PressButton
                                 variant="primary"
@@ -961,7 +972,7 @@ export function SettingsModal() {
                                 disabled={aiSaving}
                                 onClick={() => void handleSaveAi(false)}
                               >
-                                {aiSaving ? "保存中…" : "保存配置"}
+                                {aiSaving ? uiText("保存中…") : uiText("保存配置")}
                               </PressButton>
                             </div>
                           </div>
@@ -973,35 +984,35 @@ export function SettingsModal() {
                       <>
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="默认翻译为"
-                            description="点击工具栏「翻译」按钮或按 T 时使用的默认目标语言"
+                            title={uiText("默认翻译为")}
+                            description={uiText("点击工具栏「翻译」按钮或按 T 时使用的默认目标语言")}
                             value={trTargetLang}
                             onChange={setTrTargetLang}
                             options={TRANSLATION_LANGUAGES.map((l) => ({
                               value: l.code,
-                              label: l.label,
+                              label: languageLabel(l.code),
                             }))}
                           />
                           <SettingsSelectRow
-                            title="自动翻译策略"
-                            description="仅对非垃圾邮件且正文与目标语言不同的邮件生效"
+                            title={uiText("自动翻译策略")}
+                            description={uiText("仅对非垃圾邮件且正文与目标语言不同的邮件生效")}
                             value={trAutoMode}
                             onChange={setTrAutoMode}
                             options={[
-                              { value: "manual", label: "仅手动点击翻译" },
+                              { value: "manual", label: uiText("仅手动点击翻译") },
                               {
                                 value: "suggest",
-                                label: "检测到外语时在顶部建议翻译",
+                                label: uiText("检测到外语时在顶部建议翻译"),
                               },
-                              { value: "always", label: "自动翻译外语邮件" },
+                              { value: "always", label: uiText("自动翻译外语邮件") },
                             ]}
                           />
                         </SettingsCard>
 
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="翻译引擎"
-                            description="保留邮件原有排版、链接与图片位置；密钥由本机系统加密保存"
+                            title={uiText("翻译引擎")}
+                            description={uiText("保留邮件原有排版、链接与图片位置；密钥由本机系统加密保存")}
                             value={trProvider}
                             onChange={(v) => {
                               setTrProvider(v);
@@ -1011,20 +1022,20 @@ export function SettingsModal() {
                             options={[
                               {
                                 value: "google",
-                                label: "Google 翻译（免配置 · 免费）",
+                                label: uiText("Google 翻译（免配置 · 免费）"),
                               },
                               {
                                 value: "ai",
-                                label: "复用当前「AI 助手」（术语更自然）",
+                                label: uiText("复用当前「AI 助手」（术语更自然）"),
                               },
-                              { value: "deepl", label: "DeepL API（需 API Key）" },
+                              { value: "deepl", label: uiText("DeepL API（需 API Key）") },
                               {
                                 value: "microsoft",
-                                label: "微软翻译 Azure Translator",
+                                label: uiText("微软翻译 Azure Translator"),
                               },
                               {
                                 value: "custom_llm",
-                                label: "自定义 OpenAI 兼容模型",
+                                label: uiText("自定义 OpenAI 兼容模型"),
                               },
                             ]}
                           />
@@ -1032,7 +1043,7 @@ export function SettingsModal() {
                           <div className="px-4 py-3.5 space-y-3">
                             {trProvider === "google" && (
                               <div className="rounded-[10px] bg-[var(--waftmail-settings-bg)] px-3 py-2.5 text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
-                                客户端自动按段落与内联标签占位符切分邮件正文，直连 Google 翻译，翻译后原位还原链接、加粗与图片，无需填写任何密钥。
+                                {uiText("客户端自动按段落与内联标签占位符切分邮件正文，直连 Google 翻译，翻译后原位还原链接、加粗与图片，无需填写任何密钥。")}
                               </div>
                             )}
 
@@ -1041,14 +1052,14 @@ export function SettingsModal() {
                                 <div className="text-[var(--waftmail-ink-2)] min-w-0">
                                   {aiConfig?.enabled ? (
                                     <span>
-                                      当前复用模型：
+                                      {uiText("当前复用模型：")}
                                       <strong className="text-[var(--waftmail-ink)] font-medium">
                                         {aiConfig.model}
                                       </strong>
                                     </span>
                                   ) : (
                                     <span className="text-[var(--waftmail-amber)]">
-                                      尚未在「AI 与安全」中启用并配置模型
+                                      {uiText("尚未在「AI 与安全」中启用并配置模型")}
                                     </span>
                                   )}
                                 </div>
@@ -1056,7 +1067,7 @@ export function SettingsModal() {
                                   size="sm"
                                   onClick={() => setTab("ai")}
                                 >
-                                  前往配置 AI
+                                  {uiText("前往配置 AI")}
                                 </PressButton>
                               </div>
                             )}
@@ -1066,7 +1077,7 @@ export function SettingsModal() {
                                 <div className="space-y-1">
                                   <div className="flex items-center justify-between">
                                     <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                      DeepL Auth Key
+                                      {uiText("DeepL 认证密钥")}
                                     </label>
                                     {translationConfig?.provider === "deepl" &&
                                       translationConfig.hasApiKey && (
@@ -1077,7 +1088,7 @@ export function SettingsModal() {
                                           }
                                           className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
                                         >
-                                          清除密钥
+                                          {uiText("清除密钥")}
                                         </button>
                                       )}
                                   </div>
@@ -1090,15 +1101,15 @@ export function SettingsModal() {
                                     placeholder={
                                       translationConfig?.provider === "deepl" &&
                                       translationConfig.hasApiKey
-                                        ? "••••••••（已保存）"
-                                        : "填写 Free (:fx) 或 Pro Auth Key"
+                                        ? uiText("••••••••（已保存）")
+                                        : uiText("填写 Free (:fx) 或 Pro Auth Key")
                                     }
                                     className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
                                   />
                                 </div>
                                 <div className="space-y-1">
                                   <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    自定义接口地址（可选，留空自动识别 Free / Pro）
+                                    {uiText("自定义接口地址（可选，留空自动识别 Free / Pro）")}
                                   </label>
                                   <input
                                     value={trDeeplEndpoint}
@@ -1117,7 +1128,7 @@ export function SettingsModal() {
                                 <div className="space-y-1">
                                   <div className="flex items-center justify-between">
                                     <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                      Subscription Key
+                                      {uiText("订阅密钥")}
                                     </label>
                                     {translationConfig?.provider ===
                                       "microsoft" &&
@@ -1129,7 +1140,7 @@ export function SettingsModal() {
                                           }
                                           className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
                                         >
-                                          清除密钥
+                                          {uiText("清除密钥")}
                                         </button>
                                       )}
                                   </div>
@@ -1143,7 +1154,7 @@ export function SettingsModal() {
                                       translationConfig?.provider ===
                                         "microsoft" &&
                                       translationConfig.hasApiKey
-                                        ? "••••••••（已保存）"
+                                        ? uiText("••••••••（已保存）")
                                         : "Azure Translator Key"
                                     }
                                     className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
@@ -1151,7 +1162,7 @@ export function SettingsModal() {
                                 </div>
                                 <div className="space-y-1">
                                   <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    区域 Region（全局填 global）
+                                    {uiText("区域 Region（全局填 global）")}
                                   </label>
                                   <input
                                     value={trMsRegion}
@@ -1169,7 +1180,7 @@ export function SettingsModal() {
                               <div className="space-y-3">
                                 <div className="space-y-1">
                                   <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    API Base URL（OpenAI 兼容接口）
+                                    {uiText("API Base URL（OpenAI 兼容接口）")}
                                   </label>
                                   <input
                                     value={trCustomUrl}
@@ -1183,7 +1194,7 @@ export function SettingsModal() {
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                   <div className="space-y-1">
                                     <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                      模型名称
+                                      {uiText("模型名称")}
                                     </label>
                                     <input
                                       value={trCustomModel}
@@ -1197,7 +1208,7 @@ export function SettingsModal() {
                                   <div className="space-y-1">
                                     <div className="flex items-center justify-between">
                                       <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                        API Key
+                                        {uiText("API 密钥")}
                                       </label>
                                       {translationConfig?.provider ===
                                         "custom_llm" &&
@@ -1209,7 +1220,7 @@ export function SettingsModal() {
                                             }
                                             className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
                                           >
-                                            清除密钥
+                                            {uiText("清除密钥")}
                                           </button>
                                         )}
                                     </div>
@@ -1223,8 +1234,8 @@ export function SettingsModal() {
                                         translationConfig?.provider ===
                                           "custom_llm" &&
                                         translationConfig.hasApiKey
-                                          ? "••••••••（已保存）"
-                                          : "本地模型可留空"
+                                          ? uiText("••••••••（已保存）")
+                                          : uiText("本地模型可留空")
                                       }
                                       className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
                                     />
@@ -1249,7 +1260,7 @@ export function SettingsModal() {
                                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                   )}
                                   <span className="flex-1 truncate font-medium">
-                                    {trTestResult.message}
+                                    {uiDiagnostic(trTestResult.message)}
                                   </span>
                                   {trTestResult.latencyMs > 0 && (
                                     <span className="tabular-nums opacity-80">
@@ -1260,7 +1271,7 @@ export function SettingsModal() {
                                 {trTestResult.ok &&
                                   trTestResult.translatedSample && (
                                     <div className="text-[var(--waftmail-ink-2)] pl-5">
-                                      试译结果：{trTestResult.translatedSample}
+                                      {uiText("试译结果：{0}", trTestResult.translatedSample)}
                                     </div>
                                   )}
                               </div>
@@ -1273,7 +1284,7 @@ export function SettingsModal() {
                                 disabled={trTesting}
                                 onClick={() => void handleTestTranslation()}
                               >
-                                {trTesting ? "测试中…" : "测试翻译"}
+                                {trTesting ? uiText("测试中…") : uiText("测试翻译")}
                               </PressButton>
                               <PressButton
                                 variant="primary"
@@ -1281,7 +1292,7 @@ export function SettingsModal() {
                                 disabled={trSaving}
                                 onClick={() => void handleSaveTranslation(false)}
                               >
-                                {trSaving ? "保存中…" : "保存配置"}
+                                {trSaving ? uiText("保存中…") : uiText("保存配置")}
                               </PressButton>
                             </div>
                           </div>
@@ -1291,14 +1302,15 @@ export function SettingsModal() {
                           <div className="flex items-center justify-between gap-4 px-4 py-3 min-h-[46px]">
                             <div className="min-w-0">
                               <div className="text-[13px] text-[var(--waftmail-ink)]">
-                                本地翻译缓存
+                                {uiText("本地翻译缓存")}
                               </div>
                               <div className="text-[11px] text-[var(--waftmail-ink-3)] mt-0.5">
-                                译文保存在本地 SQLite（30 天自动过期，上限 1 万条），切换回原文零延迟
+                                {uiText("译文保存在本地 SQLite（30 天自动过期，上限 1 万条），切换回原文零延迟")}
                               </div>
                             </div>
                             <PressButton
                               size="sm"
+                              className="shrink-0 whitespace-nowrap"
                               disabled={trClearingCache}
                               onClick={async () => {
                                 setTrClearingCache(true);
@@ -1307,17 +1319,17 @@ export function SettingsModal() {
                                     await api.clearTranslationCache();
                                   toast.success(
                                     count > 0
-                                      ? `已清除 ${count} 条翻译缓存`
-                                      : "暂无本地翻译缓存"
+                                      ? uiText("已清除 {0} 条翻译缓存", count)
+                                      : uiText("暂无本地翻译缓存")
                                   );
                                 } catch (e) {
-                                  toast.error(String(e));
+                                  toast.error(uiDiagnostic(e));
                                 } finally {
                                   setTrClearingCache(false);
                                 }
                               }}
                             >
-                              {trClearingCache ? "清理中…" : "清除缓存"}
+                              {trClearingCache ? uiText("清理中…") : uiText("清除缓存")}
                             </PressButton>
                           </div>
                         </SettingsCard>
@@ -1328,7 +1340,7 @@ export function SettingsModal() {
                       <>
                         <SettingsCard>
                           <SettingsSelectRow
-                            title="快捷键方案"
+                            title={uiText("快捷键方案")}
                             value={settings.shortcutPreset}
                             onChange={(v) =>
                               void updateSettings({
@@ -1336,8 +1348,8 @@ export function SettingsModal() {
                               })
                             }
                             options={[
-                              { value: "modern", label: "Waft 现代" },
-                              { value: "gmail", label: "Gmail 经典" },
+                              { value: "modern", label: uiText("Waft 现代") },
+                              { value: "gmail", label: uiText("Gmail 经典") },
                             ]}
                           />
                         </SettingsCard>
@@ -1382,19 +1394,19 @@ export function SettingsModal() {
                                         </span>
                                         {acc.needsReauth && (
                                           <span className="rounded bg-[rgba(217,119,6,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--waftmail-amber)]">
-                                            需重新授权
+                                            {uiText("需重新授权")}
                                           </span>
                                         )}
                                       </div>
                                       <div className="text-[11.5px] text-[var(--waftmail-ink-3)] truncate">
                                         {acc.email}
                                         {acc.lastSyncedAt
-                                          ? ` · 同步于 ${new Date(
+                                          ? uiText(" · 同步于 {0}", new Date(
                                               acc.lastSyncedAt
-                                            ).toLocaleTimeString("zh-CN", {
+                                            ).toLocaleTimeString(locale, {
                                               hour: "2-digit",
                                               minute: "2-digit",
-                                            })}`
+                                            }))
                                           : ""}
                                       </div>
                                     </div>
@@ -1404,7 +1416,7 @@ export function SettingsModal() {
                                     {acc.authMethod === "oauth" && acc.needsReauth && (
                                       <PressButton
                                         size="icon"
-                                        tooltip={reauthorizingId === acc.id ? "等待浏览器授权" : "重新授权"}
+                                        tooltip={reauthorizingId === acc.id ? uiText("等待浏览器授权") : uiText("重新授权")}
                                         disabled={reauthorizingId !== null}
                                         onClick={() => void reauthorizeAccount(acc)}
                                       >
@@ -1413,14 +1425,14 @@ export function SettingsModal() {
                                     )}
                                     <PressButton
                                       size="icon"
-                                      tooltip="立即同步"
+                                      tooltip={uiText("立即同步")}
                                       onClick={() => void syncNow(acc.id)}
                                     >
                                       <RefreshCw className="w-3.5 h-3.5" />
                                     </PressButton>
                                     <PressButton
                                       size="icon"
-                                      tooltip="编辑资料与签名"
+                                      tooltip={uiText("编辑资料与签名")}
                                       onClick={() => {
                                         if (isEditing) {
                                           setEditingAccId(null);
@@ -1436,7 +1448,7 @@ export function SettingsModal() {
                                     <PressButton
                                       variant="danger"
                                       size="icon"
-                                      tooltip="移除账号"
+                                      tooltip={uiText("移除账号")}
                                       onClick={async () => {
                                         try {
                                           setRemoval({
@@ -1447,7 +1459,7 @@ export function SettingsModal() {
                                               ),
                                           });
                                         } catch (error) {
-                                          toast.error(String(error));
+                                          toast.error(uiDiagnostic(error));
                                         }
                                       }}
                                     >
@@ -1464,23 +1476,24 @@ export function SettingsModal() {
                                       className="space-y-1 rounded-lg border border-[var(--waftmail-border-subtle)] p-3 text-sm"
                                     >
                                       <p>
-                                        {op.subject} · 待核对的
-                                        {(
-                                          {
-                                            read: "设为已读",
-                                            unread: "设为未读",
-                                            star: "加星标",
-                                            unstar: "取消星标",
-                                            archive: "归档",
-                                            unarchive: "移回收件箱",
-                                            trash: "移至废纸篓",
-                                            spam: "标为垃圾邮件",
-                                            notSpam: "移回收件箱",
-                                            move: "移动",
-                                          } as Record<string, string>
-                                        )[op.action] ?? "邮件操作"}
+                                        {uiText(
+                                          "{0} · 待核对的操作：{1}",
+                                          op.subject,
+                                          ({
+                                            read: uiText("设为已读"),
+                                            unread: uiText("设为未读"),
+                                            star: uiText("加星标"),
+                                            unstar: uiText("取消星标"),
+                                            archive: uiText("归档"),
+                                            unarchive: uiText("移回收件箱"),
+                                            trash: uiText("移至废纸篓"),
+                                            spam: uiText("标为垃圾邮件"),
+                                            notSpam: uiText("移回收件箱"),
+                                            move: uiText("移动"),
+                                          } as Record<string, string>)[op.action] ?? uiText("邮件操作"),
+                                        )}
                                       </p>
-                                      <p>{op.reason}</p>
+                                      <p>{uiDiagnostic(op.reason)}</p>
                                       <PressButton
                                         size="sm"
                                         onClick={async () => {
@@ -1492,11 +1505,11 @@ export function SettingsModal() {
                                               )
                                             );
                                           } catch (error) {
-                                            toast.error(String(error));
+                                            toast.error(uiDiagnostic(error));
                                           }
                                         }}
                                       >
-                                        关闭这条旧操作
+                                        {uiText("关闭这条旧操作")}
                                       </PressButton>
                                     </div>
                                   ))}
@@ -1506,10 +1519,7 @@ export function SettingsModal() {
                                     className="space-y-2 rounded-lg border border-[var(--waftmail-border-subtle)] p-3 text-sm"
                                   >
                                     <p>
-                                      移除 {acc.email} 将清除本机缓存，包括{" "}
-                                      {removal.counts[0]} 封草稿、
-                                      {removal.counts[1]} 封待处理投递和{" "}
-                                      {removal.counts[2]} 项同步任务。
+                                      {uiText("移除 {0} 将清除本机缓存，包括 {1} 封草稿、{2} 封待处理投递和 {3} 项同步任务。", acc.email, ...removal.counts)}
                                     </p>
                                     <div className="flex gap-2">
                                       <PressButton
@@ -1517,7 +1527,7 @@ export function SettingsModal() {
                                         disabled={removing}
                                         onClick={() => setRemoval(null)}
                                       >
-                                        保留账号
+                                        {uiText("保留账号")}
                                       </PressButton>
                                       <PressButton
                                         size="sm"
@@ -1530,16 +1540,16 @@ export function SettingsModal() {
                                             setRemoval(null);
                                             await refreshAll();
                                             toast.success(
-                                              `已移除 ${acc.email}`
+                                              uiText("已移除 {0}", acc.email)
                                             );
                                           } catch (error) {
-                                            toast.error(String(error));
+                                            toast.error(uiDiagnostic(error));
                                           } finally {
                                             setRemoving(false);
                                           }
                                         }}
                                       >
-                                        确认移除
+                                        {uiText("确认移除")}
                                       </PressButton>
                                     </div>
                                   </div>
@@ -1557,7 +1567,7 @@ export function SettingsModal() {
                                       <div className="pt-2.5 border-t border-[var(--waftmail-border-subtle)] space-y-2.5">
                                         <div className="space-y-1">
                                           <label className="text-[11px] text-[var(--waftmail-ink-3)]">
-                                            发件人显示名称
+                                            {uiText("发件人显示名称")}
                                           </label>
                                           <input
                                             value={editDisplayName}
@@ -1569,7 +1579,7 @@ export function SettingsModal() {
                                         </div>
                                         <div className="space-y-1">
                                           <label className="text-[11px] text-[var(--waftmail-ink-3)]">
-                                            默认邮件签名
+                                            {uiText("默认邮件签名")}
                                           </label>
                                           <textarea
                                             rows={2}
@@ -1577,7 +1587,7 @@ export function SettingsModal() {
                                             onChange={(e) =>
                                               setEditSignature(e.target.value)
                                             }
-                                            placeholder="Best,&#10;Alex Chen"
+                                            placeholder={uiText("此致\nAlex Chen")}
                                             className="w-full rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--waftmail-accent)] resize-none"
                                           />
                                         </div>
@@ -1586,7 +1596,7 @@ export function SettingsModal() {
                                             size="sm"
                                             onClick={() => setEditingAccId(null)}
                                           >
-                                            取消
+                                            {uiText("取消")}
                                           </PressButton>
                                           <PressButton
                                             variant="primary"
@@ -1600,10 +1610,10 @@ export function SettingsModal() {
                                               );
                                               await refreshAll();
                                               setEditingAccId(null);
-                                              toast.success("账号资料与签名已更新");
+                                              toast.success(uiText("账号资料与签名已更新"));
                                             }}
                                           >
-                                            保存资料
+                                            {uiText("保存资料")}
                                           </PressButton>
                                         </div>
                                       </div>
@@ -1626,7 +1636,7 @@ export function SettingsModal() {
                             className="rounded-full px-3.5"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>添加邮箱账号</span>
+                            <span>{uiText("添加邮箱账号")}</span>
                           </PressButton>
                         </div>
                       </>
@@ -1642,18 +1652,18 @@ export function SettingsModal() {
                                 Waft
                               </div>
                               <div className="text-[12px] text-[var(--waftmail-ink-3)]">
-                                版本 0.1.0 · 原生 macOS 静谧邮箱客户端
+                                {uiText("版本 0.1.0 · 安静的桌面邮箱客户端")}
                               </div>
                             </div>
                           </div>
                           <div className="flex items-center justify-between px-4 py-2.5 text-[13px]">
-                            <span className="text-[var(--waftmail-ink)]">本地已索引邮件</span>
+                            <span className="text-[var(--waftmail-ink)]">{uiText("本地已索引邮件")}</span>
                             <span className="text-[var(--waftmail-ink-2)] tabular-nums">
-                              {cacheStats[0]} 封
+                              {uiText("{0} 封", cacheStats[0])}
                             </span>
                           </div>
                           <div className="flex items-center justify-between px-4 py-2.5 text-[13px]">
-                            <span className="text-[var(--waftmail-ink)]">本地正文缓存</span>
+                            <span className="text-[var(--waftmail-ink)]">{uiText("本地正文缓存")}</span>
                             <span className="text-[var(--waftmail-ink-2)] tabular-nums">
                               {formatBytes(cacheStats[1])}
                             </span>
@@ -1662,7 +1672,7 @@ export function SettingsModal() {
 
                         <SettingsCard>
                           <div className="px-4 py-3 text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
-                            邮箱凭据与 AI API Key 均由本机系统加密保存，邮件同步直连对应服务商 IMAP/SMTP 或官方 API，不经过任何第三方中转服务器。
+                            {uiText("邮箱凭据与 AI API Key 均由本机系统加密保存，邮件同步直连对应服务商 IMAP/SMTP 或官方 API，不经过任何第三方中转服务器。")}
                           </div>
                         </SettingsCard>
                       </>

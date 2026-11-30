@@ -1,3 +1,4 @@
+import { uiDiagnostic, getUiLanguage, uiText, useUiLanguage } from "@/i18n";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -45,7 +46,7 @@ const FOLDER_TITLES: Record<string, string> = {
   snoozed: "稍后处理",
   sent: "已发送",
   drafts: "草稿箱",
-  archive: "归档",
+  archive: "归档邮件",
   spam: "垃圾邮件",
   trash: "废纸篓",
 };
@@ -54,10 +55,10 @@ function formatRelativeTime(ms: number, nowMs: number): string {
   const now = new Date(nowMs);
   const d = new Date(ms);
   const diff = nowMs - ms;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分钟前`;
+  if (diff < 60_000) return uiText("刚刚");
+  if (diff < 3_600_000) return new Intl.RelativeTimeFormat(getUiLanguage(), { style: "short" }).format(-Math.floor(diff / 60_000), "minute");
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString("zh-CN", {
+    return d.toLocaleTimeString(getUiLanguage(), {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
@@ -65,8 +66,8 @@ function formatRelativeTime(ms: number, nowMs: number): string {
   }
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return "昨天";
-  return `${d.getMonth() + 1}/${d.getDate()}`;
+  if (d.toDateString() === yesterday.toDateString()) return uiText("昨天");
+  return d.toLocaleDateString(getUiLanguage(), { month: "numeric", day: "numeric" });
 }
 
 function sectionBucket(ms: number, nowMs: number): string {
@@ -81,8 +82,6 @@ function sectionBucket(ms: number, nowMs: number): string {
   if (ms >= startOfToday - 7 * 86_400_000) return "本周";
   return "更早";
 }
-
-const UNKNOWN_SENDER = { name: "未知发件人", email: "" };
 
 const EMPTY_COPY: Record<string, string> = {
   inbox: "收件箱已清空",
@@ -155,7 +154,8 @@ const ThreadRow = memo(function ThreadRow({
   showBottomDivider,
   now,
 }: ThreadRowProps) {
-  const sender = t.participants[0] ?? UNKNOWN_SENDER;
+  useUiLanguage();
+  const sender = t.participants[0] ?? { name: uiText("未知发件人"), email: "" };
   const avatarStyle = getAvatarStyle(sender.email || sender.name, isDark);
   const mutate = (action: ThreadAction) =>
     void useWaftmailStore.getState().mutateThreads([t.id], action);
@@ -225,8 +225,8 @@ const ThreadRow = memo(function ThreadRow({
             e.stopPropagation();
             useWaftmailStore.getState().toggleSelection(t.id);
           }}
-          title="多选"
-          aria-label={isChecked ? "取消选择" : "选择这封邮件"}
+          title={uiText("多选")}
+          aria-label={isChecked ? uiText("取消选择") : uiText("选择这封邮件")}
           aria-pressed={isChecked}
           className="mt-0.5 w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-[11.5px] font-semibold shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.06)] transition-transform duration-150 active:scale-95"
           style={
@@ -280,7 +280,7 @@ const ThreadRow = memo(function ThreadRow({
               {(t.securityRisk === "danger" ||
                 t.securityRisk === "caution") && (
                 <ShieldAlert role="img"
-                  aria-label={t.securityRisk === "danger" ? "会话含高风险邮件" : "会话含需核实的邮件"}
+                  aria-label={t.securityRisk === "danger" ? uiText("会话含高风险邮件") : uiText("会话含需核实的邮件")}
                   className={cn(
                     "w-3.5 h-3.5 shrink-0",
                     t.securityRisk === "danger"
@@ -319,7 +319,7 @@ const ThreadRow = memo(function ThreadRow({
                     : "font-normal text-[var(--waftmail-ink-2)]"
                 )}
               >
-                {t.subject || "(无主题)"}
+                {t.subject || uiText("(无主题)")}
               </div>
               <div className="truncate text-[11.5px] text-[var(--waftmail-ink-3)] mt-0.5 leading-snug">
                 {t.snippet}
@@ -348,8 +348,8 @@ const ThreadRow = memo(function ThreadRow({
         >
           <button
             type="button"
-            title="归档 (E)"
-            aria-label="归档"
+            title={uiText("归档 (E)")}
+            aria-label={uiText("归档")}
             onClick={() => mutate("archive")}
             className="p-1 rounded hover:bg-[var(--waftmail-wash)] text-[var(--waftmail-ink-2)] press-scale"
           >
@@ -357,8 +357,8 @@ const ThreadRow = memo(function ThreadRow({
           </button>
           <button
             type="button"
-            title={t.isUnread ? "标为已读" : "标为未读"}
-            aria-label={t.isUnread ? "标为已读" : "标为未读"}
+            title={t.isUnread ? uiText("标为已读") : uiText("标为未读")}
+            aria-label={t.isUnread ? uiText("标为已读") : uiText("标为未读")}
             onClick={() => mutate(t.isUnread ? "read" : "unread")}
             className="p-1 rounded hover:bg-[var(--waftmail-wash)] text-[var(--waftmail-ink-2)] press-scale"
           >
@@ -366,8 +366,8 @@ const ThreadRow = memo(function ThreadRow({
           </button>
           <button
             type="button"
-            title="删除"
-            aria-label="移至废纸篓"
+            title={uiText("删除")}
+            aria-label={uiText("移至废纸篓")}
             onClick={() => mutate("trash")}
             className="p-1 rounded hover:bg-[rgba(229,72,77,0.12)] text-[var(--waftmail-red)] press-scale"
           >
@@ -380,6 +380,7 @@ const ThreadRow = memo(function ThreadRow({
 });
 
 function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
+  useUiLanguage();
   const { mutateThreads, openReply } = useWaftmailStore.getState();
   return (
     <>
@@ -388,7 +389,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
         className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
       >
         <Reply className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
-        <span>回复邮件</span>
+        <span>{uiText("回复邮件")}</span>
       </ContextMenu.Item>
       <ContextMenu.Item
         onSelect={() => void mutateThreads([t.id], "archive")}
@@ -396,7 +397,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
       >
         <span className="flex items-center gap-2">
           <Archive className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
-          <span>归档完成</span>
+          <span>{uiText("归档完成")}</span>
         </span>
         <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">E</span>
       </ContextMenu.Item>
@@ -411,7 +412,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
       >
         <span className="flex items-center gap-2">
           <MailOpen className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
-          <span>{t.isUnread ? "标为已读" : "标为未读"}</span>
+          <span>{t.isUnread ? uiText("标为已读") : uiText("标为未读")}</span>
         </span>
         <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">U</span>
       </ContextMenu.Item>
@@ -426,7 +427,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
       >
         <span className="flex items-center gap-2">
           <Star className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
-          <span>{t.isStarred ? "取消星标" : "添加星标"}</span>
+          <span>{t.isStarred ? uiText("取消星标") : uiText("添加星标")}</span>
         </span>
         <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">S</span>
       </ContextMenu.Item>
@@ -439,7 +440,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
         className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
       >
         <Clock className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
-        <span>1 小时后提醒</span>
+        <span>{uiText("1 小时后提醒")}</span>
       </ContextMenu.Item>
       <ContextMenu.Separator className="my-1 h-px bg-[var(--waftmail-border-subtle)]" />
       <ContextMenu.Item
@@ -447,7 +448,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
         className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
       >
         <AlertOctagon className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
-        <span>移入垃圾邮件</span>
+        <span>{uiText("移入垃圾邮件")}</span>
       </ContextMenu.Item>
       <ContextMenu.Item
         onSelect={() => void mutateThreads([t.id], "trash")}
@@ -455,7 +456,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
       >
         <span className="flex items-center gap-2">
           <Trash2 className="w-3.5 h-3.5" />
-          <span>移至废纸篓</span>
+          <span>{uiText("移至废纸篓")}</span>
         </span>
         <span className="text-[10.5px] font-mono opacity-70">⌫</span>
       </ContextMenu.Item>
@@ -464,6 +465,7 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
 }
 
 export const MessageList = memo(function MessageList() {
+  const locale = useUiLanguage();
   const {
     threads,
     hasMoreThreads,
@@ -595,7 +597,7 @@ export const MessageList = memo(function MessageList() {
     try {
       await loadMoreThreads();
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       loadingMoreRef.current = false;
       setLoadingMore(false);
@@ -613,15 +615,15 @@ export const MessageList = memo(function MessageList() {
 
   const folderTitle = useMemo(() => {
     if (activeFolderId) {
-      return folders.find((f) => f.id === activeFolderId)?.name ?? "文件夹";
+      return folders.find((f) => f.id === activeFolderId)?.name ?? uiText("文件夹");
     }
-    return FOLDER_TITLES[activeFolderRole] ?? "收件箱";
-  }, [activeFolderId, activeFolderRole, folders]);
+    return uiText(FOLDER_TITLES[activeFolderRole] ?? "收件箱");
+  }, [activeFolderId, activeFolderRole, folders, locale]);
 
   const copyOtp = (code: string, threadId: string) => {
     void navigator.clipboard.writeText(code);
     setOtpCopied(true);
-    toast.success(`验证码 ${code} 已复制`);
+    toast.success(uiText("验证码 {0} 已复制", code));
     window.setTimeout(() => {
       setOtpCopied(false);
       void mutateThreads([threadId], "read", { silent: true });
@@ -655,7 +657,7 @@ export const MessageList = memo(function MessageList() {
         <div className="waftmail-liquid-pill px-0.5 shrink-0">
           <PressButton
             size="icon"
-            tooltip="同步邮箱"
+            tooltip={uiText("同步邮箱")}
             onClick={() => void syncNow(activeAccountId)}
             className="waftmail-liquid-seg w-[32px] p-0"
           >
@@ -669,7 +671,7 @@ export const MessageList = memo(function MessageList() {
           <span className="waftmail-liquid-divider" />
           <PressButton
             size="icon"
-            tooltip={isCompact ? "切换卡片视图" : "切换紧凑列表"}
+            tooltip={isCompact ? uiText("切换卡片视图") : uiText("切换紧凑列表")}
             onClick={() =>
               void updateSettings((saved) => ({
                 listDensity: saved.listDensity === "list" ? "card" : "list",
@@ -688,7 +690,7 @@ export const MessageList = memo(function MessageList() {
 
       {/* Quiet Filter Chips Strip */}
       <div className="px-3 pb-2 border-b border-[var(--waftmail-border-subtle)] shrink-0">
-        <div role="group" aria-label="邮件筛选" className="flex items-center gap-1.5">
+        <div role="group" aria-label={uiText("邮件筛选")} className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={clearFilters}
@@ -700,7 +702,7 @@ export const MessageList = memo(function MessageList() {
                 : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
             )}
           >
-            全部
+            {uiText("全部")}
           </button>
           <button
             type="button"
@@ -713,7 +715,7 @@ export const MessageList = memo(function MessageList() {
                 : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
             )}
           >
-            未读
+            {uiText("未读")}
           </button>
           <button
             type="button"
@@ -726,7 +728,7 @@ export const MessageList = memo(function MessageList() {
                 : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
             )}
           >
-            有附件
+            {uiText("有附件")}
           </button>
         </div>
 
@@ -743,19 +745,19 @@ export const MessageList = memo(function MessageList() {
             >
               <div className="flex items-center justify-between rounded-[9px] bg-[var(--waftmail-accent-soft)] px-2.5 py-1 text-[12px]">
                 <span className="font-medium text-[var(--waftmail-accent-text)] flex items-center gap-1">
-                  已选 <AnimatedNumber value={selectedIds.length} /> 封
+                  {uiText("已选")} <AnimatedNumber value={selectedIds.length} />
                 </span>
                 <div className="flex items-center gap-0.5">
                   <PressButton
                     size="icon"
-                    tooltip="归档"
+                    tooltip={uiText("归档")}
                     onClick={() => void mutateThreads(selectedIds, "archive")}
                   >
                     <Archive className="w-3.5 h-3.5" />
                   </PressButton>
                   <PressButton
                     size="icon"
-                    tooltip="标为已读"
+                    tooltip={uiText("标为已读")}
                     onClick={() => void mutateThreads(selectedIds, "read")}
                   >
                     <MailOpen className="w-3.5 h-3.5" />
@@ -763,14 +765,14 @@ export const MessageList = memo(function MessageList() {
                   <PressButton
                     size="icon"
                     variant="danger"
-                    tooltip="移至废纸篓"
+                    tooltip={uiText("移至废纸篓")}
                     onClick={() => void mutateThreads(selectedIds, "trash")}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </PressButton>
                   <PressButton
                     size="icon"
-                    tooltip="取消"
+                    tooltip={uiText("取消")}
                     onClick={clearSelection}
                   >
                     <X className="w-3.5 h-3.5" />
@@ -800,7 +802,7 @@ export const MessageList = memo(function MessageList() {
                 </span>
                 <div className="min-w-0">
                   <div className="text-[10.5px] text-[var(--waftmail-ink-3)] truncate">
-                    {otpThreads[0].participants[0]?.name} · 验证码
+                    {uiText("{0} · 验证码", otpThreads[0].participants[0]?.name || uiText("未知发件人"))}
                   </div>
                   <div className="font-mono text-[13.5px] font-bold tracking-widest text-[var(--waftmail-ink)] leading-tight">
                     {otpThreads[0].otpCode}
@@ -826,7 +828,7 @@ export const MessageList = memo(function MessageList() {
                       className="inline-flex items-center gap-1 text-[var(--waftmail-green)]"
                     >
                       <Check className="w-3 h-3" />
-                      <span>已复制</span>
+                      <span>{uiText("已复制")}</span>
                     </motion.span>
                   ) : (
                     <motion.span
@@ -838,7 +840,7 @@ export const MessageList = memo(function MessageList() {
                       className="inline-flex items-center gap-1"
                     >
                       <Copy className="w-3 h-3" />
-                      <span>复制</span>
+                      <span>{uiText("复制")}</span>
                     </motion.span>
                   )}
                 </AnimatePresence>
@@ -861,10 +863,10 @@ export const MessageList = memo(function MessageList() {
           </div>
           <div className="text-[13px] font-medium text-[var(--waftmail-ink-2)]">
             {filtersActive
-              ? "没有符合筛选条件的邮件"
+              ? uiText("没有符合筛选条件的邮件")
               : activeFolderId
-                ? "这个文件夹还是空的"
-                : (EMPTY_COPY[activeFolderRole] ?? "这里还没有邮件")}
+                ? uiText("这个文件夹还是空的")
+                : uiText(EMPTY_COPY[activeFolderRole] ?? "这里还没有邮件")}
           </div>
           {filtersActive && (
             <button
@@ -872,7 +874,7 @@ export const MessageList = memo(function MessageList() {
               onClick={clearFilters}
               className="mt-2.5 rounded-full bg-[var(--waftmail-wash)] hover:bg-[var(--waftmail-wash-strong)] px-3 py-1 text-[11.5px] font-medium text-[var(--waftmail-accent-text)] transition-colors press-scale cursor-default"
             >
-              清除筛选
+              {uiText("清除筛选")}
             </button>
           )}
         </div>
@@ -917,7 +919,7 @@ export const MessageList = memo(function MessageList() {
                         }}
                         className="flex items-center px-3 text-[10.5px] font-semibold tracking-wide text-[var(--waftmail-ink-3)]"
                       >
-                        {row.title}
+                        {uiText(row.title)}
                       </div>
                     );
                   }
@@ -952,7 +954,7 @@ export const MessageList = memo(function MessageList() {
                     onClick={() => void loadMore()}
                     className="rounded-full bg-[var(--waftmail-wash)] hover:bg-[var(--waftmail-wash-strong)] px-4 py-1.5 text-[12px] font-medium text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] transition-colors press-scale cursor-default disabled:opacity-50"
                   >
-                    {loadingMore ? "正在加载…" : "加载更早的邮件"}
+                    {loadingMore ? uiText("正在加载…") : uiText("加载更早的邮件")}
                   </button>
                 </div>
               )}
@@ -995,7 +997,7 @@ export const MessageList = memo(function MessageList() {
                   onClick={() => void syncNow(errorEntry.accountId)}
                   className="shrink-0 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                 >
-                  重试
+                  {uiText("重试")}
                 </button>
               )}
             </div>

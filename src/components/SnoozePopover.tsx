@@ -1,3 +1,4 @@
+import { uiText, useUiLanguage } from "@/i18n";
 import * as Popover from "@radix-ui/react-popover";
 import { Clock, Sun, Sunset, Calendar, CalendarDays } from "lucide-react";
 import type { ReactNode } from "react";
@@ -43,14 +44,15 @@ function nextMonday(): number {
 }
 
 export function SnoozePopover({ children, onSelect }: SnoozePopoverProps) {
+  useUiLanguage();
   const [open, setOpen] = useState(false);
 
   const presets = [
-    { label: "1 小时后", hint: "快速回看", icon: Clock, get: nextHour },
-    { label: "今晚 20:00", hint: "下班后", icon: Sunset, get: tonight },
-    { label: "明天 09:00", hint: "明早开工", icon: Sun, get: tomorrowMorning },
-    { label: "本周末", hint: "周六 10:00", icon: Calendar, get: thisWeekend },
-    { label: "下周一 09:00", hint: "下周处理", icon: CalendarDays, get: nextMonday },
+    { label: uiText("1 小时后"), hint: uiText("快速回看"), icon: Clock, get: nextHour },
+    { label: uiText("今晚 20:00"), hint: uiText("下班后"), icon: Sunset, get: tonight },
+    { label: uiText("明天 09:00"), hint: uiText("明早开工"), icon: Sun, get: tomorrowMorning },
+    { label: uiText("本周末"), hint: uiText("周六 10:00"), icon: Calendar, get: thisWeekend },
+    { label: uiText("下周一 09:00"), hint: uiText("下周处理"), icon: CalendarDays, get: nextMonday },
   ];
 
   return (
@@ -63,7 +65,7 @@ export function SnoozePopover({ children, onSelect }: SnoozePopoverProps) {
           className="waftmail-popover-content z-[180] w-56 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1.5 shadow-[var(--waftmail-modal-shadow)]"
         >
           <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--waftmail-ink-3)]">
-            稍后提醒我 (L)
+            {uiText("稍后提醒我 (L)")}
           </div>
           {presets.map((p) => {
             const Icon = p.icon;

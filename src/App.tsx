@@ -1,3 +1,4 @@
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
@@ -33,6 +34,7 @@ const MIN_LIST_WIDTH = 304;
 const MIN_DETAIL_WIDTH = 440;
 
 export function App() {
+  useUiLanguage();
   const composeOpen = useWaftmailStore((s) => s.compose.open);
   const composeSession = useWaftmailStore((s) => s.compose.session);
   const settingsOpen = useWaftmailStore((s) => s.settingsOpen);
@@ -58,11 +60,11 @@ export function App() {
     const { bootstrap, refreshAll, setSyncStatus, setViewportWidth } =
       useWaftmailStore.getState();
 
-    void bootstrap().catch((e) => toast.error(String(e)));
+    void bootstrap().catch((e) => toast.error(uiDiagnostic(e)));
     const delivery = api.onDelivery((result) => {
-      if (result.outcome === "sent") toast.success(result.detail);
-      else if (result.outcome === "uncertain") toast.warning(result.detail);
-      else toast.error(result.detail);
+      if (result.outcome === "sent") toast.success(uiDiagnostic(result.detail));
+      else if (result.outcome === "uncertain") toast.warning(uiDiagnostic(result.detail));
+      else toast.error(uiDiagnostic(result.detail));
     });
     let unlistenSync: (() => void) | undefined;
     let unlistenData: (() => void) | undefined;
@@ -256,13 +258,13 @@ export function App() {
                       <div
                         role="separator"
                         aria-orientation="vertical"
-                        aria-label="调整邮件列表宽度"
+                        aria-label={uiText("调整邮件列表宽度")}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           setDraggingDivider(true);
                         }}
                         onDoubleClick={handleResetListWidth}
-                        title="拖拽调整列宽，双击恢复默认宽度"
+                        title={uiText("拖拽调整列宽，双击恢复默认宽度")}
                         className="group/div relative w-2 -mx-1 z-20 cursor-ew-resize flex items-center justify-center shrink-0"
                       >
                         <span

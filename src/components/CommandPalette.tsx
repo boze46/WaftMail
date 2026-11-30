@@ -1,3 +1,4 @@
+import { uiText, useUiLanguage } from "@/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Command } from "cmdk";
@@ -23,6 +24,7 @@ import type { SearchResultItem } from "@/types/mail";
 import { PressButton } from "@/components/motion/PressButton";
 
 export function CommandPalette() {
+  useUiLanguage();
   const {
     commandOpen,
     setCommandOpen,
@@ -133,7 +135,7 @@ export function CommandPalette() {
             className="w-full max-w-[580px] overflow-hidden rounded-2xl border border-[var(--waftmail-border)] waftmail-glass shadow-[var(--waftmail-modal-shadow)]"
           >
             <Command
-              label="搜索邮件或执行命令"
+              label={uiText("搜索邮件或执行命令")}
               shouldFilter={false}
               value={selection}
               onValueChange={setSelection}
@@ -170,7 +172,7 @@ export function CommandPalette() {
                     }
                     setQuery(value);
                   }}
-                  placeholder="搜索邮件全文（支持中/英文）或执行快捷命令…"
+                  placeholder={uiText("搜索邮件全文（支持中/英文）或执行快捷命令…")}
                   className="flex-1 bg-transparent text-[14px] text-[var(--waftmail-ink)] placeholder:text-[var(--waftmail-ink-3)] outline-none"
                 >
                   <input {...(!explicitSelection.current && results[0] ? {
@@ -185,11 +187,11 @@ export function CommandPalette() {
               {failed && (
                 <div className="mx-2 mt-2 flex items-center justify-between gap-3 rounded-xl bg-[var(--waftmail-wash)] px-3 py-2">
                   <span role="alert" className="text-[13px] text-[var(--waftmail-ink-2)]">
-                    邮件搜索失败
+                    {uiText("邮件搜索失败")}
                   </span>
                   <PressButton
                     variant="subtle"
-                    aria-label="重试搜索"
+                    aria-label={uiText("重试搜索")}
                     onKeyDown={(event) => { if (event.key === "Enter") event.stopPropagation(); }}
                     onClick={() => {
                       explicitSelection.current = false;
@@ -198,7 +200,7 @@ export function CommandPalette() {
                       searchInput.current?.focus();
                     }}
                   >
-                    重试
+                    {uiText("重试")}
                   </PressButton>
                 </div>
               )}
@@ -208,7 +210,7 @@ export function CommandPalette() {
                   <Command.Group
                     heading={
                       <span className="px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
-                        邮件全文检索 ({results.length})
+                        {uiText("邮件全文检索 ({0})", results.length)}
                       </span>
                     }
                   >
@@ -258,14 +260,14 @@ export function CommandPalette() {
 
                 {trimmed && current?.results?.length === 0 && (
                   <div role="status" className="py-8 text-center text-[13px] text-[var(--waftmail-ink-3)]">
-                    未找到匹配 “{query}” 的邮件
+                    {uiText("未找到匹配 “{0}” 的邮件", query)}
                   </div>
                 )}
 
                 <Command.Group
                   heading={
                     <span className="px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
-                      快捷动作
+                      {uiText("快捷动作")}
                     </span>
                   }
                 >
@@ -275,7 +277,7 @@ export function CommandPalette() {
                   >
                     <span className="flex items-center gap-2.5">
                       <SquarePen className="w-4 h-4 text-[var(--waftmail-accent)]" />
-                      <span>撰写新邮件</span>
+                      <span>{uiText("撰写新邮件")}</span>
                     </span>
                     <kbd className="text-[11px] text-[var(--waftmail-ink-3)] font-mono">
                       C
@@ -294,7 +296,7 @@ export function CommandPalette() {
                       >
                         <span className="flex items-center gap-2.5">
                           <Archive className="w-4 h-4 text-[var(--waftmail-ink-2)]" />
-                          <span>归档当前会话</span>
+                          <span>{uiText("归档当前会话")}</span>
                         </span>
                         <kbd className="text-[11px] text-[var(--waftmail-ink-3)] font-mono">
                           E
@@ -310,7 +312,7 @@ export function CommandPalette() {
                       >
                         <span className="flex items-center gap-2.5">
                           <Star className="w-4 h-4 text-[var(--waftmail-amber)]" />
-                          <span>星标当前会话</span>
+                          <span>{uiText("星标当前会话")}</span>
                         </span>
                         <kbd className="text-[11px] text-[var(--waftmail-ink-3)] font-mono">
                           S
@@ -324,7 +326,7 @@ export function CommandPalette() {
                     className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-[var(--waftmail-ink)] transition-colors aria-selected:bg-[var(--waftmail-wash)] cursor-default"
                   >
                     <ListTodo className="w-4 h-4 text-[var(--waftmail-accent)]" />
-                    <span>进入待处理视图</span>
+                    <span>{uiText("进入待处理视图")}</span>
                   </Command.Item>
 
                   <Command.Item
@@ -334,14 +336,14 @@ export function CommandPalette() {
                     className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-[var(--waftmail-ink)] transition-colors aria-selected:bg-[var(--waftmail-wash)] cursor-default"
                   >
                     <RefreshCw className="w-4 h-4 text-[var(--waftmail-ink-2)]" />
-                    <span>立即同步邮箱</span>
+                    <span>{uiText("立即同步邮箱")}</span>
                   </Command.Item>
                 </Command.Group>
 
                 <Command.Group
                   heading={
                     <span className="px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
-                      前往
+                      {uiText("前往")}
                     </span>
                   }
                 >
@@ -352,7 +354,7 @@ export function CommandPalette() {
                     className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-[var(--waftmail-ink)] transition-colors aria-selected:bg-[var(--waftmail-wash)] cursor-default"
                   >
                     <Inbox className="w-4 h-4 text-[var(--waftmail-ink-2)]" />
-                    <span>收件箱</span>
+                    <span>{uiText("收件箱")}</span>
                   </Command.Item>
                   <Command.Item
                     onSelect={() =>
@@ -361,7 +363,7 @@ export function CommandPalette() {
                     className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-[var(--waftmail-ink)] transition-colors aria-selected:bg-[var(--waftmail-wash)] cursor-default"
                   >
                     <Clock className="w-4 h-4 text-[var(--waftmail-ink-2)]" />
-                    <span>稍后处理</span>
+                    <span>{uiText("稍后处理")}</span>
                   </Command.Item>
                   <Command.Item
                     onSelect={() =>
@@ -370,14 +372,14 @@ export function CommandPalette() {
                     className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-[var(--waftmail-ink)] transition-colors aria-selected:bg-[var(--waftmail-wash)] cursor-default"
                   >
                     <Send className="w-4 h-4 text-[var(--waftmail-ink-2)]" />
-                    <span>已发送</span>
+                    <span>{uiText("已发送")}</span>
                   </Command.Item>
                   <Command.Item
                     onSelect={() => runAndClose(() => setAddAccountOpen(true))}
                     className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-[var(--waftmail-ink)] transition-colors aria-selected:bg-[var(--waftmail-wash)] cursor-default"
                   >
                     <Plus className="w-4 h-4 text-[var(--waftmail-accent)]" />
-                    <span>添加新邮箱账号</span>
+                    <span>{uiText("添加新邮箱账号")}</span>
                   </Command.Item>
                   <Command.Item
                     onSelect={() => runAndClose(() => setSettingsOpen(true))}
@@ -385,7 +387,7 @@ export function CommandPalette() {
                   >
                     <span className="flex items-center gap-2.5">
                       <Settings className="w-4 h-4 text-[var(--waftmail-ink-2)]" />
-                      <span>打开 waftmail 设置</span>
+                      <span>{uiText("打开 waftmail 设置")}</span>
                     </span>
                     <kbd className="text-[11px] text-[var(--waftmail-ink-3)] font-mono">
                       ⌘,
@@ -395,8 +397,8 @@ export function CommandPalette() {
               </Command.List>
 
               <div className="h-8 px-4 border-t border-[var(--waftmail-border-subtle)] flex items-center justify-between text-[11px] text-[var(--waftmail-ink-3)]">
-                <span>SQLite FTS5 毫秒级本地全文检索</span>
-                <span>↑↓ 选择 · ↵ 打开 · ESC 关闭</span>
+                <span>{uiText("SQLite FTS5 毫秒级本地全文检索")}</span>
+                <span>{uiText("↑↓ 选择 · ↵ 打开 · ESC 关闭")}</span>
               </div>
             </Command>
           </motion.div>

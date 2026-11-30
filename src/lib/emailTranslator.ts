@@ -1,3 +1,4 @@
+import { getUiLanguage, uiText } from "@/i18n";
 export interface TranslationLanguageOption {
   code: string;
   label: string;
@@ -25,30 +26,38 @@ export const TRANSLATION_LANGUAGES: TranslationLanguageOption[] = [
 ];
 
 export function languageLabel(code?: string | null): string {
-  if (!code) return "外语";
+  if (!code) return uiText("外语");
+  const locale = getUiLanguage();
+  if (locale !== "zh-CN") {
+    try {
+      return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code;
+    } catch {
+      return code;
+    }
+  }
   const lower = code.toLowerCase();
   const exact = TRANSLATION_LANGUAGES.find((l) => l.code.toLowerCase() === lower);
   if (exact) return exact.label;
-  if (lower.startsWith("zh-tw") || lower.startsWith("zh-hant")) return "繁體中文";
-  if (lower.startsWith("zh")) return "中文";
-  if (lower.startsWith("en")) return "英语";
-  if (lower.startsWith("ja")) return "日语";
-  if (lower.startsWith("ko")) return "韩语";
+  if (lower.startsWith("zh-tw") || lower.startsWith("zh-hant")) return uiText("繁體中文");
+  if (lower.startsWith("zh")) return uiText("中文");
+  if (lower.startsWith("en")) return uiText("英语");
+  if (lower.startsWith("ja")) return uiText("日语");
+  if (lower.startsWith("ko")) return uiText("韩语");
   return code;
 }
 
 export function providerLabel(provider?: string | null): string {
   switch (provider) {
     case "ai":
-      return "AI 助手";
+      return uiText("AI 助手");
     case "deepl":
       return "DeepL";
     case "microsoft":
-      return "微软翻译";
+      return uiText("微软翻译");
     case "custom_llm":
-      return "自定义 AI 翻译";
+      return uiText("自定义 AI 翻译");
     default:
-      return "Google 翻译";
+      return uiText("Google 翻译");
   }
 }
 

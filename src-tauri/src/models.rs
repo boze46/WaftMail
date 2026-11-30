@@ -453,6 +453,8 @@ pub struct SyncStatusPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_ui_language")]
+    pub language: String,
     pub theme: String,                // "system" | "light" | "dark"
     pub list_density: String,         // "card" | "list"
     pub shortcut_preset: String,      // "modern" | "gmail"
@@ -467,9 +469,14 @@ pub struct AppSettings {
     pub text_zoom: f64,
 }
 
+fn default_ui_language() -> String {
+    "zh-CN".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            language: default_ui_language(),
             theme: "system".to_string(),
             list_density: "card".to_string(),
             shortcut_preset: "modern".to_string(),

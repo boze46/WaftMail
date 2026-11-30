@@ -1,4 +1,5 @@
 import { Mail } from "lucide-react";
+import { uiText, useUiLanguage } from "@/i18n";
 import gmailSvg from "@/assets/providers/gmail.svg";
 import outlookSvg from "@/assets/providers/outlook.svg";
 import icloudSvg from "@/assets/providers/icloud.svg";
@@ -42,12 +43,13 @@ export function ProviderIcon({
   size?: number;
   className?: string;
 }) {
+  useUiLanguage();
   const asset = PROVIDER_ASSETS[provider] ?? PROVIDER_ASSETS.customImap;
 
   if (provider === "customImap" || asset.monochrome) {
     return (
       <Mail
-        aria-label={asset.alt}
+        aria-label={uiText(asset.alt)}
         width={size}
         height={size}
         strokeWidth={1.75}
@@ -59,7 +61,7 @@ export function ProviderIcon({
   return (
     <img
       src={asset.src}
-      alt={asset.alt}
+      alt={uiText(asset.alt)}
       width={size}
       height={size}
       draggable={false}

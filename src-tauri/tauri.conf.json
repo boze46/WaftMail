@@ -41,6 +41,25 @@
       "icons/icon.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "dmg": {
+        "background": "installer/macos/waftmail-dmg.png",
+        "windowSize": { "width": 680, "height": 404 },
+        "appPosition": { "x": 185, "y": 210 },
+        "applicationFolderPosition": { "x": 495, "y": 210 }
+      }
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["English", "SimpChinese", "TradChinese", "Japanese", "French", "Spanish"],
+        "displayLanguageSelector": true,
+        "installerHooks": "installer/windows/language-selector.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/windows/header.bmp",
+        "sidebarImage": "installer/windows/welcome.bmp"
+      }
+    }
   }
 }

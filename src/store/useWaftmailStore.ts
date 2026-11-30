@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { api } from "@/lib/tauri";
+import { uiDiagnostic, applyUiLanguage, getUiLanguage, uiText } from "@/i18n";
 import type {
   Account,
   AiConfig,
@@ -168,6 +169,7 @@ function cacheTheme(theme: AppSettings["theme"]) {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  language: getUiLanguage(),
   theme: typeof window !== "undefined" ? readCachedTheme() : "system",
   listDensity: "card",
   shortcutPreset: "modern",
@@ -207,7 +209,8 @@ let settingsWrites = Promise.resolve();
 function showSettings(settings: AppSettings) {
   const resolvedTheme = applyThemeClass(settings.theme);
   cacheTheme(settings.theme);
-  useWaftmailStore.setState({ settings, resolvedTheme });
+  const language = applyUiLanguage(settings.language);
+  useWaftmailStore.setState({ settings: { ...settings, language }, resolvedTheme });
 }
 
 function loadSettings() {
@@ -564,13 +567,13 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
   bootstrap: async () => {
     // The thread list does not depend on settings; fetch it alongside everything else.
     const threadsDone = get().refreshThreads().catch(() => {
-      toast.error("暂时无法加载邮件正文，请稍后重试");
+      toast.error(uiText("暂时无法加载邮件正文，请稍后重试"));
     });
     const [presets, aiConfig, translationConfig] = await Promise.all([
       api.listProviderPresets(),
       api.getAiConfig().catch(() => null),
       api.getTranslationConfig().catch(() => null),
-      loadSettings().catch(() => { toast.error("无法读取设置，请稍后重试"); }),
+      loadSettings().catch(() => { toast.error(uiText("无法读取设置，请稍后重试")); }),
       refreshAccounts(),
       refreshFolders(null),
     ]);
@@ -695,7 +698,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     try {
       detail = await api.getThreadDetail(threadId, spam);
     } catch (e) {
-      if (request === detailVersion) toast.error(String(e));
+      if (request === detailVersion) toast.error(uiDiagnostic(e));
       return;
     }
     if (request !== detailVersion || threadId !== get().selectedThreadId) {
@@ -729,7 +732,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
         // The backend announces the change, which refreshes folder and account counts.
         await api.mutateThreads({ threadIds: [threadId], action: "read" }, spam);
       } catch (e) {
-        toast.error(String(e));
+        toast.error(uiDiagnostic(e));
         void get().refreshAll().catch(() => {});
       }
     }
@@ -825,14 +828,14 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const selected = get().threads.filter((t) => threadIds.includes(t.id));
       const count = selected.reduce((sum, t) => sum + t.messageCount, 0);
       const confirmed = await confirmMailAction({
-        title: "将选中的会话移入垃圾邮件？",
-        reason: "此操作会移动选中会话中的邮件。",
+        title: uiText("将选中的会话移入垃圾邮件？"),
+        reason: uiText("此操作会移动选中会话中的邮件。"),
         rows: [
-          { label: "会话", value: String(threadIds.length) },
-          ...(selected.length === threadIds.length ? [{ label: "邮件", value: String(count) }] : []),
+          { label: uiText("会话"), value: String(threadIds.length) },
+          ...(selected.length === threadIds.length ? [{ label: uiText("邮件"), value: String(count) }] : []),
         ],
-        cancel: "返回邮件",
-        accept: "移动会话",
+        cancel: uiText("返回邮件"),
+        accept: uiText("移动会话"),
       });
       if (!confirmed) return false;
     }
@@ -840,7 +843,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       action === "trash" &&
       !opts?.silent &&
       get().settings.confirmBeforeTrash &&
-      !window.confirm(`确定将选中的 ${threadIds.length} 封邮件移至废纸篓吗？`)
+      !window.confirm(uiText("确定将选中的 {0} 封邮件移至废纸篓吗？", threadIds.length))
     ) {
       return false;
     }
@@ -848,7 +851,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const origin = get();
     const originScope = listScopeVersion;
     const refreshAfterCommit = () => get().refreshAll().catch(() => {
-      toast.error("操作已保存，刷新邮箱失败");
+      toast.error(uiText("操作已保存，刷新邮箱失败"));
     });
     const commit = async () => {
       try {
@@ -860,7 +863,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
         }, origin.activeFolderRole === "spam");
         return true;
       } catch (error) {
-        toast.error(`操作未完成：${String(error)}`);
+        toast.error(uiText("操作未完成：{0}", String(error)));
         return false;
       }
     };
@@ -961,10 +964,10 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
 
     if (!opts?.silent) {
       const undo = UNDO_ACTION[action];
-      toast.success(ACTION_LABELS[action] || "操作已完成", {
+      toast.success(uiText(ACTION_LABELS[action] || "操作已完成"), {
         action: undo
           ? {
-              label: "撤销",
+              label: uiText("撤销"),
               onClick: () => {
                 void get().mutateThreads(threadIds, undo, { silent: true });
               },
@@ -978,9 +981,9 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
   syncNow: async (accountId = null) => {
     try {
       const count = await api.syncAccount(accountId);
-      toast.success(count > 0 ? `已同步 ${count} 封新邮件` : "邮箱已是最新状态");
+      toast.success(count > 0 ? uiText("已同步 {0} 封新邮件", count) : uiText("邮箱已是最新状态"));
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     }
   },
 
@@ -1031,12 +1034,12 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
         ? await api.getThreadDetail(source, start.activeFolderRole === "spam")
         : null;
       const msg = typeof source === "string" ? latestReplyMessage(thread?.messages ?? []) : source;
-      if (!msg) throw new Error("找不到要回复或转发的原邮件");
+      if (!msg) throw new Error(uiText("找不到要回复或转发的原邮件"));
       const own = start.accounts.find((a) => a.id === msg.accountId)?.email ||
         thread?.summary.accountEmail || start.threads.find((t) => t.id === msg.threadId)?.accountEmail;
-      if (mode !== "forward" && !own) throw new Error("找不到原邮件的发件账号，请刷新后重试");
+      if (mode !== "forward" && !own) throw new Error(uiText("找不到原邮件的发件账号，请刷新后重试"));
       const original = mode === "forward" ? await readMessageBody(msg) : msg;
-      if (mode === "forward" && msg.attachments.length) loading = toast.loading("正在准备转发的原附件…");
+      if (mode === "forward" && msg.attachments.length) loading = toast.loading(uiText("正在准备转发的原附件…"));
       const attachments = mode === "forward" ? await api.prepareForwardAttachments(msg.id) : [];
       const current = get();
       if (intent !== composeIntent || start.viewMode !== current.viewMode ||
@@ -1044,7 +1047,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
           (start.viewMode === "flow" && start.threads[start.flowIndex]?.id !== current.threads[current.flowIndex]?.id)) return;
       current.openCompose({ ...replyFields(original, mode, own), attachments });
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       if (loading !== undefined) toast.dismiss(loading);
     }
@@ -1116,28 +1119,28 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       await get().mutateThreads([archiveThreadId], "archive", { silent: true });
     }
     if (delay > 0)
-      toast(`邮件将在 ${delay} 秒后发出`, {
+      toast(uiText("邮件将在 {0} 秒后发出", delay), {
         duration: delay * 1000,
         action: {
-          label: "撤销发送",
+          label: uiText("撤销发送"),
           onClick: async () => {
             try {
               const saved = await api.editLocalDraft(id);
               if (!saved) {
-                toast.info("邮件已进入投递流程");
+                toast.info(uiText("邮件已进入投递流程"));
                 return;
               }
               get().openCompose({ ...saved, draftId: id });
-              toast.info("已撤销发送，返回草稿编辑");
+              toast.info(uiText("已撤销发送，返回草稿编辑"));
             } catch (e) {
-              toast.error(String(e));
+              toast.error(uiDiagnostic(e));
             }
           },
         },
       });
     void get()
       .refreshAll()
-      .catch((e) => toast.error(String(e)));
+      .catch((e) => toast.error(uiDiagnostic(e)));
   },
 
   updateSettings: (change) => {
@@ -1154,7 +1157,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
         showSettings(saved);
         throw error;
       }
-    }).catch(() => { toast.error("无法保存设置，请稍后重试"); });
+    }).catch(() => { toast.error(uiText("无法保存设置，请稍后重试")); });
     return settingsWrites;
   },
 

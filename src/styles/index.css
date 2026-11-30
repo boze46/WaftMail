@@ -159,6 +159,16 @@ body,
   user-select: text;
 }
 
+html:lang(zh-Hant) :is(body, #root) {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC",
+    "Microsoft JhengHei", "Noto Sans CJK TC", "Segoe UI", sans-serif;
+}
+
+html:lang(ja) :is(body, #root) {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans",
+    "Yu Gothic UI", "Noto Sans CJK JP", "Segoe UI", sans-serif;
+}
+
 /* While a pane divider is dragged, mail frames must not capture the pointer. */
 body.waftmail-resizing iframe {
   pointer-events: none;

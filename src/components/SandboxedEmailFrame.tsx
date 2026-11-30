@@ -1,3 +1,4 @@
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   applyDarkLuminanceInversion,
@@ -73,6 +74,7 @@ export function SandboxedEmailFrame({
   translationProvider?: string;
   onTranslationUpdate?: (state: EmailTranslationState) => void;
 }) {
+  useUiLanguage();
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const roRef = useRef<ResizeObserver | null>(null);
@@ -305,7 +307,7 @@ export function SandboxedEmailFrame({
         onTranslationUpdateRef.current?.({
           status: "failed",
           providerLabel: resolvedLabel,
-          error: firstError || "翻译失败，请重试",
+          error: firstError || uiText("翻译失败，请重试"),
         });
       } else {
         onTranslationUpdateRef.current?.({
@@ -450,7 +452,7 @@ export function SandboxedEmailFrame({
       <div className="relative isolate">
       <iframe
         ref={iframeRef}
-        title="email-body"
+        title={uiText("邮件正文")}
         srcDoc={srcDoc}
         onLoad={() => {
           const doc = iframeRef.current?.contentDocument;
@@ -502,20 +504,20 @@ export function SandboxedEmailFrame({
         <ContextMenu.Portal>
           <ContextMenu.Content className="waftmail-dropdown-menu z-[230] min-w-32 rounded-xl p-1.5 text-sm">
             <ContextMenu.Item className="rounded-md px-2 py-1 outline-none focus:bg-[var(--waftmail-wash)]"
-              onSelect={() => { if (menuLink.current) activate(menuLink.current); }}>打开链接</ContextMenu.Item>
+              onSelect={() => { if (menuLink.current) activate(menuLink.current); }}>{uiText("打开链接")}</ContextMenu.Item>
             <ContextMenu.Item className="rounded-md px-2 py-1 outline-none focus:bg-[var(--waftmail-wash)]"
               onSelect={() => {
                 if (menuLink.current) void navigator.clipboard.writeText(menuLink.current.href)
-                  .then(() => toast.success("链接地址已复制")).catch((e) => toast.error(String(e)));
-              }}>复制链接地址</ContextMenu.Item>
+                  .then(() => toast.success(uiText("链接地址已复制"))).catch((e) => toast.error(uiDiagnostic(e)));
+              }}>{uiText("复制链接地址")}</ContextMenu.Item>
           </ContextMenu.Content>
         </ContextMenu.Portal>
       </ContextMenu.Root>
       </div>
       {activeHref && preview && (
         <div id={previewId} role="status" dir="ltr" className="pointer-events-none fixed bottom-3 right-3 z-[220] max-w-[min(75vw,40rem)] break-all rounded-md border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 py-1.5 text-xs text-[var(--waftmail-ink)] shadow">
-          {preview.via && <span>经 {preview.via} · </span>}
-          {preview.unknownDestination ? "最终网站未知" : <><strong>{preview.site}</strong>{preview.host !== preview.site && `（${preview.host}）`}</>}
+          {preview.via && <span>{uiText("经 {0} ·", preview.via)} </span>}
+          {preview.unknownDestination ? uiText("最终网站未知") : <><strong>{preview.site}</strong>{preview.host !== preview.site && `（${preview.host}）`}</>}
         </div>
       )}
       {hasQuoteMarker && (
@@ -524,7 +526,7 @@ export function SandboxedEmailFrame({
           onClick={() => setQuotesExpanded((v) => !v)}
           className="mt-2 inline-flex items-center gap-1 rounded-full border border-[var(--waftmail-border)] bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash-strong)] press-scale cursor-default"
         >
-          <span>{quotesExpanded ? "收起引用内容" : "··· 展开历史引用"}</span>
+          <span>{quotesExpanded ? uiText("收起引用内容") : uiText("··· 展开历史引用")}</span>
         </button>
       )}
     </div>

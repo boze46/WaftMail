@@ -1,3 +1,4 @@
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import {
@@ -70,6 +71,7 @@ const stepVariants: Variants = {
 };
 
 export function AddAccountModal() {
+  useUiLanguage();
   const { addAccountOpen, setAddAccountOpen, presets, refreshAll } = useWaftmailSelect(
     "addAccountOpen",
     "setAddAccountOpen",
@@ -186,8 +188,8 @@ export function AddAccountModal() {
     setSmtpTls(res.smtpTls);
     toast.success(
       res.found
-        ? `已自动发现 ${res.imapHost} 配置 (${res.source})`
-        : "未发现公开 Autoconfig，已填入常规猜测地址"
+        ? uiText("已自动发现 {0} 配置 ({1})", res.imapHost, res.source)
+        : uiText("未发现公开 Autoconfig，已填入常规猜测地址")
     );
   };
 
@@ -241,7 +243,7 @@ export function AddAccountModal() {
         },
       });
       await refreshAll();
-      toast.success(`已添加邮箱 ${trimmedEmail}，正在后台同步`);
+      toast.success(uiText("已添加邮箱 {0}，正在后台同步", trimmedEmail));
       setAddAccountOpen(false);
       setSelectedPreset(null);
       setEmail("");
@@ -266,11 +268,11 @@ export function AddAccountModal() {
         color
       );
       await refreshAll();
-      toast.success(`OAuth2 授权成功：${acc.email}`);
+      toast.success(uiText("OAuth2 授权成功：{0}", acc.email));
       setAddAccountOpen(false);
       setSelectedPreset(null);
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       setSubmitting(false);
     }
@@ -280,7 +282,7 @@ export function AddAccountModal() {
     <ModalDialog
       open={addAccountOpen}
       onOpenChange={setAddAccountOpen}
-      label={selectedPreset ? `连接 ${selectedPreset.name}` : "添加邮箱账号"}
+      label={selectedPreset ? uiText("连接 {0}", uiText(selectedPreset.name)) : uiText("添加邮箱账号")}
       backdropClassName="z-[225] bg-black/35"
       panelClassName="w-full max-w-[540px] max-h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-modal-bg)] shadow-[var(--waftmail-modal-shadow)]"
     >
@@ -289,24 +291,24 @@ export function AddAccountModal() {
               <div className="flex items-center gap-2.5 min-w-0">
                 {selectedPreset ? (
                   <>
-                    <PressButton size="icon" tooltip="返回服务商列表" onClick={goBack}>
+                    <PressButton size="icon" tooltip={uiText("返回服务商列表")} onClick={goBack}>
                       <ArrowLeft className="w-4 h-4" />
                     </PressButton>
                     <ProviderIcon provider={selectedPreset.id} size={20} />
                     <h3 className="text-[14px] font-semibold text-[var(--waftmail-ink)] truncate">
-                      连接 {selectedPreset.name}
+                      {uiText("连接 {0}", uiText(selectedPreset.name))}
                     </h3>
                   </>
                 ) : (
                   <>
                     <ProviderIcon provider="demo" size={20} />
                     <h3 className="text-[14px] font-semibold text-[var(--waftmail-ink)]">
-                      添加邮箱账号
+                      {uiText("添加邮箱账号")}
                     </h3>
                   </>
                 )}
               </div>
-              <PressButton size="icon" tooltip="关闭添加邮箱" onClick={() => setAddAccountOpen(false)}>
+              <PressButton size="icon" tooltip={uiText("关闭添加邮箱")} onClick={() => setAddAccountOpen(false)}>
                 <X className="w-4 h-4" />
               </PressButton>
             </div>
@@ -325,13 +327,13 @@ export function AddAccountModal() {
                     className="space-y-5"
                   >
                     <p className="text-[12px] text-[var(--waftmail-ink-3)]">
-                      选择邮箱服务商，密码与令牌由本机系统加密保存
+                      {uiText("选择邮箱服务商，密码与令牌由本机系统加密保存")}
                     </p>
 
                     {/* Side-by-Side Raised OAuth Quick Login Cards */}
                     <div className="space-y-2">
                       <div className="text-[11px] font-medium text-[var(--waftmail-ink-3)]">
-                        快速授权登录
+                        {uiText("快速授权登录")}
                       </div>
                       <div className="grid grid-cols-2 gap-2.5">
                         {oauthPresets.map((p) => {
@@ -349,7 +351,7 @@ export function AddAccountModal() {
                                 </span>
                                 <span className="min-w-0">
                                   <span className="block text-[13.5px] font-semibold text-[var(--waftmail-ink)] leading-tight truncate">
-                                    {meta?.title ?? p.name}
+                                    {uiText(meta?.title ?? p.name)}
                                   </span>
                                   <span className="block text-[11px] text-[var(--waftmail-ink-3)] mt-0.5 truncate">
                                     {meta?.sub ?? "OAuth 2.0"}
@@ -366,7 +368,7 @@ export function AddAccountModal() {
                     {/* Symmetrical 2x5 Icon Tile Grid */}
                     <div className="space-y-2">
                       <div className="text-[11px] font-medium text-[var(--waftmail-ink-3)]">
-                        常用邮箱与企业邮
+                        {uiText("常用邮箱与企业邮")}
                       </div>
                       <div className="grid grid-cols-5 gap-2">
                         {gridPresets.map((p) => (
@@ -378,7 +380,7 @@ export function AddAccountModal() {
                           >
                             <ProviderIcon provider={p.id} size={24} />
                             <span className="text-[11.5px] font-medium text-[var(--waftmail-ink)] leading-tight whitespace-nowrap">
-                              {SHORT_LABELS[p.id]?.title ?? p.name}
+                              {uiText(SHORT_LABELS[p.id]?.title ?? p.name)}
                             </span>
                           </button>
                         ))}
@@ -398,10 +400,10 @@ export function AddAccountModal() {
                           </span>
                           <div className="text-left">
                             <div className="text-[13px] font-medium text-[var(--waftmail-ink)]">
-                              {customPreset.name}
+                              {uiText(customPreset.name)}
                             </div>
                             <div className="text-[11px] text-[var(--waftmail-ink-3)]">
-                              支持 Autoconfig 与企业域 MX 自动发现
+                              {uiText("支持 Autoconfig 与企业域 MX 自动发现")}
                             </div>
                           </div>
                         </span>
@@ -422,7 +424,7 @@ export function AddAccountModal() {
                     <div className="rounded-xl bg-[var(--waftmail-wash)] px-3.5 py-2.5 text-[12px] text-[var(--waftmail-ink-2)] flex items-start gap-2.5 leading-relaxed">
                       <Shield className="w-4 h-4 text-[var(--waftmail-accent)] shrink-0 mt-0.5" />
                       <div className="flex-1 space-y-1">
-                        <div>{selectedPreset.authHint}</div>
+                        <div>{uiText(selectedPreset.authHint)}</div>
                         {PROVIDER_HELP_URLS[selectedPreset.id] && (selectedPreset.id !== "gmail" || authTab === "password") && (
                           <button
                             type="button"
@@ -433,7 +435,7 @@ export function AddAccountModal() {
                             }
                             className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                           >
-                            <span>{selectedPreset.id === "zoho" ? "查看 Zoho 官方服务器配置" : "查看官方授权码获取入口"}</span>
+                            <span>{selectedPreset.id === "zoho" ? uiText("查看 Zoho 官方服务器配置") : uiText("查看官方授权码获取入口")}</span>
                             <ExternalLink className="w-3 h-3" />
                           </button>
                         )}
@@ -444,8 +446,8 @@ export function AddAccountModal() {
                       <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--waftmail-wash)] p-0.5">
                         {(
                           [
-                            { id: "oauth", label: "OAuth2 浏览器授权 (PKCE)" },
-                            { id: "password", label: "应用专用密码 (IMAP)" },
+                            { id: "oauth", label: uiText("OAuth2 浏览器授权 (PKCE)") },
+                            { id: "password", label: uiText("应用专用密码 (IMAP)") },
                           ] as const
                         ).map((t) => {
                           const active = authTab === t.id;
@@ -479,19 +481,19 @@ export function AddAccountModal() {
                       <div className="space-y-3">
                         {!selectedPreset.oauthConfigured && (
                           <p className="text-[12px] leading-relaxed text-[var(--waftmail-ink-2)]">
-                            当前构建需要自备 OAuth 应用，填写公开 Client ID 后即可打开浏览器。
+                            {uiText("当前构建需要自备 OAuth 应用，填写公开 Client ID 后即可打开浏览器。")}
                           </p>
                         )}
                         {showOAuthAdvanced && (
                           <div>
                             <label htmlFor="waft-oauth-client-id" className="block text-[12px] font-medium text-[var(--waftmail-ink-2)] mb-1">
-                              OAuth Client ID
+                              {uiText("OAuth 客户端 ID")}
                             </label>
                             <input
                               id="waft-oauth-client-id"
                               value={oauthClientId}
                               onChange={(e) => setOauthClientId(e.target.value)}
-                              placeholder="填入公开 Client ID"
+                              placeholder={uiText("填入公开 Client ID")}
                               className="w-full h-9 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 outline-none focus:border-[var(--waftmail-accent)]"
                             />
                           </div>
@@ -509,7 +511,7 @@ export function AddAccountModal() {
                                 setShowOAuthAdvanced(!showOAuthAdvanced);
                               }}
                             >
-                              使用自备 OAuth 应用
+                              {uiText("使用自备 OAuth 应用")}
                             </PressButton>
                           )}
                           <PressButton
@@ -524,8 +526,8 @@ export function AddAccountModal() {
                             )}
                             <span>
                               {submitting
-                                ? "等待浏览器完成授权…"
-                                : "打开浏览器完成 OAuth2 登录"}
+                                ? uiText("等待浏览器完成授权…")
+                                : uiText("打开浏览器完成 OAuth2 登录")}
                             </span>
                           </PressButton>
                         </div>
@@ -535,7 +537,7 @@ export function AddAccountModal() {
                         {selectedPreset.id === "zoho" && (
                           <div>
                             <label htmlFor="waft-zoho-server" className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
-                              Zoho 服务器配置
+                              {uiText("Zoho 服务器配置")}
                             </label>
                             <select
                               id="waft-zoho-server"
@@ -543,15 +545,15 @@ export function AddAccountModal() {
                               value={zohoServer}
                               onChange={(event) => chooseZohoServer(event.target.value)}
                             >
-                              <option value="standard">标准 .com 服务器</option>
-                              <option value="organization">付费组织 .com 服务器</option>
-                              <option value="custom">其他数据中心 · 手动填写</option>
+                              <option value="standard">{uiText("标准 .com 服务器")}</option>
+                              <option value="organization">{uiText("付费组织 .com 服务器")}</option>
+                              <option value="custom">{uiText("其他数据中心 · 手动填写")}</option>
                             </select>
                           </div>
                         )}
                         <div>
                           <label className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
-                            邮箱地址
+                            {uiText("邮箱地址")}
                           </label>
                           <div className="flex gap-1.5">
                             <input
@@ -576,7 +578,7 @@ export function AddAccountModal() {
                                 onClick={() => void handleAutoconfig()}
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
-                                <span>探测</span>
+                                <span>{uiText("探测")}</span>
                               </PressButton>
                             )}
                           </div>
@@ -584,7 +586,7 @@ export function AddAccountModal() {
 
                         <div>
                           <label className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
-                            密码 / 授权码 / App 专用密码
+                            {uiText("密码 / 授权码 / App 专用密码")}
                           </label>
                           <input
                             type="password"
@@ -605,7 +607,7 @@ export function AddAccountModal() {
                             className="w-full h-9 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 outline-none focus:border-[var(--waftmail-accent)]"
                           />
                           <p className="mt-1.5 text-[11px] text-[var(--waftmail-ink-3)]">
-                            连接并同步后会自动从邮箱读取您的发件人显示名称，也可随时在设置中修改
+                            {uiText("连接并同步后会自动从邮箱读取您的发件人显示名称，也可随时在设置中修改")}
                           </p>
                         </div>
 
@@ -622,7 +624,10 @@ export function AddAccountModal() {
                               )}
                             />
                             <span>
-                              服务器高级设置（IMAP {imapHost || "未填"}:{imapPort} · SMTP {smtpHost || "未填"}:{smtpPort}）
+                              {uiText(
+                                "服务器高级设置（IMAP {0}:{1} · SMTP {2}:{3}）",
+                                imapHost || uiText("未填"), imapPort, smtpHost || uiText("未填"), smtpPort,
+                              )}
                             </span>
                           </button>
 
@@ -638,7 +643,7 @@ export function AddAccountModal() {
                                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2.5">
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      IMAP 主机
+                                      {uiText("IMAP 主机")}
                                     </label>
                                     <input
                                       value={imapHost}
@@ -648,7 +653,7 @@ export function AddAccountModal() {
                                   </div>
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      IMAP 端口
+                                      {uiText("IMAP 端口")}
                                     </label>
                                     <input
                                       type="number"
@@ -661,7 +666,7 @@ export function AddAccountModal() {
                                   </div>
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      IMAP 加密
+                                      {uiText("IMAP 加密")}
                                     </label>
                                     <select
                                       value={imapTls ? "tls" : "starttls"}
@@ -676,7 +681,7 @@ export function AddAccountModal() {
                                   </div>
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      SMTP 主机
+                                      {uiText("SMTP 主机")}
                                     </label>
                                     <input
                                       value={smtpHost}
@@ -686,7 +691,7 @@ export function AddAccountModal() {
                                   </div>
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      SMTP 端口
+                                      {uiText("SMTP 端口")}
                                     </label>
                                     <input
                                       type="number"
@@ -699,7 +704,7 @@ export function AddAccountModal() {
                                   </div>
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      SMTP 加密
+                                      {uiText("SMTP 加密")}
                                     </label>
                                     <select
                                       value={smtpTls}
@@ -739,7 +744,7 @@ export function AddAccountModal() {
                                 ) : (
                                   <AlertCircle className="w-4 h-4 shrink-0" />
                                 )}
-                                <span>{testResult.message}</span>
+                                <span>{uiDiagnostic(testResult.message)}</span>
                               </div>
                             </motion.div>
                           )}
@@ -757,7 +762,7 @@ export function AddAccountModal() {
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             )}
                             <span>
-                              {testing ? "正在检测收发连接…" : "测试收发连接 (IMAP + SMTP)"}
+                              {testing ? uiText("正在检测收发连接…") : uiText("测试收发连接 (IMAP + SMTP)")}
                             </span>
                           </PressButton>
                           <PressButton
@@ -773,7 +778,7 @@ export function AddAccountModal() {
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             )}
                             <span>
-                              {submitting ? "正在验证并保存…" : "添加邮箱"}
+                              {submitting ? uiText("正在验证并保存…") : uiText("添加邮箱")}
                             </span>
                           </PressButton>
                         </div>

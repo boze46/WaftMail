@@ -1,3 +1,4 @@
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { replyFields } from "@/lib/reply";
 import type { MessageDetail } from "@/types/mail";
 import { useState } from "react";
@@ -33,6 +34,7 @@ export function AiReplyPopover({
   side?: "top" | "bottom";
   compact?: boolean;
 }) {
+  useUiLanguage();
   const { aiConfig, openCompose, setSettingsOpen } = useWaftmailSelect(
     "aiConfig",
     "openCompose",
@@ -47,7 +49,7 @@ export function AiReplyPopover({
   const runGenerate = async (intent: string, instruction = customPrompt) => {
     if (!aiConfig?.enabled) {
       setOpen(false);
-      toast.info("请先在「设置 → AI 助手」配置模型与 API Key");
+      toast.info(uiText("请先在「设置 → AI 助手」配置模型与 API Key"));
       setSettingsOpen(true, "ai");
       return;
     }
@@ -66,9 +68,9 @@ export function AiReplyPopover({
         subject: res.subject,
         htmlBody: res.htmlBody,
       });
-      toast.success("AI 已生成回复草稿，可继续微调或润色");
+      toast.success(uiText("AI 已生成回复草稿，可继续微调或润色"));
     } catch (e) {
-      toast.error(String(e));
+      toast.error(uiDiagnostic(e));
     } finally {
       setGenerating(false);
     }
@@ -80,7 +82,7 @@ export function AiReplyPopover({
         {compact ? (
           <PressButton
             size="icon"
-            tooltip="AI 智能回复"
+            tooltip={uiText("AI 智能回复")}
             className="waftmail-liquid-seg w-[34px] text-[var(--waftmail-accent-text)] hover:bg-[var(--waftmail-accent-soft)]"
           >
             <Sparkles className="w-[15px] h-[15px]" />
@@ -91,7 +93,7 @@ export function AiReplyPopover({
             className="rounded-full text-[var(--waftmail-accent-text)] hover:bg-[var(--waftmail-accent-soft)]"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>AI 回复</span>
+            <span>{uiText("AI 回复")}</span>
           </PressButton>
         )}
       </Popover.Trigger>
@@ -108,7 +110,7 @@ export function AiReplyPopover({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--waftmail-ink)]">
                 <Sparkles className="w-3.5 h-3.5 text-[var(--waftmail-accent)]" />
-                <span>AI 智能起草回复</span>
+                <span>{uiText("AI 智能起草回复")}</span>
               </div>
               <button
                 type="button"
@@ -119,12 +121,12 @@ export function AiReplyPopover({
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] cursor-default"
               >
                 <Settings2 className="w-3 h-3" />
-                <span>{aiConfig?.enabled ? aiConfig.model : "未配置"}</span>
+                <span>{aiConfig?.enabled ? aiConfig.model : uiText("未配置")}</span>
               </button>
             </div>
             {reply.to.length > 0 && (
               <div className="text-[11px] text-[var(--waftmail-ink-3)] truncate">
-                回复给 {reply.to.join("、")}
+                {uiText("回复给 {0}", reply.to.join("、"))}
               </div>
             )}
           </div>
@@ -132,7 +134,7 @@ export function AiReplyPopover({
           {!aiConfig?.enabled ? (
             <div className="rounded-xl bg-[var(--waftmail-wash)] p-3 text-[12px] text-[var(--waftmail-ink-2)] space-y-2.5">
               <p className="leading-relaxed">
-                配置 DeepSeek、OpenAI 或本地 Ollama 后，即可结合上下文一键起草高质量回复。
+                {uiText("配置 DeepSeek、OpenAI 或本地 Ollama 后，即可结合上下文一键起草高质量回复。")}
               </p>
               <PressButton
                 variant="primary"
@@ -143,7 +145,7 @@ export function AiReplyPopover({
                 }}
                 className="w-full rounded-lg"
               >
-                前往配置 AI 助手
+                {uiText("前往配置 AI 助手")}
               </PressButton>
             </div>
           ) : (
@@ -161,7 +163,7 @@ export function AiReplyPopover({
                         : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)]"
                     )}
                   >
-                    {t.label}
+                    {uiText(t.label)}
                   </button>
                 ))}
               </div>
@@ -175,7 +177,7 @@ export function AiReplyPopover({
                     onClick={() => void runGenerate(item.id)}
                     className="rounded-xl border border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-wash)] hover:bg-[var(--waftmail-wash-strong)] px-2.5 py-2 text-left text-[12px] font-medium text-[var(--waftmail-ink)] transition-colors press-scale cursor-default disabled:opacity-50"
                   >
-                    {item.label}
+                    {uiText(item.label)}
                   </button>
                 ))}
               </div>
@@ -193,7 +195,7 @@ export function AiReplyPopover({
                   value={customPrompt}
                   onChange={(e) => setCustomPrompt(e.target.value)}
                   disabled={generating}
-                  placeholder="输入你的回复要点…"
+                  placeholder={uiText("输入你的回复要点…")}
                   className="flex-1 bg-transparent text-[12px] text-[var(--waftmail-ink)] outline-none placeholder:text-[var(--waftmail-ink-3)]"
                 />
                 <button
@@ -207,7 +209,7 @@ export function AiReplyPopover({
 
               {generating && (
                 <div className="text-[11px] text-center text-[var(--waftmail-accent-text)] animate-pulse">
-                  AI 正在结合往来邮件上下文撰写草稿…
+                  {uiText("AI 正在结合往来邮件上下文撰写草稿…")}
                 </div>
               )}
             </>

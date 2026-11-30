@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "tauri": "tauri",
+    "test:i18n": "node --test tests/ui-localization.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
