@@ -1,6 +1,6 @@
 [package]
 name = "waftmail"
-version = "0.1.1"
+version = "0.1.2"
 description = "Waft — Calm, privacy-first desktop email client"
 authors = ["Waft Team"]
 edition = "2021"
@@ -49,6 +49,10 @@ idna = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tauri-plugin-process = "=2.4.0"
+tauri-plugin-updater = "=2.14.1"
 
 [target.'cfg(windows)'.dependencies]
 dirs = "7"

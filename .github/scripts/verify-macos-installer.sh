@@ -20,9 +20,17 @@ print(mounts[0])
 ')
 trap 'hdiutil detach "$mount_dir" >/dev/null' EXIT
 
-if [[ ! -x "$mount_dir/Waft.app/Contents/MacOS/Waft" || ! -L "$mount_dir/Applications" ]] ||
+app="$mount_dir/Waft.app"
+if [[ ! -x "$app/Contents/MacOS/Waft" || ! -L "$mount_dir/Applications" ]] ||
     [[ $(readlink "$mount_dir/Applications") != /Applications ]]; then
   echo '::error::The disk image must contain Waft.app and the Applications link.'
+  exit 1
+fi
+
+if [[ ! -s "$app/Contents/Resources/Assets.car" || ! -s "$app/Contents/Resources/icon.icns" ]] ||
+    [[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleIconName' "$app/Contents/Info.plist") != Icon ]] ||
+    [[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleIconFile' "$app/Contents/Info.plist") != icon.icns ]]; then
+  echo '::error::Waft.app must include the system app icon and the legacy ICNS fallback.'
   exit 1
 fi
 

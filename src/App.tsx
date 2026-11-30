@@ -26,6 +26,7 @@ import {
   useWaftmailStore,
 } from "@/store/useWaftmailStore";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { useDesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { api } from "@/lib/tauri";
 import { EASE_APPLE } from "@/lib/motion";
 import { cn } from "@/lib/cn";
@@ -50,8 +51,14 @@ export function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const listPaneRef = useRef<HTMLDivElement>(null);
+  const saveBeforeRestart = useRef<(() => Promise<boolean>) | null>(null);
+  const prepareDraft = useCallback(async () => {
+    if (!useWaftmailStore.getState().compose.open) return true;
+    return await saveBeforeRestart.current?.() ?? false;
+  }, []);
+  const updater = useDesktopUpdater(prepareDraft);
 
-  useHotkeys();
+  useHotkeys(updater.installing);
 
   useEffect(() => {
     if (settingsOpen) setSettingsLoaded(true);
@@ -184,8 +191,11 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <Tooltip.Provider>
-        <div className="h-screen w-screen flex overflow-hidden bg-transparent text-[var(--waftmail-ink)]">
-          <Sidebar />
+        <div
+          inert={updater.installing}
+          className="h-screen w-screen flex overflow-hidden bg-transparent text-[var(--waftmail-ink)]"
+        >
+          <Sidebar updater={updater} />
 
           <div className="flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
@@ -289,12 +299,12 @@ export function App() {
           <CommandPalette />
           <Suspense fallback={null}>
             <AnimatePresence>
-              {composeOpen && <ComposeModal key={composeSession} />}
+              {composeOpen && <ComposeModal key={composeSession} saveBeforeRestart={saveBeforeRestart} />}
             </AnimatePresence>
           </Suspense>
           <AddAccountModal />
           <Suspense fallback={null}>
-            {(settingsOpen || settingsLoaded) && <SettingsModal />}
+            {(settingsOpen || settingsLoaded) && <SettingsModal updater={updater} />}
           </Suspense>
 
           <MailConfirmation />

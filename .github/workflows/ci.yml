@@ -63,6 +63,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
         run: |
           pnpm tauri build --debug --target aarch64-apple-darwin --bundles app,dmg --ci --no-sign -- --locked

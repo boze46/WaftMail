@@ -30,6 +30,7 @@ import { ProviderIcon } from "@/components/ProviderIcon";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
+import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { formatBytes } from "@/lib/emailSanitizer";
 import { languageLabel, TRANSLATION_LANGUAGES } from "@/lib/emailTranslator";
 import { cn } from "@/lib/cn";
@@ -211,7 +212,7 @@ function normalizeTab(t: SettingsTab): NavId {
   return "general";
 }
 
-export function SettingsModal() {
+export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const locale = useUiLanguage();
   const {
     settingsOpen,
@@ -1651,11 +1652,25 @@ export function SettingsModal() {
                               <div className="text-[14px] font-semibold text-[var(--waftmail-ink)]">
                                 Waft
                               </div>
-                              <div className="text-[12px] text-[var(--waftmail-ink-3)]">
-                                {uiText("版本 0.1.0 · 安静的桌面邮箱客户端")}
-                              </div>
+                              {updater.version && (
+                                <div className="text-[12px] text-[var(--waftmail-ink-3)]">
+                                  {uiText("版本 {0} · 安静的桌面邮箱客户端", updater.version)}
+                                </div>
+                              )}
                             </div>
                           </div>
+                          {updater.supported && (
+                            <div className="px-4 pb-3">
+                              <PressButton
+                                variant="subtle"
+                                size="sm"
+                                disabled={updater.checking || updater.installing}
+                                onClick={() => void updater.checkForUpdate(true)}
+                              >
+                                {updater.checking ? uiText("正在检查更新…") : uiText("检查更新")}
+                              </PressButton>
+                            </div>
+                          )}
                           <div className="flex items-center justify-between px-4 py-2.5 text-[13px]">
                             <span className="text-[var(--waftmail-ink)]">{uiText("本地已索引邮件")}</span>
                             <span className="text-[var(--waftmail-ink-2)] tabular-nums">

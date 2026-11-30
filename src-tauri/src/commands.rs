@@ -89,6 +89,7 @@ pub async fn add_password_account(
     state: State<'_, AppState>,
     mut req: AddPasswordAccountRequest,
 ) -> Result<Account, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
     let email = req.email.trim().to_string();
     let password = req.password.trim().to_string();
     req.server_config.resolve_mailbox_defaults(&email);
@@ -157,6 +158,7 @@ pub async fn start_oauth_account(
     color: Option<String>,
     reauthorize_id: Option<String>,
 ) -> Result<Account, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
     let account = oauth::start_pkce_oauth_login(&app, &state.db, provider, client_id, color, reauthorize_id).await?;
     let db_clone = state.db.clone();
     let app_clone = app.clone();
@@ -180,6 +182,7 @@ pub fn update_account_profile(
     color: String,
     signature: String,
 ) -> Result<(), String> {
+    let _activity = crate::desktop_update::begin_activity()?;
     state
         .db
         .update_account_profile(&account_id, &display_name, &color, &signature)
@@ -211,6 +214,7 @@ pub async fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
+    let _activity = crate::desktop_update::begin_activity()?;
     let _lock = sync::account_lock(&account_id).await;
     let dir = app
         .path()
@@ -398,6 +402,7 @@ pub async fn send_message(
     state: State<'_, AppState>,
     req: ComposeRequest,
 ) -> Result<SendResponse, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
     let resp = sync::send_message_now(&state.db, &req).await?;
     let _ = app.emit("waftmail://data-changed", ());
     Ok(resp)
@@ -730,6 +735,7 @@ pub fn queue_delivery(
     req: ComposeRequest,
     delay_seconds: u32,
 ) -> Result<String, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
     req.validate_recipients()?;
     let id = persist_draft(
         &state.db,

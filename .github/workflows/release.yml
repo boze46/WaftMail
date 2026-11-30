@@ -65,6 +65,9 @@ jobs:
           for path, actual in manifests.items():
               if actual != version:
                   raise SystemExit(f"::error::{path} has version {actual}, expected {version} from the release tag.")
+          locked = tomllib.loads(Path("src-tauri/Cargo.lock").read_text())["package"]
+          if [package["version"] for package in locked if package["name"] == "waftmail"] != [version]:
+              raise SystemExit(f"::error::src-tauri/Cargo.lock must lock waftmail {version}.")
           PY
 
           python3 .github/scripts/release_notes.py "docs/releases/$tag.md" >/dev/null
@@ -120,12 +123,17 @@ jobs:
             runner: macos-15
             environment: macos-release
             artifact: release-macos-arm64
-            installers: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            installers: |
+              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app.tar.gz
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app.tar.gz.sig
           - name: Windows (x64)
             runner: windows-2025
             environment: windows-release
             artifact: release-windows-x64
-            installers: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            installers: |
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe.sig
           - name: Linux (x64)
             runner: ubuntu-22.04
             environment: linux-release
@@ -153,26 +161,57 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev patchelf xdg-utils xvfb xauth xdotool
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+      - name: Configure the signed updater artifacts
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
+        run: |
+          node -e '
+            const { join } = require("node:path");
+            const { writeFileSync } = require("node:fs");
+            const pubkey = process.env.WAFT_UPDATER_PUBLIC_KEY?.trim();
+            if (!pubkey) throw new Error("Set the WAFT_UPDATER_PUBLIC_KEY repository variable.");
+            writeFileSync(join(process.env.RUNNER_TEMP, "waft-updater.json"), JSON.stringify({
+              bundle: { createUpdaterArtifacts: true },
+              plugins: { updater: { pubkey } },
+            }));
+          '
       - name: Build and sign the macOS installer
         if: runner.os == 'macOS'
         shell: bash
         env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+          for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY; do
             if [[ -z "${!setting}" ]]; then
               echo "::error::Configure $setting in the macos-release environment."
               exit 1
             fi
           done
-          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --ci -- --locked
+          pnpm tauri build --config "$RUNNER_TEMP/waft-updater.json" --target aarch64-apple-darwin --bundles app,dmg --ci -- --locked
 
-          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app"
+          bundle="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+          unpacked="$(mktemp -d "$RUNNER_TEMP/waft-app-update.XXXXXX")"
+          tar -xzf "$bundle/Waft.app.tar.gz" -C "$unpacked"
+          app="$unpacked/Waft.app"
+          test -s "$app/Contents/Resources/Assets.car"
+          test -s "$app/Contents/Resources/icon.icns"
           codesign --verify --deep --strict "$app"
           codesign --display --verbose=2 "$app" 2>&1 | grep -F 'Authority=Developer ID Application:' >/dev/null
+          codesign --display --verbose=2 "$app" 2>&1 | grep -Fqx "TeamIdentifier=$APPLE_TEAM_ID"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/Waft")" = arm64
       - name: Notarize and verify the final macOS DMG
         if: runner.os == 'macOS'
         shell: bash
@@ -185,7 +224,15 @@ jobs:
           bash .github/scripts/notarize-macos-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
       - name: Build the Windows NSIS installer
         if: runner.os == 'Windows'
-        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci --no-sign -- --locked
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'Configure TAURI_SIGNING_PRIVATE_KEY in the windows-release environment.'
+          }
+          pnpm tauri build --config (Join-Path $env:RUNNER_TEMP 'waft-updater.json') --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
       - name: Install, launch and uninstall on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -209,6 +256,9 @@ jobs:
     if: always() && needs.preflight.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.resume_run != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: desktop-release-publication
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
@@ -221,30 +271,34 @@ jobs:
           github-token: ${{ inputs.resume_run != '' && github.token || '' }}
           run-id: ${{ inputs.resume_run || github.run_id }}
           pattern: release-*
-          path: ${{ runner.temp }}/waftmail-installers
-          merge-multiple: true
+          path: ${{ runner.temp }}/waftmail-platform-artifacts
+      - name: Install the updater signature verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
       - name: Upload and publish all installers
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.preflight.outputs.commit }}
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
         run: |
-          shopt -s nullglob
-          assets="$RUNNER_TEMP/waftmail-installers"
-          dmgs=("$assets"/*.dmg)
-          exes=("$assets"/*-setup.exe)
-          debs=("$assets"/deb/*.deb)
-          appimages=("$assets"/appimage/*.AppImage)
-          if [[ ${#dmgs[@]} -ne 1 || ${#exes[@]} -ne 1 || ${#debs[@]} -ne 1 || ${#appimages[@]} -ne 1 ]]; then
-            echo "::error::Expected one macOS DMG, one Windows installer, one Linux DEB and one Linux AppImage."
+          set -euo pipefail
+          public_tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')"
+          highest="$(printf '%s\n' "$public_tags" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -1)"
+          if [[ -n "$highest" && ("$RELEASE_TAG" = "$highest" ||
+            "$(printf '%s\n' "$highest" "$RELEASE_TAG" | sort -V | tail -1)" != "$RELEASE_TAG") ]]; then
+            echo "::error::$RELEASE_TAG must be greater than the highest public stable version, $highest."
             exit 1
           fi
-          installers=("${dmgs[0]}" "${exes[0]}" "${debs[0]}" "${appimages[0]}")
-          checksum="$assets/SHA256SUMS.txt"
-          for installer in "${installers[@]}"; do
-            (cd "$(dirname "$installer")" && shasum -a 256 -- "$(basename "$installer")")
-          done > "$checksum"
+          assets="$RUNNER_TEMP/waftmail-release-assets"
+          python3 .github/scripts/prepare-desktop-release.py \
+            --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY" \
+            --artifacts "$RUNNER_TEMP/waftmail-platform-artifacts" \
+            --notes "docs/releases/$RELEASE_TAG.md" --output "$assets"
+          attachments=("$assets"/* LICENSE)
 
           notes="$RUNNER_TEMP/waftmail-release-notes.md"
           python3 .github/scripts/release_notes.py "docs/releases/$RELEASE_TAG.md" > "$notes"
@@ -254,18 +308,22 @@ jobs:
               echo "::error::An existing release needs maintainer review before its assets can be changed."
               exit 1
             fi
-            gh release upload "$RELEASE_TAG" "${installers[@]}" "$checksum" LICENSE --clobber
+            gh release upload "$RELEASE_TAG" "${attachments[@]}" --clobber
           else
             tag_options=(--target "$RELEASE_COMMIT")
             if [[ "$GITHUB_REF_TYPE" == tag ]]; then
               tag_options=(--verify-tag)
             fi
-            gh release create "$RELEASE_TAG" "${installers[@]}" "$checksum" LICENSE "${tag_options[@]}" \
+            gh release create "$RELEASE_TAG" "${attachments[@]}" "${tag_options[@]}" \
               --draft --title "Waftmail $RELEASE_TAG" --notes-file "$notes"
           fi
 
           gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' |
             LC_ALL=C sort > "$RUNNER_TEMP/waftmail-release-assets.txt"
-          printf '%s\n' "${installers[@]##*/}" SHA256SUMS.txt LICENSE |
+          printf '%s\n' "${attachments[@]##*/}" |
             LC_ALL=C sort | diff - "$RUNNER_TEMP/waftmail-release-assets.txt"
           gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file "$notes"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 2 \
+            --max-time 20 --output "$RUNNER_TEMP/waft-latest-public.json" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          cmp "$assets/latest.json" "$RUNNER_TEMP/waft-latest-public.json"

@@ -38,6 +38,7 @@ jobs:
       - name: Build and sign Waftmail
         shell: bash
         env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}

@@ -29,6 +29,8 @@ import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { PressButton } from "@/components/motion/PressButton";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
+import { DesktopUpdateCard } from "@/components/DesktopUpdateCard";
+import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { EASE_APPLE, SPRING_GENTLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/cn";
@@ -54,7 +56,7 @@ const LABEL_COLORS = [
   "#0D9488",
 ];
 
-export function Sidebar() {
+export function Sidebar({ updater }: { updater: DesktopUpdater }) {
   useUiLanguage();
   const {
     accounts,
@@ -489,6 +491,8 @@ export function Sidebar() {
           </div>
         )}
       </nav>
+
+      <DesktopUpdateCard updater={updater} collapsed={sidebarCollapsed} expand={toggleSidebar} />
 
       {/* Quiet 40px Footer Strip */}
       <div className="h-10 shrink-0 px-2.5 border-t border-[var(--waftmail-border)] flex items-center justify-between gap-1">

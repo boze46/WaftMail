@@ -1,5 +1,5 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
 import { useEditor, EditorContent } from "@tiptap/react";
@@ -92,7 +92,7 @@ function draftFingerprint(req: ComposeRequest): string {
   ]);
 }
 
-export function ComposeModal() {
+export function ComposeModal({ saveBeforeRestart }: { saveBeforeRestart?: Ref<() => Promise<boolean>> }) {
   useUiLanguage();
   const {
     compose: liveCompose,
@@ -242,7 +242,9 @@ export function ComposeModal() {
     submitting.current = true;
     window.clearTimeout(timer.current);
     try {
-      if (dirty.current) await persist(true);
+      if (dirty.current || (initial.current !== null && draftFingerprint(latest.current) !== initial.current)) {
+        await persist(true);
+      }
       closeCompose();
       return true;
     } catch (e) {
@@ -252,6 +254,7 @@ export function ComposeModal() {
       submitting.current = false;
     }
   };
+  useImperativeHandle(saveBeforeRestart, () => closeWithSave);
   const closeRef = useRef(closeWithSave);
   closeRef.current = closeWithSave;
   useEffect(() => {

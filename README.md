@@ -50,6 +50,6 @@ pnpm tauri dev
 
 Bug reports and ideas are welcome in [Issues](https://github.com/peng2132/WaftMail/issues). Before making changes, read the [contribution guide](CONTRIBUTING.md), [AI development rules (Chinese)](AGENTS.md), and [testing requirements (Chinese)](docs/testing.md).
 
-Report vulnerabilities privately as described in the [security policy](SECURITY.md). Maintainers can find the repository setup and packaging process in the [release guide](docs/releasing.md).
+Report vulnerabilities privately as described in the [security policy](SECURITY.md). The [documentation index](docs/README.md) links to testing, releases, and desktop updates.
 
 Waftmail is licensed under the [Apache License 2.0](LICENSE).

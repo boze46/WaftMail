@@ -2,6 +2,7 @@ pub mod ai;
 pub mod commands;
 pub mod credentials;
 pub mod db;
+mod desktop_update;
 pub mod mail;
 pub mod models;
 pub mod privacy;
@@ -69,8 +70,13 @@ pub fn run() {
         )
         .init();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    builder
         .setup(|app| {
             let storage = app.path().app_data_dir()
                 .map_err(|e| StartupIssue {
@@ -103,6 +109,13 @@ pub fn run() {
             let delivery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
+                    let activity = match desktop_update::begin_activity() {
+                        Ok(activity) => activity,
+                        Err(_) => {
+                            DELIVERY_CHANGED.notified().await;
+                            continue;
+                        }
+                    };
                     match delivery_db.claim_delivery(chrono::Utc::now().timestamp_millis()) {
                         Ok(Some((id, req))) => {
                             // Each message goes out on its own task: one slow server no
@@ -110,6 +123,7 @@ pub fn run() {
                             let db = delivery_db.clone();
                             let app = delivery_app.clone();
                             tauri::async_runtime::spawn(async move {
+                                let _activity = activity;
                                 let result = mail::sync::send_message_now(&db, &req)
                                     .await
                                     .unwrap_or_else(|detail| models::SendResponse {
@@ -124,24 +138,28 @@ pub fn run() {
                                 let _ = app.emit("waftmail://data-changed", ());
                             });
                         }
-                        Ok(None) => match delivery_db.next_delivery_at() {
-                            Ok(Some(due)) => {
-                                let delay = due
-                                    .saturating_sub(chrono::Utc::now().timestamp_millis())
-                                    .max(0) as u64;
-                                let _ = tokio::time::timeout(
-                                    std::time::Duration::from_millis(delay),
-                                    DELIVERY_CHANGED.notified(),
-                                )
-                                .await;
+                        Ok(None) => {
+                            drop(activity);
+                            match delivery_db.next_delivery_at() {
+                                Ok(Some(due)) => {
+                                    let delay = due
+                                        .saturating_sub(chrono::Utc::now().timestamp_millis())
+                                        .max(0) as u64;
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_millis(delay),
+                                        DELIVERY_CHANGED.notified(),
+                                    )
+                                    .await;
+                                }
+                                Ok(None) => DELIVERY_CHANGED.notified().await,
+                                Err(e) => {
+                                    tracing::error!("读取下次投递时间失败: {e}");
+                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                }
                             }
-                            Ok(None) => DELIVERY_CHANGED.notified().await,
-                            Err(e) => {
-                                tracing::error!("读取下次投递时间失败: {e}");
-                                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                            }
-                        },
+                        }
                         Err(e) => {
+                            drop(activity);
                             tracing::error!("读取发件箱失败: {e}");
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                         }
@@ -182,6 +200,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_startup_issue,
+            desktop_update::desktop_update_target,
+            desktop_update::reserve_desktop_update,
+            desktop_update::release_desktop_update,
             commands::list_provider_presets,
             commands::discover_email_autoconfig,
             commands::test_imap_connection,

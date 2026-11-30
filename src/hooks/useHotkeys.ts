@@ -13,8 +13,9 @@ function isEditableElement(target: EventTarget | null): boolean {
   return role === "textbox" || role === "combobox";
 }
 
-export function useHotkeys() {
+export function useHotkeys(paused = false) {
   useEffect(() => {
+    if (paused) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (useMailConfirmation.getState().current) return;
       const state = useWaftmailStore.getState();
@@ -211,5 +212,5 @@ export function useHotkeys() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [paused]);
 }
