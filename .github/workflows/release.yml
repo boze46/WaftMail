@@ -67,6 +67,8 @@ jobs:
                   raise SystemExit(f"::error::{path} has version {actual}, expected {version} from the release tag.")
           PY
 
+          python3 .github/scripts/release_notes.py "docs/releases/$tag.md" >/dev/null
+
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error::The release tag must point to a commit on main."
             exit 1
@@ -244,6 +246,9 @@ jobs:
             (cd "$(dirname "$installer")" && shasum -a 256 -- "$(basename "$installer")")
           done > "$checksum"
 
+          notes="$RUNNER_TEMP/waftmail-release-notes.md"
+          python3 .github/scripts/release_notes.py "docs/releases/$RELEASE_TAG.md" > "$notes"
+
           if existing="$(gh release view "$RELEASE_TAG" --json isDraft,body 2>/dev/null)"; then
             if ! jq -e '.isDraft and (.body | contains("<!-- waftmail-release-workflow -->"))' <<< "$existing" >/dev/null; then
               echo "::error::An existing release needs maintainer review before its assets can be changed."
@@ -251,27 +256,16 @@ jobs:
             fi
             gh release upload "$RELEASE_TAG" "${installers[@]}" "$checksum" LICENSE --clobber
           else
-            notes="$RUNNER_TEMP/waftmail-release-notes.md"
-            cat > "$notes" <<'NOTES'
-          <!-- waftmail-release-workflow -->
-          ## 下载安装 / Downloads
-
-          - **macOS（Apple 芯片 / Apple silicon）** · `.dmg`。已签名、公证并附票据。Signed and notarized.
-          - **Windows x64** · `-setup.exe`。安装包未做 Authenticode 签名。The installer is unsigned.
-          - **Linux x64** · `.deb` 或 / or `.AppImage`。Built on Ubuntu 22.04.
-
-          `SHA256SUMS.txt` 提供安装包校验值。Verify downloads against `SHA256SUMS.txt`.
-          NOTES
             tag_options=(--target "$RELEASE_COMMIT")
             if [[ "$GITHUB_REF_TYPE" == tag ]]; then
               tag_options=(--verify-tag)
             fi
             gh release create "$RELEASE_TAG" "${installers[@]}" "$checksum" LICENSE "${tag_options[@]}" \
-              --draft --generate-notes --title "Waftmail $RELEASE_TAG" --notes-file "$notes"
+              --draft --title "Waftmail $RELEASE_TAG" --notes-file "$notes"
           fi
 
           gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' |
             LC_ALL=C sort > "$RUNNER_TEMP/waftmail-release-assets.txt"
           printf '%s\n' "${installers[@]##*/}" SHA256SUMS.txt LICENSE |
             LC_ALL=C sort | diff - "$RUNNER_TEMP/waftmail-release-assets.txt"
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file "$notes"
