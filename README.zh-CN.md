@@ -48,8 +48,8 @@ pnpm tauri dev
 
 ## 参与贡献
 
-欢迎在 [Issues](https://github.com/peng2132/WaftMail/issues) 报告问题或提出建议。准备改代码时，请查看[贡献指南](CONTRIBUTING.md)、[AI 开发规则](AGENTS.md)和[测试要求](docs/testing.md)。
+欢迎在 [Issues](https://github.com/peng2132/WaftMail/issues) 报告问题或提出建议。准备改代码时，请查看[贡献指南](CONTRIBUTING.zh-CN.md)、[AI 开发规则](AGENTS.md)和[测试要求](docs/testing.md)。
 
-安全问题请按[安全政策](SECURITY.md)私下报告。仓库设置与打包发布见[发版流程](docs/releasing.md)。
+安全问题请按[安全政策](SECURITY.zh-CN.md)私下报告。仓库设置与打包发布见[发版流程](docs/releasing.md)。
 
 项目代码采用 [Apache License 2.0](LICENSE)。

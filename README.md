@@ -48,7 +48,7 @@ pnpm tauri dev
 
 ## Contributing
 
-Bug reports and ideas are welcome in [Issues](https://github.com/peng2132/WaftMail/issues). Before making changes, read the [contribution guide](CONTRIBUTING.md), [development rules for AI agents](AGENTS.md), and [testing requirements](docs/testing.md). These guides are currently in Chinese.
+Bug reports and ideas are welcome in [Issues](https://github.com/peng2132/WaftMail/issues). Before making changes, read the [contribution guide](CONTRIBUTING.md), [AI development rules (Chinese)](AGENTS.md), and [testing requirements (Chinese)](docs/testing.md).
 
 Report vulnerabilities privately as described in the [security policy](SECURITY.md). Maintainers can find the repository setup and packaging process in the [release guide](docs/releasing.md).
 

@@ -4,7 +4,7 @@
 
 - 首次代码合入 `main` 后，在 **Actions** 确认 CI 的 `verify` 已成功运行。它汇总 macOS、Windows 和 Linux 的原生检查。在 **Settings → Rules → Rulesets** 为默认分支启用「合并必须通过 PR」「禁止强推和删除」与必过状态检查 `verify`。有独立审阅人时再设置最低审批人数。
 - 在 **Settings → Environments** 创建 `macos-release`、`windows-release` 和 `linux-release`，允许 `main` 和发布标签 `v*`。签名凭据只放在对应发布环境。公开 PR 的 CI 使用只读仓库权限。
-- 在 **Settings → Advanced Security** 启用 **Private vulnerability reporting**，使 [安全政策](../SECURITY.md) 中的私密报告入口可用。
+- 在 **Settings → Advanced Security** 启用 **Private vulnerability reporting**，使 [安全政策](../SECURITY.zh-CN.md) 中的私密报告入口可用。
 
 ## 签名与登录配置
 
