@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
+import { TranslateToggleIcon } from "@/components/motion/TranslateToggleIcon";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { MailListError } from "@/components/MailListError";
 import { SnoozePopover } from "@/components/SnoozePopover";
@@ -26,6 +27,7 @@ import {
 } from "@/components/SandboxedEmailFrame";
 import { SecurityCard } from "@/components/SecurityCard";
 import { AiReplyPopover } from "@/components/AiReplyPopover";
+import { DELETE_KEY, KeyCap } from "@/components/KeyCap";
 import { getAvatarStyle } from "@/lib/avatarPalette";
 import {
   EASE_APPLE,
@@ -40,7 +42,13 @@ import {
   detectNeedsTranslation,
   isAlreadyInTarget,
   languageLabel,
+  resolveTranslationTarget,
 } from "@/lib/emailTranslator";
+import {
+  followTranslation,
+  translateForeignMailAlways,
+  useTranslationSession,
+} from "@/lib/translationSession";
 import { latestReplyMessage } from "@/lib/reply";
 import { cn } from "@/lib/cn";
 import { api } from "@/lib/tauri";
@@ -147,7 +155,7 @@ export function FlowView() {
   const toggleHandlerRef = useRef<() => void>(() => {});
 
   const isDark = resolvedTheme === "dark";
-  const defaultTargetLang = translationConfig?.targetLanguage || "zh-CN";
+  const defaultTargetLang = resolveTranslationTarget(translationConfig?.targetLanguage, locale);
 
   useEffect(() => {
     subjectReqRef.current += 1;
@@ -219,13 +227,34 @@ export function FlowView() {
     setTrState({ status: "idle" });
     setTranslatedSubject(null);
   };
+  const showOriginalRef = useRef(showOriginal);
+  showOriginalRef.current = showOriginal;
+  const shownThreadRef = useRef<string | null>(null);
+  shownThreadRef.current = current?.id ?? null;
+
+  // Translating by hand keeps later foreign mail translated; asking for the original stops it.
+  const translateByHand = () => {
+    startTranslate(defaultTargetLang, false);
+    followTranslation(true);
+  };
+
+  const translateAlways = () => {
+    const threadId = current?.id;
+    if (!threadId) return;
+    startTranslate(defaultTargetLang, false);
+    void translateForeignMailAlways(() => {
+      if (shownThreadRef.current === threadId) showOriginalRef.current();
+    });
+  };
 
   toggleHandlerRef.current = () => {
     if (!current || !lastMessage) return;
     if (translationTarget) {
       showOriginal();
+      followTranslation(false);
+      setDismissedSuggest(true);
     } else {
-      startTranslate(defaultTargetLang, false);
+      translateByHand();
     }
   };
 
@@ -246,6 +275,8 @@ export function FlowView() {
       },
     });
     showOriginal();
+    // Do not retry on every following mail while the service is failing.
+    followTranslation(false);
   }, [trState.status, trState.error]);
 
   useEffect(() => {
@@ -253,7 +284,10 @@ export function FlowView() {
     if (autoCheckedRef.current === current.id) return;
     autoCheckedRef.current = current.id;
 
-    if (translationConfig?.autoTranslate !== "always" || current.isSpam) return;
+    const automatic =
+      translationConfig?.autoTranslate === "always" ||
+      useTranslationSession.getState().following;
+    if (!automatic || current.isSpam) return;
     const sample = `${current.subject}\n${lastMessage.textBody || lastMessage.snippet}`;
     if (detectNeedsTranslation(sample, defaultTargetLang)) {
       startTranslate(defaultTargetLang, false);
@@ -370,7 +404,7 @@ export function FlowView() {
           className="h-[52px] px-8 flex items-center justify-between text-[12px] text-[var(--waftmail-ink-3)]"
         >
           <span className="font-medium text-[var(--waftmail-ink-2)] flex items-center gap-1">
-            {uiText("待处理 · 还剩")} <AnimatedNumber value={threads.length} /> {uiText("封")}
+            {uiText("逐封处理 · 还剩")} <AnimatedNumber value={threads.length} /> {uiText("封")}
           </span>
           <span className="flex items-center gap-1 tabular-nums">
             {uiText("今日已处理")} <AnimatedNumber value={flowHandledToday} /> {uiText("封")}
@@ -467,12 +501,17 @@ export function FlowView() {
                       <div className="flex items-center gap-2.5">
                         <button
                           type="button"
-                          onClick={() =>
-                            startTranslate(defaultTargetLang, false)
-                          }
+                          onClick={translateByHand}
                           className="font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                         >
                           {uiText("翻译为{0}", languageLabel(defaultTargetLang))}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={translateAlways}
+                          className="text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-accent-text)] hover:underline cursor-default"
+                        >
+                          {uiText("总是翻译")}
                         </button>
                         <button
                           type="button"
@@ -570,80 +609,83 @@ export function FlowView() {
         </div>
       </div>
 
-      {/* Floating Frosted Action Dock */}
-      <div className="pointer-events-none absolute bottom-6 left-0 right-0 flex justify-center z-20">
-        <div className="pointer-events-auto waftmail-glass border border-[var(--waftmail-border-strong)] rounded-full px-2.5 py-1.5 shadow-[var(--waftmail-modal-shadow)] flex items-center gap-1.5">
+      {/* Floating Frosted Action Dock: decide · respond · mark. Every button is the same height
+          and shows its key; when the window is narrow the respond group keeps only icon and key. */}
+      <div className="@container pointer-events-none absolute bottom-6 left-0 right-0 flex justify-center z-20 px-4">
+        <div className="pointer-events-auto waftmail-glass border border-[var(--waftmail-border-strong)] rounded-full p-1.5 shadow-[var(--waftmail-modal-shadow)] flex items-center gap-1">
           <PressButton
             variant="primary"
             size="md"
             disabled={flowActionPending}
             onClick={() => handleStep("archive")}
-            className="rounded-full"
+            className="rounded-full pr-2"
           >
             <Archive className="w-4 h-4" />
             <span>{uiText("完成")}</span>
-            <kbd className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-mono">
-              E
-            </kbd>
+            <KeyCap onAccent>E</KeyCap>
           </PressButton>
 
           <SnoozePopover onSelect={(until) => handleStep("snooze", until)}>
-            <PressButton variant="subtle" size="md" disabled={flowActionPending} className="rounded-full">
+            <PressButton variant="ghost" size="md" disabled={flowActionPending} className="rounded-full pr-2">
               <Clock className="w-4 h-4 text-[var(--waftmail-amber)]" />
               <span>{uiText("稍后")}</span>
-              <kbd className="rounded bg-[var(--waftmail-wash)] px-1.5 py-0.5 text-[10px] font-mono text-[var(--waftmail-ink-3)]">
-                L
-              </kbd>
+              <KeyCap>L</KeyCap>
             </PressButton>
           </SnoozePopover>
+
+          <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-[var(--waftmail-border-strong)]" />
 
           {lastMessage && <AiReplyPopover message={lastMessage} ownEmail={ownEmail} />}
 
           <PressButton
-            variant={translationTarget ? "subtle" : "ghost"}
+            variant="ghost"
             size="md"
             disabled={!lastMessage}
             tooltip={translationTarget ? uiText("显示原文") : uiText("翻译邮件")}
             onClick={() => toggleHandlerRef.current()}
             className={cn(
-              "rounded-full",
+              "rounded-full pr-2",
               translationTarget &&
-                "text-[var(--waftmail-accent-text)] bg-[var(--waftmail-accent-soft)]"
+                "text-[var(--waftmail-accent)] hover:text-[var(--waftmail-accent)]"
             )}
           >
-            <Languages
+            <TranslateToggleIcon
+              translated={!!translationTarget}
               className={cn(
                 "w-4 h-4",
                 trState.status === "working" && "animate-pulse"
               )}
             />
-            <span>{translationTarget ? uiText("原文") : uiText("翻译")}</span>
-            <kbd className="rounded bg-[var(--waftmail-wash)] px-1.5 py-0.5 text-[10px] font-mono text-[var(--waftmail-ink-3)]">
-              T
-            </kbd>
+            <span className="@max-3xl:hidden">{translationTarget ? uiText("原文") : uiText("翻译")}</span>
+            <KeyCap>T</KeyCap>
           </PressButton>
 
           <PressButton
             variant="ghost"
             size="md"
             disabled={!lastMessage}
+            tooltip={uiText("回复")}
             onClick={() => lastMessage && void openReply(lastMessage, "reply")}
-            className="rounded-full"
+            className="rounded-full pr-2"
           >
             <Reply className="w-4 h-4" />
-            <span>{uiText("回复")}</span>
+            <span className="@max-3xl:hidden">{uiText("回复")}</span>
+            <KeyCap>R</KeyCap>
           </PressButton>
 
+          <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-[var(--waftmail-border-strong)]" />
+
           <PressButton
-            size="icon"
-            tooltip={uiText("星标")}
+            variant="ghost"
+            size="md"
+            tooltip={current.isStarred ? uiText("取消星标") : uiText("星标")}
             onClick={() =>
               void mutateThreads(
                 [current.id],
                 current.isStarred ? "unstar" : "star"
               )
             }
-            className="rounded-full"
+            className="rounded-full px-2.5 pr-2"
           >
             <motion.span
               key={current.isStarred ? "s" : "u"}
@@ -664,17 +706,19 @@ export function FlowView() {
                 }
               />
             </motion.span>
+            <KeyCap>S</KeyCap>
           </PressButton>
 
           <PressButton
-            size="icon"
-            variant="danger"
+            variant="ghost"
+            size="md"
             tooltip={uiText("移至废纸篓")}
             disabled={flowActionPending}
             onClick={() => handleStep("trash")}
-            className="rounded-full"
+            className="rounded-full px-2.5 pr-2 hover:text-[var(--waftmail-red)] hover:bg-[rgba(229,72,77,0.1)]"
           >
             <Trash2 className="w-4 h-4" />
+            <KeyCap>{DELETE_KEY}</KeyCap>
           </PressButton>
         </div>
       </div>

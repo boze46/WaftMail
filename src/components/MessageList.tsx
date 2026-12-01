@@ -1,5 +1,5 @@
 import { uiDiagnostic, getUiLanguage, uiText, useUiLanguage } from "@/i18n";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import * as ContextMenu from "@radix-ui/react-context-menu";
@@ -20,13 +20,21 @@ import {
   Clock,
   Reply,
   AlertOctagon,
+  ChevronRight,
   X,
+  ListTodo,
+  FolderInput,
+  CheckCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { MailListError } from "@/components/MailListError";
+import { AccountPasswordForm } from "@/components/AccountPasswordForm";
+import { SNOOZE_ICONS, SnoozePopover } from "@/components/SnoozePopover";
+import { rememberSnoozeChoice, snoozeChoices } from "@/lib/snooze";
+import { dragJustEnded, startThreadDrag } from "@/lib/threadDrag";
 import { getAvatarStyle } from "@/lib/avatarPalette";
 import {
   EASE_APPLE,
@@ -35,6 +43,9 @@ import {
 } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { ThreadAction, ThreadSummary } from "@/types/mail";
+
+const IS_MAC =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 type FlatRow =
   | { kind: "section"; key: string; title: string }
@@ -93,6 +104,37 @@ const EMPTY_COPY: Record<string, string> = {
   spam: "没有垃圾邮件",
   trash: "废纸篓是空的",
 };
+
+/**
+ * Whether `full` (an invisible copy of the wide version) no longer fits next to `rest`
+ * inside `row`. Labels differ a lot in length between languages, so measure instead of
+ * guessing a breakpoint.
+ */
+function useTooNarrow(
+  row: RefObject<HTMLElement | null>,
+  rest: RefObject<HTMLElement | null>,
+  full: RefObject<HTMLElement | null>,
+  active: boolean
+): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const fit = () => {
+      const [r, o, f] = [row.current, rest.current, full.current];
+      if (!r || !o || !f) return;
+      const style = getComputedStyle(r);
+      const inner =
+        r.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const gap = parseFloat(style.columnGap) || 0;
+      setNarrow(o.offsetWidth + gap + f.offsetWidth > inner);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    for (const el of [row.current, rest.current, full.current]) if (el) observer.observe(el);
+    return () => observer.disconnect();
+  }, [active, row, rest, full]);
+  return narrow;
+}
 
 /** Ticks once a minute so relative timestamps and day sections stay current. */
 function useMinuteClock(): number {
@@ -178,12 +220,27 @@ const ThreadRow = memo(function ThreadRow({
         tabIndex={0}
         aria-current={isSelected ? "true" : undefined}
         onClick={(e) => {
+          if (dragJustEnded()) return;
           const store = useWaftmailStore.getState();
-          if (e.metaKey || e.shiftKey) {
+          if (e.shiftKey) {
+            store.selectRange(t.id);
+          } else if (e.metaKey || (e.ctrlKey && !IS_MAC)) {
             store.toggleSelection(t.id);
           } else {
+            // A plain click picks this one conversation, as in Mail and Finder, so a
+            // following E or ⌫ cannot reach mail that was ticked earlier.
+            if (store.selectedIds.length) store.clearSelection();
             void store.selectThread(t.id);
           }
+        }}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+          if ((e.target as HTMLElement).closest("button")) return;
+          const store = useWaftmailStore.getState();
+          startThreadDrag(
+            e.nativeEvent,
+            store.selectedIds.includes(t.id) ? store.selectedIds : [t.id]
+          );
         }}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -193,7 +250,7 @@ const ThreadRow = memo(function ThreadRow({
           }
         }}
         className={cn(
-          "group relative z-10 h-full flex items-start gap-2 rounded-[10px] pl-1.5 pr-2.5 py-2 transition-colors duration-120 cursor-default outline-none focus-visible:ring-2 focus-visible:ring-[var(--waftmail-accent)]/45",
+          "group relative z-10 h-full flex items-start gap-2 rounded-[10px] pl-1.5 pr-2.5 py-2 transition-colors duration-120 cursor-default select-none outline-none focus-visible:ring-2 focus-visible:ring-[var(--waftmail-accent)]/45",
           isSelected
             ? "bg-[var(--waftmail-row-active-bg)] shadow-[var(--waftmail-row-active-shadow)]"
             : isChecked
@@ -223,7 +280,9 @@ const ThreadRow = memo(function ThreadRow({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            useWaftmailStore.getState().toggleSelection(t.id);
+            const store = useWaftmailStore.getState();
+            if (e.shiftKey) store.selectRange(t.id);
+            else store.toggleSelection(t.id);
           }}
           title={uiText("多选")}
           aria-label={isChecked ? uiText("取消选择") : uiText("选择这封邮件")}
@@ -379,21 +438,37 @@ const ThreadRow = memo(function ThreadRow({
   );
 });
 
-function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
+const MENU_ITEM =
+  "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default";
+const MENU_ITEM_KEYED =
+  "flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default";
+
+/** Right-click menu. `ids` is the whole selection when the clicked row is part of it. */
+function ThreadMenuItems({ thread: t, ids }: { thread: ThreadSummary; ids: string[] }) {
   useUiLanguage();
-  const { mutateThreads, openReply } = useWaftmailStore.getState();
+  const { mutateThreads, openReply, openMovePicker, threads } = useWaftmailStore.getState();
+  const multi = ids.length > 1;
+  const members = multi ? threads.filter((x) => ids.includes(x.id)) : [t];
+  const anyUnread = members.some((x) => x.isUnread);
+  const allStarred = members.length > 0 && members.every((x) => x.isStarred);
   return (
     <>
+      {multi ? (
+        <ContextMenu.Label className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-[var(--waftmail-ink-3)]">
+          {uiText("已选 {0} 个会话", ids.length)}
+        </ContextMenu.Label>
+      ) : (
+        <ContextMenu.Item
+          onSelect={() => void openReply(t.id, "reply")}
+          className={MENU_ITEM}
+        >
+          <Reply className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
+          <span>{uiText("回复邮件")}</span>
+        </ContextMenu.Item>
+      )}
       <ContextMenu.Item
-        onSelect={() => void openReply(t.id, "reply")}
-        className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
-      >
-        <Reply className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
-        <span>{uiText("回复邮件")}</span>
-      </ContextMenu.Item>
-      <ContextMenu.Item
-        onSelect={() => void mutateThreads([t.id], "archive")}
-        className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
+        onSelect={() => void mutateThreads(ids, "archive")}
+        className={MENU_ITEM_KEYED}
       >
         <span className="flex items-center gap-2">
           <Archive className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
@@ -402,56 +477,84 @@ function ThreadMenuItems({ thread: t }: { thread: ThreadSummary }) {
         <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">E</span>
       </ContextMenu.Item>
       <ContextMenu.Item
-        onSelect={() =>
-          void mutateThreads(
-            [t.id],
-            t.isUnread ? "read" : "unread"
-          )
-        }
-        className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
+        onSelect={() => void mutateThreads(ids, anyUnread ? "read" : "unread")}
+        className={MENU_ITEM_KEYED}
       >
         <span className="flex items-center gap-2">
           <MailOpen className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
-          <span>{t.isUnread ? uiText("标为已读") : uiText("标为未读")}</span>
+          <span>{anyUnread ? uiText("标为已读") : uiText("标为未读")}</span>
         </span>
         <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">U</span>
       </ContextMenu.Item>
       <ContextMenu.Item
-        onSelect={() =>
-          void mutateThreads(
-            [t.id],
-            t.isStarred ? "unstar" : "star"
-          )
-        }
-        className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
+        onSelect={() => void mutateThreads(ids, allStarred ? "unstar" : "star")}
+        className={MENU_ITEM_KEYED}
       >
         <span className="flex items-center gap-2">
           <Star className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
-          <span>{t.isStarred ? uiText("取消星标") : uiText("添加星标")}</span>
+          <span>{allStarred ? uiText("取消星标") : uiText("添加星标")}</span>
         </span>
         <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">S</span>
       </ContextMenu.Item>
+      <ContextMenu.Sub>
+        <ContextMenu.SubTrigger className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] data-[state=open]:bg-[var(--waftmail-wash)] outline-none cursor-default">
+          <span className="flex items-center gap-2">
+            <Clock className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
+            <span>{uiText("稍后提醒")}</span>
+          </span>
+          <span className="flex items-center gap-1 text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">
+            L
+            <ChevronRight className="w-3 h-3" />
+          </span>
+        </ContextMenu.SubTrigger>
+        <ContextMenu.Portal>
+          <ContextMenu.SubContent
+            sideOffset={4}
+            className="waftmail-context-content z-[220] min-w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1 shadow-[var(--waftmail-modal-shadow)] text-[12.5px]"
+          >
+            {/* Same times as the L choices, worked out when the menu opens. */}
+            {snoozeChoices().map((choice) => {
+              const Icon = SNOOZE_ICONS[choice.id];
+              return (
+                <ContextMenu.Item
+                  key={choice.id}
+                  onSelect={() => {
+                    rememberSnoozeChoice(choice.id);
+                    void mutateThreads(ids, "snooze", { snoozeUntil: choice.until });
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0 text-[var(--waftmail-amber)]" />
+                  <span className="flex-1 whitespace-nowrap">{choice.label}</span>
+                  <span className="pl-3 text-[11px] text-[var(--waftmail-ink-3)] tabular-nums whitespace-nowrap">
+                    {choice.hint}
+                  </span>
+                </ContextMenu.Item>
+              );
+            })}
+          </ContextMenu.SubContent>
+        </ContextMenu.Portal>
+      </ContextMenu.Sub>
       <ContextMenu.Item
-        onSelect={() =>
-          void mutateThreads([t.id], "snooze", {
-            snoozeUntil: Date.now() + 3_600_000,
-          })
-        }
-        className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
+        onSelect={() => openMovePicker(ids)}
+        className={MENU_ITEM_KEYED}
       >
-        <Clock className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
-        <span>{uiText("1 小时后提醒")}</span>
+        <span className="flex items-center gap-2">
+          <FolderInput className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
+          <span>{uiText("移到文件夹…")}</span>
+        </span>
+        <span className="text-[10.5px] font-mono text-[var(--waftmail-ink-3)]">V</span>
       </ContextMenu.Item>
       <ContextMenu.Separator className="my-1 h-px bg-[var(--waftmail-border-subtle)]" />
       <ContextMenu.Item
-        onSelect={() => void mutateThreads([t.id], "spam")}
-        className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default"
+        onSelect={() => void mutateThreads(ids, "spam")}
+        className={MENU_ITEM}
       >
         <AlertOctagon className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
         <span>{uiText("移入垃圾邮件")}</span>
       </ContextMenu.Item>
       <ContextMenu.Item
-        onSelect={() => void mutateThreads([t.id], "trash")}
+        onSelect={() => void mutateThreads(ids, "trash")}
         className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-red)] data-[highlighted]:bg-[rgba(220,38,38,0.1)] outline-none cursor-default"
       >
         <span className="flex items-center gap-2">
@@ -476,6 +579,7 @@ export const MessageList = memo(function MessageList() {
     activeFolderId,
     selectedThreadId,
     selectedIds,
+    selectionCursor,
     onlyUnread,
     hasAttachment,
     settings,
@@ -490,6 +594,12 @@ export const MessageList = memo(function MessageList() {
     updateSettings,
     syncNow,
     setSettingsOpen,
+    setViewMode,
+    accounts,
+    reauthorizingId,
+    reauthorizeAccount,
+    openMovePicker,
+    markFolderRead,
   } = useWaftmailSelect(
     "threads",
     "hasMoreThreads",
@@ -500,6 +610,7 @@ export const MessageList = memo(function MessageList() {
     "activeFolderId",
     "selectedThreadId",
     "selectedIds",
+    "selectionCursor",
     "onlyUnread",
     "hasAttachment",
     "settings",
@@ -513,14 +624,20 @@ export const MessageList = memo(function MessageList() {
     "mutateThreads",
     "updateSettings",
     "syncNow",
-    "setSettingsOpen"
+    "setSettingsOpen",
+    "setViewMode",
+    "accounts",
+    "reauthorizingId",
+    "reauthorizeAccount",
+    "openMovePicker",
+    "markFolderRead"
   );
 
   const parentRef = useRef<HTMLDivElement>(null);
   const [otpCopied, setOtpCopied] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  // One context menu serves the whole list; this is the row it was opened on.
-  const [menuThread, setMenuThread] = useState<ThreadSummary | null>(null);
+  // One context menu serves the whole list: the row it was opened on, and what it acts on.
+  const [menuTarget, setMenuTarget] = useState<{ thread: ThreadSummary; ids: string[] } | null>(null);
   const now = useMinuteClock();
 
   const otpThreads = useMemo(
@@ -545,12 +662,34 @@ export const MessageList = memo(function MessageList() {
   }, [threads, dayStart]);
 
   const checkedIds = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const checkedThreads = useMemo(
+    () => threads.filter((t) => checkedIds.has(t.id)),
+    [threads, checkedIds]
+  );
+  const checkedUnread = checkedThreads.some((t) => t.isUnread);
+  const checkedStarred =
+    checkedThreads.length > 0 && checkedThreads.every((t) => t.isStarred);
 
   const isCompact = settings.listDensity === "list";
   const syncingEntry = Object.values(syncStatus).find(
     (s) => s.state === "syncing"
   );
   const errorEntry = Object.values(syncStatus).find((s) => s.state === "error");
+  // An account that waits for the user to sign in again or give a new password: retrying
+  // cannot help, so the strip offers the fix itself. Also after a restart, when background
+  // sync has stopped for it and no error is reported any more.
+  const errorAccount = errorEntry && accounts.find((a) => a.id === errorEntry.accountId);
+  const signInAccount =
+    (errorAccount && (errorEntry?.needsReauth || errorAccount.needsReauth) ? errorAccount : undefined) ??
+    accounts.find(
+      (a) =>
+        a.needsReauth &&
+        a.provider !== "demo" &&
+        (activeAccountId === null || a.id === activeAccountId)
+    );
+  const [passwordFormFor, setPasswordFormFor] = useState<string | null>(null);
+  const passwordFormOpen =
+    signInAccount?.authMethod === "password" && passwordFormFor === signInAccount.id;
   const isSyncing = Boolean(syncingEntry);
   const isDark = resolvedTheme === "dark";
   const filtersActive = onlyUnread || hasAttachment;
@@ -588,6 +727,15 @@ export const MessageList = memo(function MessageList() {
       virtualizer.scrollToIndex(idx, { align: "auto" });
     }
   }, [selectedThreadId, virtualizer]);
+
+  // Keep the moving end of a Shift+↑/↓ range in view.
+  useEffect(() => {
+    if (!selectionCursor) return;
+    const idx = rowsRef.current.findIndex(
+      (r) => r.kind === "thread" && r.thread.id === selectionCursor
+    );
+    if (idx >= 0) virtualizer.scrollToIndex(idx, { align: "auto" });
+  }, [selectionCursor, virtualizer]);
 
   const virtualItems = virtualizer.getVirtualItems();
 
@@ -632,6 +780,32 @@ export const MessageList = memo(function MessageList() {
     }, 600);
   };
 
+  // Unread mail in this folder, counted by the database so mail beyond the loaded page counts.
+  const folderUnread = useMemo(() => {
+    if (activeFolderId) {
+      return folders.find((f) => f.id === activeFolderId)?.unreadCount ?? 0;
+    }
+    return folders
+      .filter(
+        (f) =>
+          f.role === activeFolderRole &&
+          (!activeAccountId || f.accountId === activeAccountId)
+      )
+      .reduce((sum, f) => sum + f.unreadCount, 0);
+  }, [folders, activeFolderId, activeFolderRole, activeAccountId]);
+  const canMarkAllRead =
+    threads.some((t) => t.isUnread) || (!hasAttachment && folderUnread > 0);
+
+  // On a narrow list, keep the icons and drop the words that would not fit.
+  const chipRow = useRef<HTMLDivElement>(null);
+  const chipGroup = useRef<HTMLDivElement>(null);
+  const markReadFull = useRef<HTMLSpanElement>(null);
+  const markReadIconOnly = useTooNarrow(chipRow, chipGroup, markReadFull, canMarkAllRead);
+  const batchRow = useRef<HTMLDivElement>(null);
+  const batchButtons = useRef<HTMLDivElement>(null);
+  const batchCountFull = useRef<HTMLSpanElement>(null);
+  const batchCountOnly = useTooNarrow(batchRow, batchButtons, batchCountFull, selectedIds.length > 0);
+
   const clearFilters = () => {
     if (onlyUnread) void toggleFilterUnread();
     if (hasAttachment) void toggleFilterAttachment();
@@ -656,82 +830,121 @@ export const MessageList = memo(function MessageList() {
           />
         </div>
 
-        <div className="waftmail-liquid-pill px-0.5 shrink-0">
-          <PressButton
-            size="icon"
-            tooltip={uiText("同步邮箱")}
-            onClick={() => void syncNow(activeAccountId)}
-            className="waftmail-liquid-seg w-[32px] p-0"
-          >
-            <RefreshCw
-              className={cn(
-                "w-3.5 h-3.5 transition-transform",
-                isSyncing && "animate-spin text-[var(--waftmail-accent)]"
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Going through the inbox one message at a time is a way of reading this list. */}
+          {activeFolderRole === "inbox" && !activeFolderId && (
+            <div className="waftmail-liquid-pill px-0.5">
+              <PressButton
+                data-tour="flow"
+                onClick={() => setViewMode("flow")}
+                className="waftmail-liquid-seg gap-1.5 px-2.5 text-[12px] font-medium"
+              >
+                <ListTodo className="w-3.5 h-3.5" />
+                <span>{uiText("逐封处理")}</span>
+              </PressButton>
+            </div>
+          )}
+          <div className="waftmail-liquid-pill px-0.5">
+            <PressButton
+              size="icon"
+              tooltip={uiText("同步邮箱")}
+              onClick={() => void syncNow(activeAccountId)}
+              className="waftmail-liquid-seg w-[32px] p-0"
+            >
+              <RefreshCw
+                className={cn(
+                  "w-3.5 h-3.5 transition-transform",
+                  isSyncing && "animate-spin text-[var(--waftmail-accent)]"
+                )}
+              />
+            </PressButton>
+            <span className="waftmail-liquid-divider" />
+            <PressButton
+              size="icon"
+              tooltip={isCompact ? uiText("切换卡片视图") : uiText("切换紧凑列表")}
+              onClick={() =>
+                void updateSettings((saved) => ({
+                  listDensity: saved.listDensity === "list" ? "card" : "list",
+                }))
+              }
+              className="waftmail-liquid-seg w-[32px] p-0"
+            >
+              {isCompact ? (
+                <Rows3 className="w-3.5 h-3.5" />
+              ) : (
+                <LayoutList className="w-3.5 h-3.5" />
               )}
-            />
-          </PressButton>
-          <span className="waftmail-liquid-divider" />
-          <PressButton
-            size="icon"
-            tooltip={isCompact ? uiText("切换卡片视图") : uiText("切换紧凑列表")}
-            onClick={() =>
-              void updateSettings((saved) => ({
-                listDensity: saved.listDensity === "list" ? "card" : "list",
-              }))
-            }
-            className="waftmail-liquid-seg w-[32px] p-0"
-          >
-            {isCompact ? (
-              <Rows3 className="w-3.5 h-3.5" />
-            ) : (
-              <LayoutList className="w-3.5 h-3.5" />
-            )}
-          </PressButton>
+            </PressButton>
+          </div>
         </div>
       </div>
 
       {/* Quiet Filter Chips Strip */}
       <div className="px-3 pb-2 border-b border-[var(--waftmail-border-subtle)] shrink-0">
-        <div role="group" aria-label={uiText("邮件筛选")} className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={clearFilters}
-            aria-pressed={!onlyUnread && !hasAttachment}
-            className={cn(
-              "min-h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors press-scale cursor-default",
-              !onlyUnread && !hasAttachment
-                ? "bg-[var(--waftmail-wash-strong)] text-[var(--waftmail-ink)]"
-                : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
-            )}
-          >
-            {uiText("全部")}
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleFilterUnread()}
-            aria-pressed={onlyUnread}
-            className={cn(
-              "min-h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors press-scale cursor-default",
-              onlyUnread
-                ? "bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)]"
-                : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
-            )}
-          >
-            {uiText("未读")}
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleFilterAttachment()}
-            aria-pressed={hasAttachment}
-            className={cn(
-              "min-h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors press-scale cursor-default",
-              hasAttachment
-                ? "bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)]"
-                : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
-            )}
-          >
-            {uiText("有附件")}
-          </button>
+        <div ref={chipRow} className="relative flex items-center gap-1.5">
+          <div ref={chipGroup} role="group" aria-label={uiText("邮件筛选")} className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={clearFilters}
+              aria-pressed={!onlyUnread && !hasAttachment}
+              className={cn(
+                "min-h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors press-scale cursor-default",
+                !onlyUnread && !hasAttachment
+                  ? "bg-[var(--waftmail-wash-strong)] text-[var(--waftmail-ink)]"
+                  : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
+              )}
+            >
+              {uiText("全部")}
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleFilterUnread()}
+              aria-pressed={onlyUnread}
+              className={cn(
+                "min-h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors press-scale cursor-default",
+                onlyUnread
+                  ? "bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)]"
+                  : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
+              )}
+            >
+              {uiText("未读")}
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleFilterAttachment()}
+              aria-pressed={hasAttachment}
+              className={cn(
+                "min-h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors press-scale cursor-default",
+                hasAttachment
+                  ? "bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)]"
+                  : "text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)]"
+              )}
+            >
+              {uiText("有附件")}
+            </button>
+          </div>
+          {canMarkAllRead && (
+            <>
+              <button
+                type="button"
+                onClick={() => void markFolderRead()}
+                aria-label={uiText("全部已读")}
+                title={uiText("把这个文件夹里的未读邮件全部标为已读，包括还没加载的")}
+                className="ml-auto shrink-0 min-h-6 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink-2)] transition-colors press-scale cursor-default"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                {!markReadIconOnly && <span>{uiText("全部已读")}</span>}
+              </button>
+              <span
+                ref={markReadFull}
+                aria-hidden
+                className="invisible absolute right-0 px-2 inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap pointer-events-none"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                {uiText("全部已读")}
+              </span>
+            </>
+          )}
         </div>
 
         {/* Smooth Height-Animated Batch Selection Bar */}
@@ -745,29 +958,81 @@ export const MessageList = memo(function MessageList() {
               transition={{ duration: 0.16, ease: EASE_APPLE }}
               className="overflow-hidden"
             >
-              <div className="flex items-center justify-between rounded-[9px] bg-[var(--waftmail-accent-soft)] px-2.5 py-1 text-[12px]">
-                <span className="font-medium text-[var(--waftmail-accent-text)] flex items-center gap-1">
-                  {uiText("已选")} <AnimatedNumber value={selectedIds.length} />
+              <div
+                ref={batchRow}
+                className="relative flex items-center justify-between gap-1.5 rounded-[9px] bg-[var(--waftmail-accent-soft)] pl-2.5 pr-1 py-1 text-[12px]"
+              >
+                <span className="font-medium text-[var(--waftmail-accent-text)] flex items-center gap-1 min-w-0 whitespace-nowrap">
+                  {!batchCountOnly && uiText("已选")} <AnimatedNumber value={selectedIds.length} />
                 </span>
-                <div className="flex items-center gap-0.5">
+                <span
+                  ref={batchCountFull}
+                  aria-hidden
+                  className="invisible absolute left-0 font-medium whitespace-nowrap pointer-events-none"
+                >
+                  {uiText("已选")} {selectedIds.length}
+                </span>
+                <div ref={batchButtons} className="flex items-center gap-px">
                   <PressButton
                     size="icon"
                     tooltip={uiText("归档")}
+                    shortcut="E"
                     onClick={() => void mutateThreads(selectedIds, "archive")}
                   >
                     <Archive className="w-3.5 h-3.5" />
                   </PressButton>
+                  <SnoozePopover
+                    scope="selection"
+                    onSelect={(until) =>
+                      void mutateThreads(selectedIds, "snooze", { snoozeUntil: until })
+                    }
+                  >
+                    <PressButton size="icon" tooltip={uiText("稍后提醒")} shortcut="L">
+                      <Clock className="w-3.5 h-3.5" />
+                    </PressButton>
+                  </SnoozePopover>
                   <PressButton
                     size="icon"
-                    tooltip={uiText("标为已读")}
-                    onClick={() => void mutateThreads(selectedIds, "read")}
+                    tooltip={checkedUnread ? uiText("标为已读") : uiText("标为未读")}
+                    shortcut="U"
+                    onClick={() =>
+                      void mutateThreads(selectedIds, checkedUnread ? "read" : "unread")
+                    }
                   >
-                    <MailOpen className="w-3.5 h-3.5" />
+                    {checkedUnread ? (
+                      <MailOpen className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5" />
+                    )}
+                  </PressButton>
+                  <PressButton
+                    size="icon"
+                    tooltip={checkedStarred ? uiText("取消星标") : uiText("添加星标")}
+                    shortcut="S"
+                    onClick={() =>
+                      void mutateThreads(selectedIds, checkedStarred ? "unstar" : "star")
+                    }
+                  >
+                    <Star
+                      className={cn(
+                        "w-3.5 h-3.5",
+                        checkedStarred && "fill-[var(--waftmail-amber)] text-[var(--waftmail-amber)]"
+                      )}
+                    />
+                  </PressButton>
+                  <PressButton
+                    size="icon"
+                    tooltip={uiText("移到文件夹…")}
+                    shortcut="V"
+                    onClick={() => openMovePicker(selectedIds)}
+                  >
+                    <FolderInput className="w-3.5 h-3.5" />
                   </PressButton>
                   <PressButton
                     size="icon"
                     variant="danger"
                     tooltip={uiText("移至废纸篓")}
+                    shortcut="⌫"
                     onClick={() => void mutateThreads(selectedIds, "trash")}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -890,7 +1155,12 @@ export const MessageList = memo(function MessageList() {
                   "[data-thread-id]"
                 )?.dataset.threadId;
                 const hit = id ? threads.find((x) => x.id === id) : undefined;
-                if (hit) setMenuThread(hit);
+                if (hit) {
+                  setMenuTarget({
+                    thread: hit,
+                    ids: checkedIds.has(hit.id) ? selectedIds : [hit.id],
+                  });
+                }
                 // Nothing under the pointer: show no menu at all.
                 else e.preventDefault();
               }}
@@ -964,8 +1234,16 @@ export const MessageList = memo(function MessageList() {
           </ContextMenu.Trigger>
 
           <ContextMenu.Portal>
-            <ContextMenu.Content className="waftmail-context-content z-[220] w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1 shadow-[var(--waftmail-modal-shadow)] text-[12.5px]">
-              {menuThread && <ThreadMenuItems thread={menuThread} />}
+            <ContextMenu.Content
+              onCloseAutoFocus={(e) => {
+                // The folder picker takes the focus for its search field.
+                if (useWaftmailStore.getState().movePicker) e.preventDefault();
+              }}
+              className="waftmail-context-content z-[220] w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1 shadow-[var(--waftmail-modal-shadow)] text-[12.5px]"
+            >
+              {menuTarget && (
+                <ThreadMenuItems thread={menuTarget.thread} ids={menuTarget.ids} />
+              )}
             </ContextMenu.Content>
           </ContextMenu.Portal>
         </ContextMenu.Root>
@@ -973,7 +1251,7 @@ export const MessageList = memo(function MessageList() {
 
       {/* Calm Height-Animated Live Sync / Error Strip */}
       <AnimatePresence initial={false}>
-        {(syncingEntry || errorEntry) && (
+        {(syncingEntry || errorEntry || signInAccount) && (
           <motion.div
             key="sync-footer"
             initial={{ opacity: 0, height: 0 }}
@@ -982,6 +1260,66 @@ export const MessageList = memo(function MessageList() {
             transition={{ duration: 0.16, ease: EASE_APPLE }}
             className="overflow-hidden border-t border-[var(--waftmail-border-subtle)] shrink-0"
           >
+            {signInAccount ? (
+              <div className="px-3 py-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    role="alert"
+                    className="truncate text-[var(--waftmail-red)]"
+                    title={
+                      errorEntry?.accountId === signInAccount.id
+                        ? uiDiagnostic(errorEntry.detail)
+                        : undefined
+                    }
+                  >
+                    {signInAccount.authMethod === "password"
+                      ? uiText("{0} 的密码或授权码已失效", signInAccount.email)
+                      : uiText("{0} 需要重新授权", signInAccount.email)}
+                  </span>
+                  {signInAccount.authMethod === "password" ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPasswordFormFor(passwordFormOpen ? null : signInAccount.id)
+                      }
+                      className="shrink-0 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
+                    >
+                      {passwordFormOpen ? uiText("取消") : uiText("更新密码")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={reauthorizingId !== null}
+                      onClick={() => void reauthorizeAccount(signInAccount)}
+                      className="shrink-0 font-medium text-[var(--waftmail-accent-text)] hover:underline disabled:opacity-60 disabled:no-underline cursor-default"
+                    >
+                      {reauthorizingId === signInAccount.id
+                        ? uiText("等待浏览器授权")
+                        : uiText("重新授权")}
+                    </button>
+                  )}
+                </div>
+                <AnimatePresence initial={false}>
+                  {passwordFormOpen && (
+                    <motion.div
+                      key={signInAccount.id}
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.16, ease: EASE_APPLE }}
+                      className="overflow-hidden"
+                    >
+                      <AccountPasswordForm
+                        account={signInAccount}
+                        onDone={() => setPasswordFormFor(null)}
+                        onCancel={() => setPasswordFormFor(null)}
+                        className="pt-1.5 pb-0.5"
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            ) : (
             <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
               <span
                 className={cn(
@@ -1007,6 +1345,7 @@ export const MessageList = memo(function MessageList() {
                 </button>
               )}
             </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

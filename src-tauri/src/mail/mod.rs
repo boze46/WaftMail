@@ -6,3 +6,4 @@ pub mod imap;
 pub mod oauth;
 pub mod smtp;
 pub mod sync;
+pub mod unsubscribe;

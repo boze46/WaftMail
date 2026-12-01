@@ -1,15 +1,32 @@
 import { useSyncExternalStore } from "react";
 import { translate, translateDiagnostic } from "./catalog";
-import { DEFAULT_UI_LANGUAGE, normalizeUiLanguage } from "./languages";
+import {
+  DEFAULT_UI_LANGUAGE,
+  detectUiLanguage,
+  isUiLanguage,
+  normalizeUiLanguage,
+  type UiLanguage,
+} from "./languages";
 
 const LANGUAGE_KEY = "waftmail.ui-language";
 
-function readCachedLanguage() {
+/** The interface language the operating system prefers, mapped to a supported one. */
+export function systemUiLanguage(): UiLanguage {
+  if (typeof navigator === "undefined") return detectUiLanguage([]);
+  const preferred = navigator.languages?.length ? navigator.languages : [navigator.language];
+  return detectUiLanguage(preferred);
+}
+
+// The last applied choice is cached so the first frame already uses it. Without one this is a
+// first run: follow the system until the saved settings arrive (and then keep that choice).
+function readCachedLanguage(): UiLanguage {
   try {
-    return normalizeUiLanguage(window.localStorage.getItem(LANGUAGE_KEY));
+    const cached = window.localStorage.getItem(LANGUAGE_KEY);
+    if (isUiLanguage(cached)) return cached;
   } catch {
-    return DEFAULT_UI_LANGUAGE;
+    // Fall through to the system preference.
   }
+  return systemUiLanguage();
 }
 
 let uiLanguage = readCachedLanguage();

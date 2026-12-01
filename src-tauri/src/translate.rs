@@ -2,8 +2,8 @@ use crate::ai::{chat_completion, parse_json_value};
 use crate::credentials::{ai_endpoint, load_ai_api_key, load_translation_api_key, local_ai};
 use crate::db::Database;
 use crate::models::{
-    AiConfig, TranslateSegmentsRequest, TranslateSegmentsResponse, TranslationConfig,
-    TranslationTestResult,
+    effective_translation_target, AiConfig, TranslateSegmentsRequest, TranslateSegmentsResponse,
+    TranslationConfig, TranslationTestResult,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -502,11 +502,16 @@ pub async fn translate_batch(
     db: &Database,
     req: &TranslateSegmentsRequest,
 ) -> Result<TranslateSegmentsResponse, String> {
-    let target_lang = if req.target_lang.trim().is_empty() {
-        cfg.target_language.as_str()
-    } else {
-        req.target_lang.trim()
-    };
+    let ui_language = db.get_settings().map(|s| s.language).unwrap_or_default();
+    let target_lang = effective_translation_target(
+        if req.target_lang.trim().is_empty() {
+            &cfg.target_language
+        } else {
+            &req.target_lang
+        },
+        &ui_language,
+    );
+    let target_lang = target_lang.as_str();
     let provider_label = provider_display_name(&cfg.provider).to_string();
 
     if req.segments.is_empty() {

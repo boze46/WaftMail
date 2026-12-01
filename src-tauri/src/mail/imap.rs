@@ -125,7 +125,13 @@ pub(crate) async fn connect_imap(
         )
         .await
         .map_err(|_| "IMAP 登录超时，请检查网络连接或授权码".to_string())?
-        .map_err(|(e, _)| format!("IMAP 登录失败（请检查邮箱地址或授权码）: {e}"))?
+        .map_err(|(e, _)| {
+            if credentials_rejected(&e) {
+                format!("{LOGIN_REJECTED}: {e}")
+            } else {
+                format!("IMAP 登录失败（请检查邮箱地址或授权码）: {e}")
+            }
+        })?
     };
 
     // Send IMAP ID for Chinese providers (163/126/QQ/Exmail) to prevent Unsafe Login
@@ -140,6 +146,26 @@ pub(crate) async fn connect_imap(
     }
 
     Ok(session)
+}
+
+/// Starts the message when the server turned the password or authorization code down. Sync
+/// reads it to ask for a new password instead of trying the rejected one again and again.
+pub(crate) const LOGIN_REJECTED: &str = "邮箱服务器拒绝了密码或授权码";
+
+pub(crate) fn login_rejected(error: &str) -> bool {
+    error.starts_with(LOGIN_REJECTED)
+}
+
+/// A NO answer to LOGIN means the credentials were refused, unless the server says it is only
+/// busy or unavailable for now (RFC 5530); those clear up on their own.
+pub(crate) fn credentials_rejected(error: &async_imap::error::Error) -> bool {
+    let async_imap::error::Error::No(detail) = error else {
+        return false;
+    };
+    let detail = detail.to_ascii_uppercase();
+    !["[UNAVAILABLE]", "[LIMIT]", "[INUSE]", "[SERVERBUG]"]
+        .iter()
+        .any(|temporary| detail.contains(temporary))
 }
 
 pub async fn test_imap_connection(

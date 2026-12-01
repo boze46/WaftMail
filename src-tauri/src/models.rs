@@ -451,11 +451,16 @@ pub struct SyncStatusPayload {
     /// The detail describes paused operations that only the user can resolve in settings.
     #[serde(default)]
     pub needs_review: bool,
+    /// The account stopped syncing until the user signs in again or enters a new password.
+    #[serde(default)]
+    pub needs_reauth: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    /// Empty until the first run adopts the system language. Settings saved before the field
+    /// existed were shown in Simplified Chinese, so they keep it.
     #[serde(default = "default_ui_language")]
     pub language: String,
     pub theme: String,                // "system" | "light" | "dark"
@@ -470,6 +475,34 @@ pub struct AppSettings {
     pub archive_after_reply: bool,
     pub confirm_before_trash: bool,
     pub text_zoom: f64,
+    /// The user's AI reply choices. `None` until they change anything, so the built-in
+    /// choices keep following the interface language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_reply: Option<AiReplySettings>,
+}
+
+/// One AI reply choice: a quick reply (what to say) or a tone (how to say it).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplyPreset {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplySettings {
+    #[serde(default)]
+    pub quick_replies: Vec<AiReplyPreset>,
+    #[serde(default)]
+    pub tones: Vec<AiReplyPreset>,
+    #[serde(default)]
+    pub default_tone: String,
+    /// Applies to every AI reply, e.g. how to sign off.
+    #[serde(default)]
+    pub guidance: String,
 }
 
 fn default_ui_language() -> String {
@@ -479,7 +512,8 @@ fn default_ui_language() -> String {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: default_ui_language(),
+            // Nothing saved yet: the interface picks the system language and saves it.
+            language: String::new(),
             theme: "system".to_string(),
             list_density: "card".to_string(),
             shortcut_preset: "modern".to_string(),
@@ -491,6 +525,7 @@ impl Default for AppSettings {
             archive_after_reply: false,
             confirm_before_trash: false,
             text_zoom: 1.0,
+            ai_reply: None,
         }
     }
 }
@@ -554,6 +589,16 @@ pub struct ThreadMutationRequest {
     pub action: String, // "archive" | "unarchive" | "trash" | "spam" | "notSpam" | "read" | "unread" | "star" | "unstar" | "snooze" | "unsnooze" | "move"
     pub target_folder_id: Option<String>,
     pub snooze_until: Option<i64>,
+}
+
+/// Outcome of marking a whole folder read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderReadResult {
+    /// Conversations that had unread mail.
+    pub thread_count: usize,
+    /// The messages that were unread, so an undo restores exactly those and no others.
+    pub message_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -655,6 +700,15 @@ pub struct AiReplyRequest {
     pub intent: String,
     pub tone: String,
     pub custom_instruction: String,
+    /// The wording of the chosen quick reply and tone, as the user set them in settings.
+    /// Empty means the built-in wording for `intent` / `tone`.
+    #[serde(default)]
+    pub intent_prompt: String,
+    #[serde(default)]
+    pub tone_prompt: String,
+    /// The user's standing preferences for every reply.
+    #[serde(default)]
+    pub guidance: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -696,7 +750,10 @@ pub struct AiTestResult {
 #[serde(rename_all = "camelCase")]
 pub struct TranslationConfig {
     pub provider: String, // "google" | "ai" | "deepl" | "microsoft" | "custom_llm"
+    /// Empty (or "auto") follows the interface language until the user picks a target.
+    #[serde(default)]
     pub target_language: String,
+    #[serde(default = "default_auto_translate")]
     pub auto_translate: String, // "manual" | "suggest" | "always"
     #[serde(default)]
     pub deepl_endpoint: String,
@@ -713,12 +770,41 @@ fn default_ms_region() -> String {
     "global".to_string()
 }
 
+/// New installs offer a translation when the local check finds a foreign mail; nothing is
+/// sent anywhere until the user accepts.
+fn default_auto_translate() -> String {
+    "suggest".to_string()
+}
+
+/// The language mail is translated into: the chosen target, or else the interface language.
+pub fn effective_translation_target(target: &str, ui_language: &str) -> String {
+    let target = target.trim();
+    if !target.is_empty() && !target.eq_ignore_ascii_case("auto") {
+        return target.to_string();
+    }
+    match ui_language {
+        "zh-CN" => "zh-CN",
+        "zh-Hant" => "zh-TW",
+        "ja" => "ja",
+        "fr" => "fr",
+        "es" => "es",
+        _ => "en",
+    }
+    .to_string()
+}
+
+impl TranslationConfig {
+    pub fn effective_target_language(&self, ui_language: &str) -> String {
+        effective_translation_target(&self.target_language, ui_language)
+    }
+}
+
 impl Default for TranslationConfig {
     fn default() -> Self {
         Self {
             provider: "google".to_string(),
-            target_language: "zh-CN".to_string(),
-            auto_translate: "manual".to_string(),
+            target_language: String::new(),
+            auto_translate: default_auto_translate(),
             deepl_endpoint: String::new(),
             microsoft_region: default_ms_region(),
             custom_base_url: String::new(),
@@ -732,7 +818,9 @@ impl Default for TranslationConfig {
 #[serde(rename_all = "camelCase")]
 pub struct SaveTranslationConfigRequest {
     pub provider: String,
+    #[serde(default)]
     pub target_language: String,
+    #[serde(default = "default_auto_translate")]
     pub auto_translate: String,
     #[serde(default)]
     pub deepl_endpoint: String,

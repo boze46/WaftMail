@@ -19,7 +19,43 @@ import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
 import { SPRING_GENTLE, TRANSITION_FAST } from "@/lib/motion";
 import { cn } from "@/lib/cn";
-import type { MessageDetail, SecurityAnalysis, SenderDomainAuth } from "@/types/mail";
+import type { AiConfig, MessageDetail, SecurityAnalysis, SenderDomainAuth } from "@/types/mail";
+
+const AI_REVIEW_CONSENT_KEY = "waftmail.aiReviewConsent";
+
+/** The service that receives the excerpt; a different model at the same address is the same service. */
+function aiServiceKey(cfg: AiConfig) {
+  return cfg.baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function consentedAiServices(): string[] {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(AI_REVIEW_CONSENT_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Turning on automatic AI review is consent already; otherwise each service is asked once. */
+function hasAiReviewConsent(cfg: AiConfig) {
+  return cfg.autoAnalyzePhishing || consentedAiServices().includes(aiServiceKey(cfg));
+}
+
+function rememberAiReviewConsent(cfg: AiConfig) {
+  const services = consentedAiServices();
+  if (services.includes(aiServiceKey(cfg))) return;
+  try {
+    window.localStorage.setItem(AI_REVIEW_CONSENT_KEY, JSON.stringify([...services, aiServiceKey(cfg)]));
+  } catch {
+    // Without storage the question simply comes back next time.
+  }
+}
+
+// Live sender checks reach the mailbox provider and DNS. Suspicious mail runs them by itself,
+// at most once per message in a session, and the answers are reused when the card returns.
+const senderAuthResults = new Map<string, SenderDomainAuth>();
+const automaticChecks = new Set<string>();
 
 function healthStatusText(
   val: boolean | null | undefined,
@@ -88,22 +124,39 @@ export function SecurityCard({
   const authKey = JSON.stringify([messageId, message.bodyVersion, message.from.email, message.subject, message.rfcMessageId]);
   const [authCheck, setAuthCheck] = useState<{ key: string; result: SenderDomainAuth | "pending" } | null>(null);
   const request = useRef(0);
-  const auth = authCheck?.key === authKey ? authCheck.result : null;
+  const auth = authCheck?.key === authKey ? authCheck.result : senderAuthResults.get(authKey) ?? null;
   const account = accounts.find((item) => item.id === message.accountId);
   const canVerify = !message.isDraft && account?.authMethod === "oauth" && ["gmail", "outlook"].includes(account.provider);
   const authLabel = auth === "providerDmarcFail" ? uiText("发件域验证失败")
     : auth === "providerDmarcPass" || auth === "alignedDkimPass" ? uiText("发件域已验证") : uiText("发件身份未验证");
-  const verifySender = async () => {
+  const verifySender = async (quiet = false) => {
     const ticket = ++request.current;
-    setAuthCheck({ key: authKey, result: "pending" });
+    const key = authKey;
+    setAuthCheck({ key, result: "pending" });
     try {
       const result = await api.verifySenderDomain(messageId);
-      if (request.current === ticket) setAuthCheck({ key: authKey, result });
+      senderAuthResults.set(key, result);
+      if (request.current === ticket) setAuthCheck({ key, result });
     } catch (error) {
       if (request.current === ticket) {
         setAuthCheck(null);
-        toast.error(uiDiagnostic(error));
+        if (!quiet) toast.error(uiDiagnostic(error));
       }
+    }
+  };
+
+  const lookupDomainRecords = async (quiet = false) => {
+    setLoading(true);
+    try {
+      const res = await api.analyzeEmailSecurity(messageId, true, false);
+      if (res.messageId === messageId) setAnalysis(res);
+      if (quiet) return;
+      if (res.domainHealth.checkedLive) toast.success(uiText("已查询发件域名记录"));
+      else toast.info(uiText("域名记录暂不可用"));
+    } catch (e) {
+      if (!quiet) toast.error(uiDiagnostic(e));
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -138,42 +191,54 @@ export function SecurityCard({
     return () => { cancelled = true; };
   }, [messageId, initialAnalysis, expanded, message.isSpam, aiConfig, onLocalAnalysis]);
 
-  const handleReanalyze = async (withAi: boolean) => {
-    if (withAi && !aiConfig?.enabled) {
+  const suspicious = analysis?.riskLevel === "caution" || analysis?.riskLevel === "danger";
+  const domainChecked = analysis?.domainHealth.checkedLive ?? true;
+  useEffect(() => {
+    if (!expanded || !suspicious || message.isDraft) return;
+    if (canVerify && !senderAuthResults.has(authKey) && !automaticChecks.has("auth:" + authKey)) {
+      automaticChecks.add("auth:" + authKey);
+      void verifySender(true);
+    }
+    if (!domainChecked && !automaticChecks.has("dns:" + messageId)) {
+      automaticChecks.add("dns:" + messageId);
+      void lookupDomainRecords(true);
+    }
+  }, [expanded, suspicious, message.isDraft, canVerify, authKey, domainChecked, messageId]);
+
+  const reviewWithAi = async () => {
+    if (!aiConfig?.enabled) {
       toast.info(uiText("请先在「设置 → AI 助手」启用并配置模型"));
       setModalOpen(false);
       setSettingsOpen(true, "ai");
       return;
     }
-    if (withAi) {
+    if (!hasAiReviewConsent(aiConfig)) {
+      const scope = uiText("会发送发件域名、脱敏主题与正文摘录、链接域名和本地规则名称。AI 只提供复核意见。");
       const accepted = await confirmMailAction({
         title: uiText("将脱敏摘录用于 AI 复核？"),
-        reason: uiText("会发送发件域名、脱敏主题与正文摘录、链接域名和本地规则名称。AI 只提供复核意见。"),
+        // Chinese and Japanese sentences join without a space.
+        reason: scope + (/[。！？]$/.test(scope) ? "" : " ") + uiText("同意后，这个服务以后复核时不再询问。"),
         rows: [
-          { label: uiText("服务"), value: aiConfig?.baseUrl ?? "" },
-          { label: uiText("模型"), value: aiConfig?.model ?? "" },
+          { label: uiText("服务"), value: aiConfig.baseUrl },
+          { label: uiText("模型"), value: aiConfig.model },
         ],
         cancel: uiText("返回邮件"),
         accept: uiText("开始复核"),
       });
       if (!accepted) return;
-      setAiError(false);
-      setAiLoading(true);
+      rememberAiReviewConsent(aiConfig);
     }
-    else setLoading(true);
-
+    setAiError(false);
+    setAiLoading(true);
     try {
-      const res = await api.analyzeEmailSecurity(messageId, true, withAi);
+      const res = await api.analyzeEmailSecurity(messageId, true, true);
       setAnalysis(res);
-      if (withAi) toast.success(uiText("已获取 AI 复核意见"));
-      else if (res.domainHealth.checkedLive) toast.success(uiText("已查询发件域名记录"));
-      else toast.info(uiText("域名记录暂不可用"));
+      toast.success(uiText("已获取 AI 复核意见"));
     } catch (e) {
-      if (withAi) setAiError(true);
+      setAiError(true);
       toast.error(uiDiagnostic(e));
     } finally {
       setAiLoading(false);
-      setLoading(false);
     }
   };
 
@@ -285,6 +350,13 @@ export function SecurityCard({
     (f) => f.category === "homoglyph" && f.severity !== "info"
   );
   const aiStatus = aiLoading ? uiText("AI 复核中…") : aiError ? uiText("AI 复核暂不可用") : null;
+  // The verified domain is named, so a look-alike domain that signs its own mail is not
+  // mistaken for the brand it imitates.
+  const authNote = auth === "pending" ? uiText("正在核验发件域…")
+    : auth === "providerDmarcFail" ? uiText("发件域验证失败")
+    : auth === "providerDmarcPass" || auth === "alignedDkimPass"
+      ? uiText("已验证发件域 {0}", message.from.email.split("@").pop() ?? "")
+      : null;
 
   return (
     <>
@@ -341,12 +413,12 @@ export function SecurityCard({
             </span>
             <span className="text-[12px] text-[var(--waftmail-ink-2)] truncate">
               {summarizeReasons(analysis)}
-              {auth === "providerDmarcFail" && uiText(" · 发件域验证失败")}
+              {authNote && ` · ${authNote}`}
               {blockedTrackers > 0 ? ` · ${blockedLabel}` : ""}
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => setModalOpen(true)}
@@ -358,7 +430,7 @@ export function SecurityCard({
               <button
                 type="button"
                 disabled={aiLoading}
-                onClick={() => void handleReanalyze(true)}
+                onClick={() => void reviewWithAi()}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--waftmail-accent-text)] hover:bg-[var(--waftmail-accent-soft)] transition-colors press-scale cursor-default disabled:opacity-50"
               >
                 <Sparkles className="w-3 h-3" />
@@ -568,7 +640,7 @@ export function SecurityCard({
                   <PressButton
                     size="sm"
                     disabled={loading}
-                    onClick={() => void handleReanalyze(false)}
+                    onClick={() => void lookupDomainRecords()}
                   >
                     <RefreshCw
                       className={cn("w-3 h-3", loading && "animate-spin")}
@@ -595,7 +667,7 @@ export function SecurityCard({
                     size="sm"
                     variant="subtle"
                     disabled={aiLoading}
-                    onClick={() => void handleReanalyze(true)}
+                    onClick={() => void reviewWithAi()}
                   >
                     <Sparkles className="w-3 h-3 text-[var(--waftmail-accent)]" />
                     <span>{aiLoading ? uiText("AI 复核中…") : uiText("AI 深度复核")}</span>

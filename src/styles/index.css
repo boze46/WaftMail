@@ -208,6 +208,12 @@ body.waftmail-resizing iframe {
   color: var(--waftmail-ink);
 }
 
+/* A toggle that is on (e.g. translation) shows it by turning the icon blue, with no fill. */
+.waftmail-liquid-seg[data-active],
+.waftmail-liquid-seg[data-active]:hover:not(:disabled) {
+  color: var(--waftmail-accent);
+}
+
 .waftmail-liquid-divider {
   width: 0.5px;
   height: 15px;

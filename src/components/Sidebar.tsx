@@ -1,5 +1,5 @@
 import { uiText, useUiLanguage } from "@/i18n";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
 import * as ContextMenu from "@radix-ui/react-context-menu";
@@ -23,7 +23,6 @@ import {
   Moon,
   Monitor,
   SquarePen,
-  ListTodo,
 } from "lucide-react";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { AccountIcon } from "@/components/ProviderIcon";
@@ -37,16 +36,23 @@ import { loadDomainIcon } from "@/lib/domainIcon";
 import { cn } from "@/lib/cn";
 import { toast } from "sonner";
 
+// Two groups: what still needs you above the line, where mail is kept below it. Only the
+// inbox (unread) and drafts (unfinished) carry a number; anywhere else it would be noise.
 const SYSTEM_FOLDERS = [
-  { role: "inbox", label: "收件箱", icon: Inbox },
-  { role: "starred", label: "星标邮件", icon: Star },
-  { role: "snoozed", label: "稍后处理", icon: Clock },
-  { role: "sent", label: "已发送", icon: Send },
-  { role: "drafts", label: "草稿箱", icon: FileText },
-  { role: "archive", label: "归档邮件", icon: Archive },
-  { role: "spam", label: "垃圾邮件", icon: ShieldAlert },
-  { role: "trash", label: "废纸篓", icon: Trash2 },
+  { role: "inbox", label: "收件箱", icon: Inbox, counted: true },
+  { role: "starred", label: "星标邮件", icon: Star, counted: false },
+  { role: "snoozed", label: "稍后处理", icon: Clock, counted: false },
+  { role: "sent", label: "已发送", icon: Send, counted: false, startsGroup: true },
+  { role: "drafts", label: "草稿箱", icon: FileText, counted: true },
+  { role: "archive", label: "归档邮件", icon: Archive, counted: false },
+  { role: "spam", label: "垃圾邮件", icon: ShieldAlert, counted: false },
+  { role: "trash", label: "废纸篓", icon: Trash2, counted: false },
 ] as const;
+
+/** Folders a dragged conversation can be dropped on (see lib/threadDrag). */
+const DROP_ROLES = new Set(["inbox", "archive", "trash"]);
+const DROP_HIGHLIGHT =
+  "data-[drop-active=true]:bg-[var(--waftmail-accent-soft)] data-[drop-active=true]:text-[var(--waftmail-accent-text)] data-[drop-active=true]:ring-1 data-[drop-active=true]:ring-[var(--waftmail-accent)]/45";
 
 const LABEL_COLORS = [
   "#0088FF",
@@ -65,8 +71,6 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
     activeAccountId,
     activeFolderRole,
     activeFolderId,
-    viewMode,
-    setViewMode,
     sidebarCollapsed,
     toggleSidebar,
     selectAccount,
@@ -84,8 +88,6 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
     "activeAccountId",
     "activeFolderRole",
     "activeFolderId",
-    "viewMode",
-    "setViewMode",
     "sidebarCollapsed",
     "toggleSidebar",
     "selectAccount",
@@ -125,9 +127,11 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
         0
       );
 
-  const currentAccount = accounts.find((a) => a.id === activeAccountId);
   const totalUnread = accounts.reduce((sum, a) => sum + a.unreadCount, 0);
-  const flowUnread = countForRole("inbox");
+  // With a single mailbox, "all mailboxes" is just that mailbox: show it by name.
+  const currentAccount =
+    accounts.find((a) => a.id === activeAccountId) ??
+    (accounts.length === 1 ? accounts[0] : undefined);
 
   const customFolders = folders.filter(
     (f) =>
@@ -228,7 +232,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                   <div className="truncate text-[10.5px] text-[var(--waftmail-ink-3)] leading-tight mt-0.5 tabular-nums">
                     {currentAccount
                       ? currentAccount.email
-                      : uiText("{0} 账号 · {1} 未读", accounts.length, totalUnread)}
+                      : uiText("{0} 个账号", accounts.length)}
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)] shrink-0" />
@@ -323,7 +327,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
         </Popover.Root>
       </div>
 
-      {/* Primary Navigation: Flow + System Folders on Fixed Left Axis */}
+      {/* Primary Navigation: System Folders on Fixed Left Axis */}
       <nav className="flex-1 overflow-y-auto waftmail-scroll px-2.5 pb-3 space-y-0.5">
         {sidebarCollapsed && (
           <button
@@ -336,99 +340,59 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
           </button>
         )}
 
-        {/* 逐封待处理入口 */}
-        <button
-          type="button"
-          data-tour="flow"
-          onClick={() => setViewMode("flow")}
-          title={sidebarCollapsed ? uiText("待处理") : undefined}
-          className={cn(
-            "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[7px] text-[12.5px] transition-colors duration-120 press-scale cursor-default",
-            sidebarCollapsed ? "justify-center px-0" : "pl-[10px] pr-2",
-            viewMode === "flow"
-              ? "text-[var(--waftmail-ink)] font-medium"
-              : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]"
-          )}
-        >
-          {viewMode === "flow" && (
-            <motion.span
-              layoutId="waftmail-folder-pill"
-              transition={SPRING_SNAPPY}
-              className="absolute inset-0 -z-10 rounded-[7px] bg-[var(--waftmail-wash-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-            />
-          )}
-          <ListTodo
-            className={cn(
-              "w-[15px] h-[15px] shrink-0 transition-colors",
-              viewMode === "flow"
-                ? "text-[var(--waftmail-ink)]"
-                : "text-[var(--waftmail-ink-3)]"
-            )}
-          />
-          {!sidebarCollapsed && (
-            <>
-              <span className="truncate flex-1 text-left">{uiText("待处理")}</span>
-              {flowUnread > 0 && (
-                <AnimatedNumber
-                  value={flowUnread}
-                  className="text-[11px] font-medium text-[var(--waftmail-ink-3)] tabular-nums"
-                />
-              )}
-            </>
-          )}
-        </button>
-
-        <div className="my-1.5 h-px bg-[var(--waftmail-border-subtle)] mx-1" />
-
         {SYSTEM_FOLDERS.map((item) => {
           const Icon = item.icon;
-          const active =
-            viewMode === "inbox" &&
-            activeFolderRole === item.role &&
-            activeFolderId === null;
-          const count = countForRole(item.role);
+          // Going through the inbox one message at a time still counts as being in the inbox.
+          const active = activeFolderRole === item.role && activeFolderId === null;
+          const count = item.counted ? countForRole(item.role) : 0;
 
           return (
-            <button
-              key={item.role}
-              type="button"
-              onClick={() => void selectFolder(item.role, null)}
-              title={sidebarCollapsed ? uiText(item.label) : undefined}
-              className={cn(
-                "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[7px] text-[12.5px] transition-colors duration-120 press-scale cursor-default",
-                sidebarCollapsed ? "justify-center px-0" : "pl-[10px] pr-2",
-                active
-                  ? "text-[var(--waftmail-ink)] font-medium"
-                  : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]"
+            <Fragment key={item.role}>
+              {"startsGroup" in item && (
+                <div className="my-1.5 h-px bg-[var(--waftmail-border-subtle)] mx-1" />
               )}
-            >
-              {active && (
-                <motion.span
-                  layoutId="waftmail-folder-pill"
-                  transition={SPRING_SNAPPY}
-                  className="absolute inset-0 -z-10 rounded-[7px] bg-[var(--waftmail-wash-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-                />
-              )}
-              <Icon
+              <button
+                type="button"
+                onClick={() => void selectFolder(item.role, null)}
+                title={sidebarCollapsed ? uiText(item.label) : undefined}
+                data-drop-role={DROP_ROLES.has(item.role) ? item.role : undefined}
                 className={cn(
-                  "w-[15px] h-[15px] shrink-0 transition-colors",
+                  "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[7px] text-[12.5px] transition-colors duration-120 press-scale cursor-default",
+                  sidebarCollapsed ? "justify-center px-0" : "pl-[10px] pr-2",
                   active
-                    ? "text-[var(--waftmail-ink)]"
-                    : "text-[var(--waftmail-ink-3)]"
+                    ? "text-[var(--waftmail-ink)] font-medium"
+                    : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
+                  DROP_HIGHLIGHT
                 )}
-              />
-              {!sidebarCollapsed && (
-                <>
-                  <span className="truncate flex-1 text-left">{uiText(item.label)}</span>
-                  {count > 0 && (
-                    <AnimatedNumber
-                      value={count}
-                      className="text-[11px] font-medium text-[var(--waftmail-ink-3)]"
-                    />
+              >
+                {active && (
+                  <motion.span
+                    layoutId="waftmail-folder-pill"
+                    transition={SPRING_SNAPPY}
+                    className="absolute inset-0 -z-10 rounded-[7px] bg-[var(--waftmail-wash-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                  />
+                )}
+                <Icon
+                  className={cn(
+                    "w-[15px] h-[15px] shrink-0 transition-colors",
+                    active
+                      ? "text-[var(--waftmail-ink)]"
+                      : "text-[var(--waftmail-ink-3)]"
                   )}
-                </>
-              )}
-            </button>
+                />
+                {!sidebarCollapsed && (
+                  <>
+                    <span className="truncate flex-1 text-left">{uiText(item.label)}</span>
+                    {count > 0 && (
+                      <AnimatedNumber
+                        value={count}
+                        className="text-[11px] font-medium text-[var(--waftmail-ink-3)]"
+                      />
+                    )}
+                  </>
+                )}
+              </button>
+            </Fragment>
           );
         })}
 
@@ -439,18 +403,22 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
             </div>
             <div className="space-y-0.5">
               {customFolders.map((folder) => {
-                const active = viewMode === "inbox" && activeFolderId === folder.id;
+                const active = activeFolderId === folder.id;
                 return (
                   <ContextMenu.Root key={folder.id}>
                     <ContextMenu.Trigger asChild>
                       <button
                         type="button"
                         onClick={() => void selectFolder("label", folder.id)}
+                        data-drop-folder={folder.id}
+                        data-drop-account={folder.accountId}
+                        data-drop-name={folder.name}
                         className={cn(
                           "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[8px] pl-[10px] pr-2 text-[12.5px] transition-colors duration-120 cursor-default",
                           active
                             ? "text-[var(--waftmail-ink)] font-medium"
-                            : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]"
+                            : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
+                          DROP_HIGHLIGHT
                         )}
                       >
                         {active && (

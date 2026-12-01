@@ -786,6 +786,29 @@ fn normal_remote_images_are_enabled_by_default_and_saved_blocking_is_respected()
 }
 
 #[test]
+fn ai_reply_choices_are_optional_and_survive_a_save() {
+    // Settings written before AI reply choices existed still load, with the built-in choices.
+    let legacy = serde_json::to_value(AppSettings::default()).unwrap();
+    assert!(legacy.get("aiReply").is_none());
+    let mut settings: AppSettings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(settings.ai_reply, None);
+
+    settings.ai_reply = Some(crate::models::AiReplySettings {
+        quick_replies: vec![crate::models::AiReplyPreset {
+            id: "custom-1".into(),
+            label: "约时间".into(),
+            prompt: "提出下周二或周三下午两个可选时间".into(),
+        }],
+        tones: vec![],
+        default_tone: "concise".into(),
+        guidance: "落款写：张三".into(),
+    });
+    let db = Database::open_in_memory().unwrap();
+    db.save_settings(&settings).unwrap();
+    assert_eq!(db.get_settings().unwrap().ai_reply, settings.ai_reply);
+}
+
+#[test]
 fn interface_language_defaults_for_legacy_settings_and_round_trips() {
     let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
     legacy.as_object_mut().unwrap().remove("language");
@@ -800,6 +823,98 @@ fn interface_language_defaults_for_legacy_settings_and_round_trips() {
     let restored = db.get_settings().unwrap();
     assert_eq!(restored.language, "zh-Hant");
     assert_eq!(restored.theme, "dark");
+}
+
+#[test]
+fn first_run_leaves_the_interface_language_to_the_system_and_keeps_it_once_saved() {
+    let db = Database::open_in_memory().unwrap();
+    // Nothing saved yet: no language is imposed, so the window adopts the system one.
+    let fresh = db.get_settings().unwrap();
+    assert_eq!(fresh.language, "");
+    assert_eq!(fresh.theme, "system");
+
+    db.save_settings(&AppSettings { language: "ja".into(), ..fresh }).unwrap();
+    assert_eq!(db.get_settings().unwrap().language, "ja");
+
+    // Saved before the language existed: those windows were Simplified Chinese.
+    let legacy = json!({
+        "theme": "light", "listDensity": "card", "shortcutPreset": "modern",
+        "blockTrackers": true, "darkenMessages": true, "sendDelaySeconds": 5,
+        "markReadOnOpen": true, "archiveAfterReply": false, "confirmBeforeTrash": false,
+        "textZoom": 1.0
+    });
+    let dir = scratch();
+    let path = dir.join("legacy-settings.sqlite");
+    drop(Database::open(&path).unwrap());
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute(
+        "INSERT INTO kv_settings (key, value_json) VALUES ('app_settings', ?1)",
+        [legacy.to_string()],
+    )
+    .unwrap();
+    drop(raw);
+    let restored = Database::open(&path).unwrap().get_settings().unwrap();
+    assert_eq!(restored.language, "zh-CN");
+    assert_eq!(restored.theme, "light");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn translation_follows_the_interface_language_until_a_target_is_chosen() {
+    let db = Database::open_in_memory().unwrap();
+    let fresh = db.get_translation_config().unwrap();
+    assert_eq!(fresh.target_language, "");
+    assert_eq!(fresh.auto_translate, "suggest");
+    assert_eq!(fresh.provider, "google");
+    for (ui, target) in [
+        ("zh-CN", "zh-CN"),
+        ("zh-Hant", "zh-TW"),
+        ("en", "en"),
+        ("ja", "ja"),
+        ("fr", "fr"),
+        ("es", "es"),
+        ("", "en"),
+    ] {
+        assert_eq!(fresh.effective_target_language(ui), target, "interface {ui:?}");
+    }
+    assert_eq!(effective_translation_target("auto", "ja"), "ja");
+    assert_eq!(effective_translation_target(" fr ", "ja"), "fr");
+
+    // A target the user picked stays put when the interface language changes.
+    let chosen = TranslationConfig {
+        target_language: "de".into(),
+        auto_translate: "always".into(),
+        ..fresh
+    };
+    db.save_translation_config(&chosen).unwrap();
+    let restored = db.get_translation_config().unwrap();
+    assert_eq!(restored.target_language, "de");
+    assert_eq!(restored.auto_translate, "always");
+    assert_eq!(restored.effective_target_language("en"), "de");
+
+    // Configurations saved by older versions keep their explicit target and manual mode.
+    let old: TranslationConfig = serde_json::from_value(json!({
+        "provider": "deepl", "targetLanguage": "zh-CN", "autoTranslate": "manual",
+        "deeplEndpoint": "", "microsoftRegion": "global", "customBaseUrl": "",
+        "customModel": "", "hasApiKey": false
+    }))
+    .unwrap();
+    assert_eq!(old.target_language, "zh-CN");
+    assert_eq!(old.auto_translate, "manual");
+    assert_eq!(old.effective_target_language("en"), "zh-CN");
+
+    // A configuration without the newer fields still loads instead of resetting everything.
+    let partial: TranslationConfig =
+        serde_json::from_value(json!({ "provider": "microsoft", "hasApiKey": false })).unwrap();
+    assert_eq!(partial.provider, "microsoft");
+    assert_eq!(partial.target_language, "");
+    assert_eq!(partial.auto_translate, "suggest");
+    assert_eq!(partial.microsoft_region, "global");
+
+    let request: SaveTranslationConfigRequest =
+        serde_json::from_value(json!({ "provider": "google" })).unwrap();
+    assert_eq!(request.target_language, "");
+    assert_eq!(request.auto_translate, "suggest");
 }
 
 #[test]
@@ -1483,6 +1598,54 @@ fn individual_open_targets_are_checked_even_in_ordinary_mail() {
     assert!(link_open_warning(&mail, "team@example.invalid").is_none());
 }
 
+#[test]
+fn unsubscribe_uses_one_click_only_for_stored_ordinary_list_mail() {
+    use crate::commands::unsubscribe_plan;
+    use crate::mail::unsubscribe::Plan;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let page = url::Url::parse("https://lists.example.com/u?t=fixture").unwrap();
+    let list = |subject: &str, uid: i64| {
+        let mut mail = source(&a, &inbox, 3, subject);
+        mail.id = format!("{a}:list:{uid}");
+        mail.remote_uid = Some(uid);
+        mail.provider_msg_id = Some(mail.id.clone());
+        mail.list_unsubscribe =
+            Some("<mailto:leave@lists.example.com>,\r\n <https://lists.example.com/u?t=fixture>".into());
+        mail.list_unsubscribe_post = Some("List-Unsubscribe=One-Click".into());
+        mail
+    };
+
+    let weekly = list("weekly", 1);
+    db.upsert_message(weekly.clone()).unwrap();
+    assert_eq!(db.local_verdict(&weekly.id).unwrap().risk_level, "safe");
+    assert_eq!(unsubscribe_plan(&db, &weekly.id).unwrap(), Plan::OneClick(page.clone()));
+
+    // The same headers on spam or on mail the risk checks flag only open the page.
+    let mut spam = list("offer", 2);
+    spam.is_spam = true;
+    spam.in_inbox = false;
+    db.upsert_message(spam.clone()).unwrap();
+    assert_eq!(unsubscribe_plan(&db, &spam.id).unwrap(), Plan::Page(page.clone()));
+    let sample = db.get_message_for_security("demo-msg-phishing").unwrap().unwrap();
+    let mut phishing = list("notice", 3);
+    phishing.subject = sample.subject;
+    phishing.from = sample.from;
+    phishing.html_body = sample.html_body;
+    phishing.text_body = sample.text_body;
+    db.upsert_message(phishing.clone()).unwrap();
+    assert_eq!(db.local_verdict(&phishing.id).unwrap().risk_level, "danger");
+    assert_eq!(unsubscribe_plan(&db, &phishing.id).unwrap(), Plan::Page(page));
+
+    let mut plain = list("plain", 4);
+    plain.list_unsubscribe = None;
+    plain.list_unsubscribe_post = None;
+    db.upsert_message(plain.clone()).unwrap();
+    assert!(unsubscribe_plan(&db, &plain.id).is_err());
+    assert!(unsubscribe_plan(&db, "missing").is_err());
+}
+
 #[tokio::test]
 async fn forward_copies_original_bytes_through_draft_queue_and_mime() {
     use mail_parser::{MessageParser, MimeHeaders};
@@ -2061,4 +2224,446 @@ fn upgrading_retries_archives_paused_before_any_mail_moved() {
     assert_eq!(review.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), [unknown.op_id.as_str()]);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn own_account(db: &Database, id: &str, provider: ProviderKind, auth_method: AuthMethod) -> Account {
+    let account = Account {
+        id: id.into(),
+        email: format!("{id}@example.invalid"),
+        display_name: id.into(),
+        capabilities: crate::providers::presets::capabilities_for(&provider),
+        provider,
+        auth_method,
+        color: "#0090FF".into(),
+        signature: String::new(),
+        server_config: ServerConfig::default(),
+        needs_reauth: false,
+        last_synced_at: None,
+        unread_count: 0,
+        created_at: 1,
+    };
+    db.insert_account(&account).unwrap();
+    db.ensure_default_folders(id).unwrap();
+    account
+}
+
+/// Every stored row except the full-text index internals, table by table and sorted, so two
+/// snapshots are equal only when nothing was added, changed or removed.
+fn stored_rows(conn: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
+             AND name NOT LIKE 'message_search_%' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let columns: Vec<String> = conn
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let row = columns
+                .iter()
+                .map(|c| format!("quote(\"{c}\")"))
+                .collect::<Vec<_>>()
+                .join("||char(31)||");
+            let mut rows: Vec<String> = conn
+                .prepare(&format!("SELECT {row} FROM \"{table}\""))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            rows.sort();
+            (table, rows)
+        })
+        .collect()
+}
+
+/// Rows anywhere that still belong to `account`, or point at a message that is gone.
+fn leftovers(conn: &rusqlite::Connection, account: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'message_search_%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for table in tables {
+        let columns: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let mut checks = Vec::new();
+        if columns.iter().any(|c| c == "account_id") {
+            checks.push(format!("SELECT count(*) FROM \"{table}\" WHERE account_id='{account}'"));
+        }
+        if table == "accounts" {
+            checks.push(format!("SELECT count(*) FROM accounts WHERE id='{account}'"));
+        }
+        if columns.iter().any(|c| c == "message_id") {
+            checks.push(format!(
+                "SELECT count(*) FROM \"{table}\" WHERE message_id NOT IN (SELECT id FROM messages)"
+            ));
+        }
+        if columns.iter().any(|c| c == "thread_id") {
+            checks.push(format!(
+                "SELECT count(*) FROM \"{table}\" WHERE thread_id NOT IN (SELECT id FROM threads)"
+            ));
+        }
+        for check in checks {
+            let count: i64 = conn.query_row(&check, [], |r| r.get(0)).unwrap();
+            if count > 0 {
+                found.push(format!("{table}: {count} ({check})"));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn adding_a_real_account_removes_every_trace_of_the_samples_and_nothing_else() {
+    let dir = scratch();
+    let path = dir.join("demo-removal.sqlite");
+    let db = Database::open(&path).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+
+    // The user's own mailbox, with mail, a translation, a queued action and an outbox entry.
+    let real = own_account(&db, "acc-real", ProviderKind::CustomImap, AuthMethod::Password).id;
+    let kept = inbox_message(&db, &real, 7, "own");
+    let mut sent = source(&real, &format!("{real}:sent"), 10, "reply");
+    sent.id = format!("{real}:sent:10:8");
+    sent.remote_uid = Some(8);
+    sent.provider_msg_id = Some(sent.id.clone());
+    sent.is_sent = true;
+    sent.in_inbox = false;
+    sent.to = vec![Participant { name: "Friend".into(), email: "friend@example.invalid".into() }];
+    db.upsert_message(sent).unwrap();
+    queue_archive(&db, &kept);
+    persist_draft(&db, req(&real), Some(i64::MAX)).unwrap();
+    let real_message: String = raw
+        .query_row("SELECT id FROM messages WHERE account_id=?1 LIMIT 1", [&real], |r| r.get(0))
+        .unwrap();
+    db.put_translation_cache("real-key", &real_message, "en", "google", None, &[Some("hi".into())])
+        .unwrap();
+    db.set_sync_cursor(&real, "probe", "1").unwrap();
+    while db.backfill_security_batch("").unwrap().is_some() {}
+    let before = stored_rows(&raw);
+
+    // The samples, plus everything a curious newcomer can leave behind in them.
+    crate::db::seed::populate_demo(&db).unwrap();
+    let demo = "demo-waftmail";
+    db.set_message_spam("demo-msg-newsletter", true).unwrap();
+    // Drafts are keyed by their own id; give the sample ones ids of their own.
+    persist_draft(&db, ComposeRequest { draft_id: Some("draft:demo-queued".into()), ..req(demo) }, Some(i64::MAX))
+        .unwrap();
+    persist_draft(&db, ComposeRequest { draft_id: Some("draft:demo-local".into()), ..req(demo) }, None)
+        .unwrap();
+    db.put_translation_cache("demo-key", "demo-msg-figma", "en", "google", None, &[Some("hi".into())])
+        .unwrap();
+    db.set_sync_cursor(demo, "probe", "1").unwrap();
+    raw.execute("INSERT INTO pending_body_refresh VALUES ('demo-msg-otp')", []).unwrap();
+    while db.backfill_security_batch("").unwrap().is_some() {}
+    assert!(!leftovers(&raw, demo).is_empty(), "the fixture must hold sample data");
+    assert!(!db.suggest_contacts("linear").unwrap().is_empty());
+
+    let attachments = dir.join("attachments");
+    assert!(crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+
+    assert_eq!(leftovers(&raw, demo), Vec::<String>::new());
+    let search_rows: i64 = raw
+        .query_row("SELECT count(*) FROM message_search WHERE account_id=?1", [demo], |r| r.get(0))
+        .unwrap();
+    assert_eq!(search_rows, 0);
+    assert!(db.suggest_contacts("linear").unwrap().is_empty());
+    assert!(db.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    assert_eq!(
+        db.list_accounts().unwrap().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        [real.as_str()]
+    );
+    assert!(db.list_threads(None, "inbox", None, false, false, 50, None).unwrap()
+        .iter().all(|t| t.account_id == real));
+    // Byte for byte what the user's own mailbox held before the samples came and went.
+    assert_eq!(stored_rows(&raw), before);
+    assert!(!crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+
+    drop((db, raw));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn startup_clears_leftover_samples_and_never_seeds_them_beside_real_mail() {
+    let dir = scratch();
+    let path = dir.join("startup.sqlite");
+    let attachments = dir.join("attachments");
+    let startup = |db: &Database| {
+        crate::commands::retire_demo_mailbox(db, &attachments).unwrap();
+        db.seed_demo_if_empty().unwrap();
+        db.ensure_demo_phishing_sample().unwrap();
+    };
+
+    // Someone who added an account before samples were removed automatically.
+    let db = Database::open(&path).unwrap();
+    assert!(db.seed_demo_if_empty().unwrap());
+    let real = own_account(&db, "acc-existing", ProviderKind::Qq, AuthMethod::Password).id;
+    inbox_message(&db, &real, 3, "mine");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let demo_attachment: String = raw
+        .query_row(
+            "SELECT a.id FROM attachments a JOIN messages m ON m.id=a.message_id
+             WHERE m.account_id='demo-waftmail' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let demo_dir = attachments.join(files::cache_key("demo-waftmail"));
+    let real_dir = attachments.join(files::cache_key(&real));
+    std::fs::create_dir_all(&demo_dir).unwrap();
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::fs::write(demo_dir.join("opened-sample.pdf"), b"sample").unwrap();
+    let loose = attachments.join("loose-sample.pdf");
+    std::fs::write(&loose, b"sample").unwrap();
+    db.update_attachment_local_path(&demo_attachment, &loose.to_string_lossy()).unwrap();
+    std::fs::write(real_dir.join("mine.pdf"), b"real").unwrap();
+    drop((db, raw));
+
+    let db = Database::open(&path).unwrap();
+    startup(&db);
+    assert_eq!(
+        db.list_accounts().unwrap().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        [real.as_str()]
+    );
+    assert!(db.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    assert!(!demo_dir.exists() && !loose.exists());
+    assert_eq!(std::fs::read(real_dir.join("mine.pdf")).unwrap(), b"real");
+    assert_eq!(db.list_threads(None, "inbox", None, false, false, 50, None).unwrap().len(), 1);
+    drop(db);
+
+    // The next launch stays free of samples.
+    let db = Database::open(&path).unwrap();
+    startup(&db);
+    assert_eq!(db.list_accounts().unwrap().len(), 1);
+    assert!(db.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn samples_are_seeded_only_while_no_real_account_exists() {
+    // A brand-new install still opens on the samples, phishing example included.
+    let fresh = Database::open_in_memory().unwrap();
+    assert!(!crate::commands::retire_demo_mailbox(&fresh, std::path::Path::new("missing")).unwrap());
+    assert!(fresh.seed_demo_if_empty().unwrap());
+    fresh.ensure_demo_phishing_sample().unwrap();
+    assert!(fresh.get_message_for_security("demo-msg-phishing").unwrap().is_some());
+    assert!(!crate::commands::retire_demo_mailbox(&fresh, std::path::Path::new("missing")).unwrap());
+    assert_eq!(fresh.demo_account_ids().unwrap(), ["demo-waftmail"]);
+
+    // Only a real account: nothing is seeded.
+    let own = Database::open_in_memory().unwrap();
+    own_account(&own, "acc-own", ProviderKind::Gmail, AuthMethod::Oauth);
+    assert!(!own.seed_demo_if_empty().unwrap());
+    own.ensure_demo_phishing_sample().unwrap();
+    assert!(own.demo_account_ids().unwrap().is_empty());
+    assert!(own.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+
+    // An older install that has samples beside real mail but lacks the phishing example does
+    // not get it back.
+    let dir = scratch();
+    let path = dir.join("older.sqlite");
+    let older = Database::open(&path).unwrap();
+    older.seed_demo_if_empty().unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM threads WHERE id IN (SELECT thread_id FROM messages WHERE id='demo-msg-phishing')", [])
+        .unwrap();
+    own_account(&older, "acc-older", ProviderKind::Icloud, AuthMethod::Password);
+    older.ensure_demo_phishing_sample().unwrap();
+    assert!(older.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    drop(older);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_new_password_is_checked_against_the_account_before_any_server_is_contacted() {
+    let db = Database::open_in_memory().unwrap();
+    db.seed_demo_if_empty().unwrap();
+    own_account(&db, "acc-qq", ProviderKind::Qq, AuthMethod::Password);
+    own_account(&db, "acc-gmail", ProviderKind::Gmail, AuthMethod::Password);
+    own_account(&db, "acc-outlook", ProviderKind::Outlook, AuthMethod::Oauth);
+    let target = |id: &str, password: &str| crate::commands::password_update_target(&db, id, password);
+
+    assert_eq!(target("acc-gone", "secret").unwrap_err(), "账号不存在");
+    assert_eq!(
+        target("acc-outlook", "secret").unwrap_err(),
+        "这个邮箱通过浏览器授权登录，请使用「重新授权」"
+    );
+    assert!(target("demo-waftmail", "secret").is_err());
+    assert_eq!(target("acc-qq", "  \t ").unwrap_err(), "请输入密码或授权码");
+    let (account, password) = target("acc-qq", "  abcd efgh  ").unwrap();
+    assert_eq!((account.id.as_str(), password.as_str()), ("acc-qq", "abcd efgh"));
+    assert_eq!(target("acc-gmail", " abcd efgh ijkl mnop ").unwrap().1, "abcdefghijklmnop");
+}
+
+#[test]
+fn saving_a_new_password_resumes_sync_only_once_it_is_stored() {
+    let db = Database::open_in_memory().unwrap();
+    let id = own_account(&db, "acc-pw", ProviderKind::Netease163, AuthMethod::Password).id;
+    db.set_account_reauth(&id, true).unwrap();
+    assert!(!db.can_sync_in_background(&id).unwrap());
+
+    // The credential store refuses: the account keeps waiting for a password.
+    let refused = crate::commands::store_account_password(&db, &id, "new".into(), |_, _| {
+        Err("Failed to store credential".into())
+    });
+    assert!(refused.is_err());
+    assert!(db.account_needs_reauth(&id).unwrap());
+
+    let mut stored = None;
+    let account = crate::commands::store_account_password(&db, &id, "new-code".into(), |account, secret| {
+        stored = Some((account.to_string(), secret.clone()));
+        Ok(())
+    })
+    .unwrap();
+    assert!(!account.needs_reauth);
+    assert!(db.can_sync_in_background(&id).unwrap());
+    assert!(db.sync_account_ids().unwrap().contains(&id));
+    let (account_id, secret) = stored.unwrap();
+    assert_eq!(account_id, id);
+    assert_eq!(secret.password.as_deref(), Some("new-code"));
+    assert!(secret.access_token.is_none() && secret.refresh_token.is_none());
+
+    // An account removed while the server was being asked gets no credential.
+    let mut saved = false;
+    let gone = crate::commands::store_account_password(&db, "acc-removed", "x".into(), |_, _| {
+        saved = true;
+        Ok(())
+    });
+    assert!(gone.is_err() && !saved);
+}
+
+#[test]
+fn only_a_refused_password_stops_sync_and_asks_for_a_new_one() {
+    use crate::mail::imap::{credentials_rejected, login_rejected, LOGIN_REJECTED};
+    use async_imap::error::Error;
+
+    let refused = Error::No("code: None, info: Some(\"[AUTHENTICATIONFAILED] Invalid credentials\")".into());
+    assert!(credentials_rejected(&refused));
+    assert!(credentials_rejected(&Error::No("code: Some(Alert), info: Some(\"Application-specific password required\")".into())));
+    assert!(!credentials_rejected(&Error::No("code: None, info: Some(\"[UNAVAILABLE] Try later\")".into())));
+    assert!(!credentials_rejected(&Error::No("code: None, info: Some(\"[limit] Too many connections\")".into())));
+    assert!(!credentials_rejected(&Error::Bad("code: None, info: None".into())));
+    assert!(!credentials_rejected(&Error::ConnectionLost));
+    assert!(!credentials_rejected(&Error::Io(std::io::Error::other("reset"))));
+
+    let db = Database::open_in_memory().unwrap();
+    let password = own_account(&db, "acc-pw", ProviderKind::Yahoo, AuthMethod::Password);
+    let oauth = own_account(&db, "acc-oauth", ProviderKind::Gmail, AuthMethod::Oauth);
+    let rejection = format!("{LOGIN_REJECTED}: {refused}");
+    assert!(login_rejected(&rejection));
+
+    for error in ["IMAP 登录超时，请检查网络连接或授权码", "无法连接 IMAP 服务器 imap.example.invalid:993: reset"] {
+        assert!(!login_rejected(error));
+        crate::mail::sync::note_rejected_password(&db, &password, error);
+    }
+    crate::mail::sync::note_rejected_password(&db, &oauth, &rejection);
+    assert!(!db.account_needs_reauth(&password.id).unwrap());
+    assert!(!db.account_needs_reauth(&oauth.id).unwrap());
+
+    crate::mail::sync::note_rejected_password(&db, &password, &rejection);
+    assert!(db.account_needs_reauth(&password.id).unwrap());
+    assert!(!db.can_sync_in_background(&password.id).unwrap());
+    assert!(!db.sync_account_ids().unwrap().contains(&password.id));
+    // A later successful sync clears it again.
+    db.mark_account_synced(&password.id).unwrap();
+    assert!(!db.account_needs_reauth(&password.id).unwrap());
+}
+
+#[test]
+fn marking_a_folder_read_covers_unloaded_mail_and_undo_restores_only_what_was_unread() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let project = db.upsert_folder(&a, "Project", "Project", "label", None, 10).unwrap();
+    let mail = |folder: &str, uid: i64, thread: &str, unread: bool| {
+        let mut m = source(&a, folder, 10, &format!("read-all-{uid}"));
+        m.id = format!("{a}:read-all:{uid}");
+        m.remote_uid = Some(uid);
+        m.provider_msg_id = Some(format!("read-all-{uid}"));
+        m.provider_thread_id = Some(thread.into());
+        m.is_unread = unread;
+        m.in_inbox = folder == inbox;
+        m.date = 1_000 + uid;
+        m
+    };
+    // More unread conversations than the list loads at once (150 per page).
+    for uid in 1..=155 {
+        db.upsert_message(mail(&inbox, uid, &format!("single-{uid}"), true)).unwrap();
+    }
+    let partly_read = mail(&inbox, 200, "mixed", false);
+    let unread_reply = mail(&inbox, 201, "mixed", true);
+    db.upsert_message(partly_read.clone()).unwrap();
+    db.upsert_message(unread_reply.clone()).unwrap();
+    db.upsert_message(mail(&project, 300, "project", true)).unwrap();
+    let mut junk = mail(&format!("{a}:spam"), 400, "junk", true);
+    junk.is_spam = true;
+    db.upsert_message(junk.clone()).unwrap();
+    let unread = |role: &str, folder: Option<&str>| {
+        db.list_threads(Some(&a), role, folder, true, false, 1_000, None).unwrap().len()
+    };
+    assert_eq!(unread("inbox", None), 156);
+
+    assert!(db.mark_scope_read(Some(&a), "label", None, false).is_err());
+    let (none, nothing) = db.mark_scope_read(Some(&a), "inbox", None, true).unwrap();
+    assert!(none.is_empty() && nothing.thread_count == 0 && nothing.message_ids.is_empty());
+
+    let (ops, result) = db.mark_scope_read(Some(&a), "inbox", None, false).unwrap();
+    assert_eq!(result.thread_count, 156);
+    assert_eq!(result.message_ids.len(), 156);
+    assert!(result.message_ids.contains(&unread_reply.id));
+    assert!(!result.message_ids.contains(&partly_read.id));
+    assert_eq!(ops.len(), 156);
+    for op in &ops {
+        let payload: crate::db::MutationOpPayload = serde_json::from_str(&op.payload_json).unwrap();
+        assert_eq!((op.account_id.as_str(), payload.action.as_str()), (a.as_str(), "read"));
+        assert!(!payload.remote_uids.is_empty());
+    }
+    assert_eq!(unread("inbox", None), 0);
+    // Other folders keep their unread mail.
+    assert_eq!(unread("label", Some(&project)), 1);
+    assert_eq!(unread("spam", None), 1);
+
+    let undo = db.restore_unread(&result.message_ids).unwrap();
+    assert_eq!(undo.len(), 156);
+    for op in &undo {
+        let payload: crate::db::MutationOpPayload = serde_json::from_str(&op.payload_json).unwrap();
+        assert_eq!(payload.action, "unread");
+        assert_eq!(payload.remote_uids.len(), 1, "only the message that was unread");
+        assert!(payload.message_id.is_some());
+    }
+    assert_eq!(unread("inbox", None), 156);
+    assert!(db.get_message_for_security(&unread_reply.id).unwrap().unwrap().is_unread);
+    assert!(!db.get_message_for_security(&partly_read.id).unwrap().unwrap().is_unread);
+    assert!(db.restore_unread(&result.message_ids).unwrap().is_empty());
+
+    let (_, label) = db.mark_scope_read(Some(&a), "label", Some(&project), false).unwrap();
+    assert_eq!(label.thread_count, 1);
+    assert_eq!(unread("label", Some(&project)), 0);
+    let (spam_ops, spam) = db.mark_scope_read(Some(&a), "spam", None, false).unwrap();
+    assert_eq!(spam.message_ids, [junk.id.clone()]);
+    assert_eq!(spam_ops.len(), 1);
+    assert_eq!(unread("spam", None), 0);
+    assert_eq!(unread("inbox", None), 156);
 }

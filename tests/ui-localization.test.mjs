@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { DEFAULT_UI_LANGUAGE, normalizeUiLanguage, UI_LANGUAGES } from "../src/i18n/languages.ts";
+import {
+  DEFAULT_UI_LANGUAGE,
+  detectUiLanguage,
+  normalizeUiLanguage,
+  UI_LANGUAGES,
+} from "../src/i18n/languages.ts";
 
 const sourceRoot = new URL("../src/", import.meta.url);
 const readCatalog = (language) =>
@@ -23,6 +28,36 @@ test("interface language choices use the requested native names and a valid loca
   for (const { value } of UI_LANGUAGES) assert.equal(normalizeUiLanguage(value), value);
   assert.equal(normalizeUiLanguage(undefined), DEFAULT_UI_LANGUAGE);
   assert.equal(normalizeUiLanguage("unsupported-language"), DEFAULT_UI_LANGUAGE);
+});
+
+test("a first run follows the system's preferred languages", () => {
+  const cases = [
+    [["zh-CN"], "zh-CN"],
+    [["zh"], "zh-CN"],
+    [["zh-SG"], "zh-CN"],
+    [["zh-Hans"], "zh-CN"],
+    [["zh-Hans-HK"], "zh-CN"],
+    [["zh-TW"], "zh-Hant"],
+    [["zh-HK"], "zh-Hant"],
+    [["zh-MO"], "zh-Hant"],
+    [["zh-Hant"], "zh-Hant"],
+    [["zh-Hant-CN"], "zh-Hant"],
+    [["zh_TW"], "zh-Hant"],
+    [["en-GB"], "en"],
+    [["EN-us"], "en"],
+    [["es-419"], "es"],
+    [["fr-CA"], "fr"],
+    [["ja-JP"], "ja"],
+    [["de-DE", "fr-FR", "en"], "fr"],
+    [["ko-KR", "ja"], "ja"],
+    [["de-DE"], "en"],
+    [["pt-BR", "ru"], "en"],
+    [[], "en"],
+    [[undefined, ""], "en"],
+  ];
+  for (const [preferred, expected] of cases) {
+    assert.equal(detectUiLanguage(preferred), expected, JSON.stringify(preferred));
+  }
 });
 
 test("Windows setup offers the same six languages as the application", () => {

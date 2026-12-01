@@ -412,6 +412,16 @@ fn strip_html_for_ai(html: &str) -> String {
     out
 }
 
+/// Longest wording taken from one quick reply or tone, and from the standing preferences.
+const PRESET_PROMPT_LIMIT: usize = 500;
+const GUIDANCE_LIMIT: usize = 1000;
+
+/// What the user wrote, trimmed and kept to `limit` characters; `None` when blank.
+fn user_wording(text: &str, limit: usize) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(limit).collect())
+}
+
 pub async fn generate_reply(
     cfg: &AiConfig,
     account: Option<&Account>,
@@ -480,19 +490,27 @@ pub async fn generate_reply(
         })
         .collect();
 
-    let intent_desc = match req.intent.as_str() {
-        "confirm" => "礼貌确认收到并同意/配合推进",
-        "decline" => "温和得体地婉拒或暂缓",
-        "followup" => "礼貌追问关键细节、时间节点或下一步行动",
-        "thanks" => "真诚致谢并简洁收尾",
-        _ => "根据用户补充要求撰写回复",
-    };
+    // Wording the user set in settings wins; the built-in wording covers older clients.
+    let intent_desc = user_wording(&req.intent_prompt, PRESET_PROMPT_LIMIT).unwrap_or_else(|| {
+        match req.intent.as_str() {
+            "confirm" => "礼貌确认收到并同意/配合推进",
+            "decline" => "温和得体地婉拒或暂缓",
+            "followup" => "礼貌追问关键细节、时间节点或下一步行动",
+            "thanks" => "真诚致谢并简洁收尾",
+            _ => "根据用户补充要求撰写回复",
+        }
+        .to_string()
+    });
 
-    let tone_desc = match req.tone.as_str() {
-        "concise" => "简明扼要、直接切入重点",
-        "friendly" => "温暖自然、有人情味但保持得体",
-        _ => "专业、克制、礼貌",
-    };
+    let tone_desc = user_wording(&req.tone_prompt, PRESET_PROMPT_LIMIT).unwrap_or_else(|| {
+        match req.tone.as_str() {
+            "concise" => "简明扼要、直接切入重点",
+            "friendly" => "温暖自然、有人情味但保持得体",
+            _ => "专业、克制、礼貌",
+        }
+        .to_string()
+    });
+    let preferences = user_wording(&req.guidance, GUIDANCE_LIMIT).unwrap_or_default();
 
     let payload = json!({
         "myIdentity": {
@@ -510,6 +528,7 @@ pub async fn generate_reply(
         "requestedIntent": intent_desc,
         "requestedTone": tone_desc,
         "userInstruction": req.custom_instruction,
+        "userPreferences": preferences,
     });
 
     let system_prompt = r#"你是 Waft 的邮件代写助手。你必须严格站在「myIdentity（我）」的视角，向「replyToRecipient（对方）」撰写一封即将发送出去的回复邮件。
@@ -519,8 +538,9 @@ pub async fn generate_reply(
 2. 开头称呼：如果要写称呼，必须称呼 replyToRecipient 的姓名或尊称，绝不能称呼 myIdentity！
 3. 正文立场：必须以 myIdentity 的身份回应对方在 conversationHistory（「对方发给我的邮件 (THEM)」）中提出的问题、通知或请求；绝不能站在对方立场说话，绝不能写成“对方发给我”的口吻。
 4. 结尾落款：如果 myIdentity.name 非空，可自然落款为 myIdentity.name；如果为空，只留空或仅写礼貌祝语（如“此致”/“Best regards,”），绝不能署上 replyToRecipient 的名字或自行编造名字。
-5. 语言与事实：默认跟随对方来信的主要语言（中文来信回中文，英文来信回英文，除非 userInstruction 另有要求）；严禁编造未经提及的时间、金额或承诺；正文只写邮件本身（不要输出“以下是回复”等说明）。
-6. 仅返回严格 JSON（不要 markdown 代码块）：
+5. 语言与事实：默认跟随对方来信的主要语言（中文来信回中文，英文来信回英文，除非 userInstruction 或 userPreferences 另有要求）；严禁编造未经提及的时间、金额或承诺；正文只写邮件本身（不要输出“以下是回复”等说明）。
+6. userPreferences 是用户对所有回复的长期偏好（如落款、语言、称呼习惯）。在不违反第 1–5 条的前提下必须遵守；为空则忽略。
+7. 仅返回严格 JSON（不要 markdown 代码块）：
 {
   "subject": "Re: ...",
   "textBody": "纯文本回复正文"
@@ -647,6 +667,13 @@ pub async fn polish_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_wording_is_trimmed_capped_and_blank_falls_back() {
+        assert_eq!(user_wording("   ", 10), None);
+        assert_eq!(user_wording("  落款写张三 ", 10).as_deref(), Some("落款写张三"));
+        assert_eq!(user_wording("一二三四五六", 3).as_deref(), Some("一二三"));
+    }
     use crate::models::{
         AuthMethod, Participant, ProviderCapabilities, ProviderKind, ServerConfig, ThreadSummary,
     };

@@ -1012,6 +1012,34 @@ fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Addresses an automatic request from this computer may reach. Besides the intranet ranges
+/// above, this excludes multicast, documentation, benchmarking and reserved space, and IPv4
+/// addresses wrapped in IPv6.
+pub(crate) fn is_public_address(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    if is_non_public_ip(ip) || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_broadcast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || o[0] >= 240
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] & 0xFE) == 18))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.to_ipv4().is_none()
+                && s[0] != 0x2002
+                && !(s[0] == 0x0064 && s[1] == 0xff9b)
+                && !(s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
+}
+
 fn host_org(host: &str) -> String {
     if is_ip_host(host) {
         host.to_ascii_lowercase()

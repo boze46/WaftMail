@@ -1,6 +1,18 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { normalizeUiLanguage, UI_LANGUAGES } from "@/i18n/languages";
-import { Children, Fragment, useEffect, useId, useState, type ReactNode } from "react";
+import {
+  Children,
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as Switch from "@radix-ui/react-switch";
 import { ModalDialog } from "@/components/ModalDialog";
@@ -24,17 +36,31 @@ import {
   Plus,
 } from "lucide-react";
 import { toast } from "sonner";
-import { type SettingsTab, useWaftmailSelect } from "@/store/useWaftmailStore";
+import { type SettingsTab, useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
+import { DELETE_KEY } from "@/components/KeyCap";
 import { AccountIcon } from "@/components/ProviderIcon";
+import { AiReplySettings } from "@/components/AiReplySettings";
+import { AccountPasswordForm } from "@/components/AccountPasswordForm";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { formatBytes } from "@/lib/emailSanitizer";
-import { languageLabel, TRANSLATION_LANGUAGES } from "@/lib/emailTranslator";
+import {
+  interfaceTranslationTarget,
+  languageLabel,
+  TRANSLATION_LANGUAGES,
+} from "@/lib/emailTranslator";
+import { translationConfigRequest } from "@/lib/translationSession";
 import { cn } from "@/lib/cn";
-import type { Account, AiTestResult, TranslationTestResult } from "@/types/mail";
+import type {
+  AiTestResult,
+  SaveAiConfigRequest,
+  SaveTranslationConfigRequest,
+  TranslationConfig,
+  TranslationTestResult,
+} from "@/types/mail";
 
 type NavId =
   | "general"
@@ -85,6 +111,9 @@ const AI_PRESETS = [
   },
 ] as const;
 
+const SETTINGS_CARD_CLASS =
+  "rounded-[14px] bg-[var(--waftmail-settings-card)] shadow-[var(--waftmail-settings-card-shadow)] overflow-hidden";
+
 function SettingsCard({
   children,
   className,
@@ -94,12 +123,7 @@ function SettingsCard({
 }) {
   const valid = Children.toArray(children).filter(Boolean);
   return (
-    <div
-      className={cn(
-        "rounded-[14px] bg-[var(--waftmail-settings-card)] shadow-[var(--waftmail-settings-card-shadow)] overflow-hidden",
-        className
-      )}
-    >
+    <div className={cn(SETTINGS_CARD_CLASS, className)}>
       {valid.map((child, idx) => (
         <Fragment key={idx}>
           {idx > 0 && (
@@ -212,6 +236,599 @@ function normalizeTab(t: SettingsTab): NavId {
   return "general";
 }
 
+type TranslationField =
+  | "deeplEndpoint"
+  | "microsoftRegion"
+  | "customBaseUrl"
+  | "customModel"
+  | "apiKey";
+
+interface TranslationFieldNote {
+  field: TranslationField;
+  provider: string;
+  state: "working" | "ok" | "error";
+  message: string;
+  latencyMs?: number;
+  /** A key the service check rejected; it can still be kept, for example while offline. */
+  unverifiedKey?: string;
+}
+
+const TRANSLATION_INPUT_CLASS =
+  "w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]";
+
+/** Enter saves a field right away and keeps the cursor in it. */
+function onEnter(commit: (value: string) => void) {
+  return (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") commit(event.currentTarget.value);
+  };
+}
+
+function TranslationFieldStatus({
+  note,
+  field,
+  provider,
+  onKeepKey,
+}: {
+  note: TranslationFieldNote | null;
+  field: TranslationField;
+  provider: string;
+  onKeepKey?: (key: string) => void;
+}) {
+  if (!note || note.field !== field || note.provider !== provider) return null;
+  const unverifiedKey = note.unverifiedKey;
+  return (
+    <div
+      className={cn(
+        "flex items-start gap-1.5 pt-0.5 text-[11px] leading-snug",
+        note.state === "ok" && "text-[var(--waftmail-green)]",
+        note.state === "error" && "text-[var(--waftmail-red)]",
+        note.state === "working" && "text-[var(--waftmail-ink-3)]"
+      )}
+    >
+      {note.state === "ok" ? (
+        <CheckCircle2 className="w-3 h-3 mt-px shrink-0" />
+      ) : note.state === "error" ? (
+        <AlertCircle className="w-3 h-3 mt-px shrink-0" />
+      ) : (
+        <RefreshCw className="w-3 h-3 mt-px shrink-0 animate-spin" />
+      )}
+      <span className="min-w-0 break-words">{note.message}</span>
+      {note.latencyMs ? (
+        <span className="shrink-0 tabular-nums opacity-80">{note.latencyMs}ms</span>
+      ) : null}
+      {unverifiedKey && onKeepKey && (
+        <button
+          type="button"
+          onClick={() => onKeepKey(unverifiedKey)}
+          className="shrink-0 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
+        >
+          {uiText("仍然保存")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Every option saves when it changes; typed fields save on blur, keys after a check. */
+function TranslationSettings({ onOpenAi }: { onOpenAi: () => void }) {
+  const locale = useUiLanguage();
+  const { aiConfig, translationConfig, setTranslationConfig, setSettingsOpen } =
+    useWaftmailSelect("aiConfig", "translationConfig", "setTranslationConfig", "setSettingsOpen");
+  const [provider, setProvider] = useState(translationConfig?.provider || "google");
+  const [targetLanguage, setTargetLanguage] = useState(translationConfig?.targetLanguage ?? "");
+  const [autoMode, setAutoMode] = useState(translationConfig?.autoTranslate || "suggest");
+  const [deeplEndpoint, setDeeplEndpoint] = useState(translationConfig?.deeplEndpoint ?? "");
+  const [msRegion, setMsRegion] = useState(translationConfig?.microsoftRegion || "global");
+  const [customUrl, setCustomUrl] = useState(translationConfig?.customBaseUrl ?? "");
+  const [customModel, setCustomModel] = useState(translationConfig?.customModel ?? "");
+  const [keyInput, setKeyInput] = useState("");
+  const [note, setNote] = useState<TranslationFieldNote | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TranslationTestResult | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
+  const touched = useRef(false);
+  const mounted = useRef(true);
+  const lastKey = useRef("");
+
+  const showChoices = (cfg: TranslationConfig) => {
+    setProvider(cfg.provider || "google");
+    setTargetLanguage(cfg.targetLanguage ?? "");
+    setAutoMode(cfg.autoTranslate || "suggest");
+  };
+
+  useEffect(() => {
+    let active = true;
+    void api.getTranslationConfig().then((cfg) => {
+      setTranslationConfig(cfg);
+      if (!active || touched.current) return;
+      showChoices(cfg);
+      setDeeplEndpoint(cfg.deeplEndpoint || "");
+      setMsRegion(cfg.microsoftRegion || "global");
+      setCustomUrl(cfg.customBaseUrl || "");
+      setCustomModel(cfg.customModel || "");
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [setTranslationConfig]);
+
+  // Saves run one after another, each on top of the configuration saved before it.
+  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
+    const run = writes.current.then(job);
+    writes.current = run.catch(() => undefined);
+    return run;
+  };
+  const savedConfig = async () =>
+    useWaftmailStore.getState().translationConfig ?? (await api.getTranslationConfig());
+  const save = (change: Partial<SaveTranslationConfigRequest>) =>
+    enqueue(async () => {
+      const cfg = await api.saveTranslationConfig(translationConfigRequest(await savedConfig(), change));
+      setTranslationConfig(cfg);
+      return cfg;
+    });
+  const showNote = (next: TranslationFieldNote | null) => {
+    if (mounted.current) setNote(next);
+  };
+
+  const choose = (change: Partial<SaveTranslationConfigRequest>) => {
+    touched.current = true;
+    void save(change).catch((e) => {
+      toast.error(uiDiagnostic(e));
+      const cfg = useWaftmailStore.getState().translationConfig;
+      if (cfg && mounted.current) showChoices(cfg);
+    });
+  };
+
+  const commitField = (field: Exclude<TranslationField, "apiKey">, raw: string, shownFor = provider) => {
+    const value = field === "microsoftRegion" ? raw.trim() || "global" : raw.trim();
+    void enqueue(async () => {
+      const cfg = await savedConfig();
+      if ((cfg[field] ?? "") === value) return false;
+      touched.current = true;
+      showNote({ field, provider: shownFor, state: "working", message: uiText("正在保存…") });
+      const change = { [field]: value } as Partial<SaveTranslationConfigRequest>;
+      setTranslationConfig(await api.saveTranslationConfig(translationConfigRequest(cfg, change)));
+      return true;
+    }).then((changed) => {
+      if (changed) showNote({ field, provider: shownFor, state: "ok", message: uiText("已保存") });
+    }).catch((e) => {
+      if (mounted.current) {
+        setNote({ field, provider: shownFor, state: "error", message: uiDiagnostic(e) });
+      } else {
+        toast.error(uiDiagnostic(e));
+      }
+    });
+  };
+
+  // A pasted or entered key is tried against the service first, so a typo never replaces a
+  // working key. Custom models are checked once their address and model name are saved.
+  const commitKey = (raw: string, keepUnverified = false, shownFor = provider) => {
+    const key = raw.trim();
+    if (!key || (!keepUnverified && key === lastKey.current)) return;
+    lastKey.current = key;
+    showNote({
+      field: "apiKey",
+      provider: shownFor,
+      state: "working",
+      message: keepUnverified ? uiText("正在保存…") : uiText("正在验证密钥…"),
+    });
+    const reject = (message: string) => {
+      if (mounted.current) {
+        setNote({ field: "apiKey", provider: shownFor, state: "error", message, unverifiedKey: key });
+      } else {
+        toast.error(message, {
+          action: { label: uiText("翻译设置"), onClick: () => setSettingsOpen(true, "translation") },
+        });
+      }
+    };
+    void enqueue(async () => {
+      const cfg = await savedConfig();
+      const request = translationConfigRequest(cfg, { apiKey: key });
+      const checkable =
+        cfg.provider !== "custom_llm" || Boolean(cfg.customBaseUrl.trim() && cfg.customModel.trim());
+      const check = keepUnverified || !checkable ? null : await api.testTranslationConfig(request);
+      if (check && !check.ok) return check;
+      setTranslationConfig(await api.saveTranslationConfig(request));
+      return check ?? true;
+    }).then((result) => {
+      if (result !== true && !result.ok) {
+        reject(uiDiagnostic(result.message));
+        return;
+      }
+      if (mounted.current) setKeyInput((current) => (current.trim() === key ? "" : current));
+      showNote({
+        field: "apiKey",
+        provider: shownFor,
+        state: "ok",
+        message: result === true ? uiText("密钥已保存") : uiText("密钥有效，已保存"),
+        latencyMs: result === true ? undefined : result.latencyMs,
+      });
+    }).catch((e) => reject(uiDiagnostic(e)));
+  };
+
+  // Leaving the tab or closing settings keeps whatever was typed but not yet confirmed.
+  const pending = useRef({ deeplEndpoint, msRegion, customUrl, customModel, keyInput, provider });
+  pending.current = { deeplEndpoint, msRegion, customUrl, customModel, keyInput, provider };
+  const flush = useRef(() => {});
+  flush.current = () => {
+    const typed = pending.current;
+    commitField("deeplEndpoint", typed.deeplEndpoint, typed.provider);
+    commitField("microsoftRegion", typed.msRegion, typed.provider);
+    commitField("customBaseUrl", typed.customUrl, typed.provider);
+    commitField("customModel", typed.customModel, typed.provider);
+    if (typed.keyInput.trim()) commitKey(typed.keyInput, false, typed.provider);
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      flush.current();
+    };
+  }, []);
+
+  const clearKey = () => {
+    lastKey.current = "";
+    setKeyInput("");
+    setNote(null);
+    void save({ apiKey: "" })
+      .then(() => toast.success(uiText("已清除翻译服务 API Key")))
+      .catch((e) => toast.error(uiDiagnostic(e)));
+  };
+
+  const testNow = () => {
+    setTesting(true);
+    setTestResult(null);
+    const key = keyInput.trim() || null;
+    void enqueue(async () =>
+      api.testTranslationConfig(translationConfigRequest(await savedConfig(), { apiKey: key }))
+    )
+      .then((result) => { if (mounted.current) setTestResult(result); })
+      .catch((e) => {
+        if (mounted.current) {
+          setTestResult({ ok: false, translatedSample: "", message: String(e), latencyMs: 0 });
+        }
+      })
+      .finally(() => { if (mounted.current) setTesting(false); });
+  };
+
+  const hasSavedKey = translationConfig?.provider === provider && translationConfig.hasApiKey;
+  const keyInputProps = {
+    type: "password",
+    autoComplete: "off",
+    spellCheck: false,
+    value: keyInput,
+    onChange: (e: ChangeEvent<HTMLInputElement>) => setKeyInput(e.target.value),
+    onBlur: (e: FocusEvent<HTMLInputElement>) => commitKey(e.currentTarget.value),
+    onPaste: (e: ClipboardEvent<HTMLInputElement>) => {
+      const input = e.currentTarget;
+      window.setTimeout(() => commitKey(input.value));
+    },
+    onKeyDown: onEnter((value) => commitKey(value)),
+    className: TRANSLATION_INPUT_CLASS,
+  };
+  const keyStatus = (
+    <TranslationFieldStatus
+      note={note}
+      field="apiKey"
+      provider={provider}
+      onKeepKey={(key) => commitKey(key, true)}
+    />
+  );
+  const clearKeyButton = hasSavedKey && (
+    <button
+      type="button"
+      onClick={clearKey}
+      className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
+    >
+      {uiText("清除密钥")}
+    </button>
+  );
+  const fieldStatus = (field: TranslationField) => (
+    <TranslationFieldStatus note={note} field={field} provider={provider} />
+  );
+
+  return (
+    <>
+      <SettingsCard>
+        <SettingsSelectRow
+          title={uiText("默认翻译为")}
+          description={uiText("点击工具栏「翻译」按钮或按 T 时使用的默认目标语言")}
+          value={targetLanguage === "auto" ? "" : targetLanguage}
+          onChange={(value) => {
+            setTargetLanguage(value);
+            choose({ targetLanguage: value });
+          }}
+          options={[
+            {
+              value: "",
+              label: uiText(
+                "跟随界面语言（{0}）",
+                languageLabel(interfaceTranslationTarget(locale))
+              ),
+            },
+            ...TRANSLATION_LANGUAGES.map((l) => ({
+              value: l.code,
+              label: languageLabel(l.code),
+            })),
+          ]}
+        />
+        <SettingsSelectRow
+          title={uiText("自动翻译策略")}
+          description={uiText("仅对非垃圾邮件且正文与目标语言不同的邮件生效")}
+          value={autoMode}
+          onChange={(value) => {
+            setAutoMode(value);
+            choose({ autoTranslate: value });
+          }}
+          options={[
+            { value: "manual", label: uiText("仅手动点击翻译") },
+            {
+              value: "suggest",
+              label: uiText("检测到外语时在顶部建议翻译"),
+            },
+            { value: "always", label: uiText("自动翻译外语邮件") },
+          ]}
+        />
+      </SettingsCard>
+
+      <SettingsCard>
+        <SettingsSelectRow
+          title={uiText("翻译引擎")}
+          description={uiText("保留邮件原有排版、链接与图片位置；密钥由本机系统加密保存")}
+          value={provider}
+          onChange={(value) => {
+            setProvider(value);
+            setKeyInput("");
+            setTestResult(null);
+            setNote(null);
+            lastKey.current = "";
+            choose({ provider: value });
+          }}
+          options={[
+            {
+              value: "google",
+              label: uiText("Google 翻译（免配置 · 免费）"),
+            },
+            {
+              value: "ai",
+              label: uiText("复用当前「AI 助手」（术语更自然）"),
+            },
+            { value: "deepl", label: uiText("DeepL API（需 API Key）") },
+            {
+              value: "microsoft",
+              label: uiText("微软翻译 Azure Translator"),
+            },
+            {
+              value: "custom_llm",
+              label: uiText("自定义 OpenAI 兼容模型"),
+            },
+          ]}
+        />
+
+        <div className="px-4 py-3.5 space-y-3">
+          {provider === "google" && (
+            <div className="rounded-[10px] bg-[var(--waftmail-settings-bg)] px-3 py-2.5 text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
+              {uiText("客户端自动按段落与内联标签占位符切分邮件正文，直连 Google 翻译，翻译后原位还原链接、加粗与图片，无需填写任何密钥。")}
+            </div>
+          )}
+
+          {provider === "ai" && (
+            <div className="rounded-[10px] bg-[var(--waftmail-settings-bg)] px-3 py-2.5 flex items-center justify-between gap-3 text-[12px]">
+              <div className="text-[var(--waftmail-ink-2)] min-w-0">
+                {aiConfig?.enabled ? (
+                  <span>
+                    {uiText("当前复用模型：")}
+                    <strong className="text-[var(--waftmail-ink)] font-medium">
+                      {aiConfig.model}
+                    </strong>
+                  </span>
+                ) : (
+                  <span className="text-[var(--waftmail-amber)]">
+                    {uiText("尚未在「AI 与安全」中启用并配置模型")}
+                  </span>
+                )}
+              </div>
+              <PressButton size="sm" onClick={onOpenAi}>
+                {uiText("前往配置 AI")}
+              </PressButton>
+            </div>
+          )}
+
+          {provider === "deepl" && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                    {uiText("DeepL 认证密钥")}
+                  </label>
+                  {clearKeyButton}
+                </div>
+                <input
+                  {...keyInputProps}
+                  placeholder={
+                    hasSavedKey
+                      ? uiText("••••••••（已保存）")
+                      : uiText("填写 Free (:fx) 或 Pro Auth Key")
+                  }
+                />
+                {keyStatus}
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                  {uiText("自定义接口地址（可选，留空自动识别 Free / Pro）")}
+                </label>
+                <input
+                  value={deeplEndpoint}
+                  onChange={(e) => setDeeplEndpoint(e.target.value)}
+                  onBlur={(e) => commitField("deeplEndpoint", e.currentTarget.value)}
+                  onKeyDown={onEnter((value) => commitField("deeplEndpoint", value))}
+                  placeholder="https://api-free.deepl.com/v2/translate"
+                  className={TRANSLATION_INPUT_CLASS}
+                />
+                {fieldStatus("deeplEndpoint")}
+              </div>
+            </div>
+          )}
+
+          {provider === "microsoft" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                    {uiText("订阅密钥")}
+                  </label>
+                  {clearKeyButton}
+                </div>
+                <input
+                  {...keyInputProps}
+                  placeholder={
+                    hasSavedKey ? uiText("••••••••（已保存）") : "Azure Translator Key"
+                  }
+                />
+                {keyStatus}
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                  {uiText("区域 Region（全局填 global）")}
+                </label>
+                <input
+                  value={msRegion}
+                  onChange={(e) => setMsRegion(e.target.value)}
+                  onBlur={(e) => commitField("microsoftRegion", e.currentTarget.value)}
+                  onKeyDown={onEnter((value) => commitField("microsoftRegion", value))}
+                  placeholder="global / eastasia"
+                  className={TRANSLATION_INPUT_CLASS}
+                />
+                {fieldStatus("microsoftRegion")}
+              </div>
+            </div>
+          )}
+
+          {provider === "custom_llm" && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                  {uiText("API Base URL（OpenAI 兼容接口）")}
+                </label>
+                <input
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  onBlur={(e) => commitField("customBaseUrl", e.currentTarget.value)}
+                  onKeyDown={onEnter((value) => commitField("customBaseUrl", value))}
+                  placeholder="https://api.deepseek.com/v1"
+                  className={TRANSLATION_INPUT_CLASS}
+                />
+                {fieldStatus("customBaseUrl")}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                    {uiText("模型名称")}
+                  </label>
+                  <input
+                    value={customModel}
+                    onChange={(e) => setCustomModel(e.target.value)}
+                    onBlur={(e) => commitField("customModel", e.currentTarget.value)}
+                    onKeyDown={onEnter((value) => commitField("customModel", value))}
+                    placeholder="gpt-4o-mini / qwen2.5:14b"
+                    className={TRANSLATION_INPUT_CLASS}
+                  />
+                  {fieldStatus("customModel")}
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                      {uiText("API 密钥")}
+                    </label>
+                    {clearKeyButton}
+                  </div>
+                  <input
+                    {...keyInputProps}
+                    placeholder={
+                      hasSavedKey ? uiText("••••••••（已保存）") : uiText("本地模型可留空")
+                    }
+                  />
+                  {keyStatus}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {testResult && (
+            <div
+              className={cn(
+                "rounded-[8px] px-3 py-2 text-[11.5px] space-y-1",
+                testResult.ok
+                  ? "bg-[rgba(22,163,74,0.1)] text-[var(--waftmail-green)]"
+                  : "bg-[rgba(220,38,38,0.1)] text-[var(--waftmail-red)]"
+              )}
+            >
+              <div className="flex items-center gap-2">
+                {testResult.ok ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="flex-1 truncate font-medium">
+                  {uiDiagnostic(testResult.message)}
+                </span>
+                {testResult.latencyMs > 0 && (
+                  <span className="tabular-nums opacity-80">{testResult.latencyMs}ms</span>
+                )}
+              </div>
+              {testResult.ok && testResult.translatedSample && (
+                <div className="text-[var(--waftmail-ink-2)] pl-5">
+                  {uiText("试译结果：{0}", testResult.translatedSample)}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <PressButton variant="subtle" size="sm" disabled={testing} onClick={testNow}>
+              {testing ? uiText("测试中…") : uiText("测试翻译")}
+            </PressButton>
+          </div>
+        </div>
+      </SettingsCard>
+
+      <SettingsCard>
+        <div className="flex items-center justify-between gap-4 px-4 py-3 min-h-[46px]">
+          <div className="min-w-0">
+            <div className="text-[13px] text-[var(--waftmail-ink)]">
+              {uiText("本地翻译缓存")}
+            </div>
+            <div className="text-[11px] text-[var(--waftmail-ink-3)] mt-0.5">
+              {uiText("译文保存在本地 SQLite（30 天自动过期，上限 1 万条），切换回原文零延迟")}
+            </div>
+          </div>
+          <PressButton
+            size="sm"
+            className="shrink-0 whitespace-nowrap"
+            disabled={clearingCache}
+            onClick={async () => {
+              setClearingCache(true);
+              try {
+                const count = await api.clearTranslationCache();
+                toast.success(
+                  count > 0
+                    ? uiText("已清除 {0} 条翻译缓存", count)
+                    : uiText("暂无本地翻译缓存")
+                );
+              } catch (e) {
+                toast.error(uiDiagnostic(e));
+              } finally {
+                setClearingCache(false);
+              }
+            }}
+          >
+            {clearingCache ? uiText("清理中…") : uiText("清除缓存")}
+          </PressButton>
+        </div>
+      </SettingsCard>
+    </>
+  );
+}
+
 export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const locale = useUiLanguage();
   const {
@@ -222,12 +839,12 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     updateSettings,
     aiConfig,
     setAiConfig,
-    translationConfig,
-    setTranslationConfig,
     accounts,
     syncNow,
     refreshAll,
     setAddAccountOpen,
+    reauthorizingId,
+    reauthorizeAccount,
   } = useWaftmailSelect(
     "settingsOpen",
     "settingsTab",
@@ -236,12 +853,12 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     "updateSettings",
     "aiConfig",
     "setAiConfig",
-    "translationConfig",
-    "setTranslationConfig",
     "accounts",
     "syncNow",
     "refreshAll",
-    "setAddAccountOpen"
+    "setAddAccountOpen",
+    "reauthorizingId",
+    "reauthorizeAccount"
   );
 
   const [tab, setTab] = useState<NavId>(() => normalizeTab(settingsTab));
@@ -271,22 +888,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   }, [settingsOpen, tab, accounts]);
   const [removing, setRemoving] = useState(false);
   const [editingAccId, setEditingAccId] = useState<string | null>(null);
-  const [reauthorizingId, setReauthorizingId] = useState<string | null>(null);
+  const [passwordAccId, setPasswordAccId] = useState<string | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editSignature, setEditSignature] = useState("");
-
-  const reauthorizeAccount = async (account: Account) => {
-    setReauthorizingId(account.id);
-    try {
-      await api.startOAuthAccount(account.provider, undefined, account.id);
-      await refreshAll();
-      toast.success(uiText("已重新授权 {0}", account.email));
-    } catch (error) {
-      toast.error(uiDiagnostic(error));
-    } finally {
-      setReauthorizingId(null);
-    }
-  };
 
   // Compose signature dedicated editor state
   const [sigAccId, setSigAccId] = useState<string>("");
@@ -305,29 +909,11 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<AiTestResult | null>(null);
 
-  // Translation configuration draft state
-  const [trProvider, setTrProvider] = useState("google");
-  const [trTargetLang, setTrTargetLang] = useState("zh-CN");
-  const [trAutoMode, setTrAutoMode] = useState("manual");
-  const [trDeeplEndpoint, setTrDeeplEndpoint] = useState("");
-  const [trMsRegion, setTrMsRegion] = useState("global");
-  const [trCustomUrl, setTrCustomUrl] = useState("");
-  const [trCustomModel, setTrCustomModel] = useState("");
-  const [trKeyInput, setTrKeyInput] = useState("");
-  const [trSaving, setTrSaving] = useState(false);
-  const [trTesting, setTrTesting] = useState(false);
-  const [trTestResult, setTrTestResult] = useState<TranslationTestResult | null>(
-    null
-  );
-  const [trClearingCache, setTrClearingCache] = useState(false);
-
   useEffect(() => {
     if (!settingsOpen) return;
     setTab(normalizeTab(settingsTab));
     setAiTestResult(null);
     setAiKeyInput("");
-    setTrTestResult(null);
-    setTrKeyInput("");
     void api.listAllowedImageSenders().then(setAllowedSenders);
     void api.getCacheStats().then(setCacheStats);
     void api.getAiConfig().then((cfg) => {
@@ -338,17 +924,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
       setAiModel(cfg.model);
       setAiAutoPhishing(cfg.autoAnalyzePhishing);
     });
-    void api.getTranslationConfig().then((cfg) => {
-      setTranslationConfig(cfg);
-      setTrProvider(cfg.provider || "google");
-      setTrTargetLang(cfg.targetLanguage || "zh-CN");
-      setTrAutoMode(cfg.autoTranslate || "manual");
-      setTrDeeplEndpoint(cfg.deeplEndpoint || "");
-      setTrMsRegion(cfg.microsoftRegion || "global");
-      setTrCustomUrl(cfg.customBaseUrl || "");
-      setTrCustomModel(cfg.customModel || "");
-    });
-  }, [settingsOpen, settingsTab, setAiConfig, setTranslationConfig]);
+  }, [settingsOpen, settingsTab, setAiConfig]);
 
   useEffect(() => {
     if (accounts.length === 0) {
@@ -365,48 +941,49 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     }
   }, [accounts, sigAccId]);
 
-  const handleSaveAi = async (
-    clearKey = false,
-    overrides?: { enabled?: boolean; autoAnalyzePhishing?: boolean }
-  ) => {
+  // AI settings save as they change. The key is tested when pasted (or when the field is left)
+  // and saved if it works, which also turns AI on: no separate save step.
+  const aiRequest = (patch: Partial<SaveAiConfigRequest> = {}): SaveAiConfigRequest => ({
+    enabled: aiEnabled,
+    providerPreset: aiPreset,
+    baseUrl: aiBaseUrl.trim(),
+    model: aiModel.trim(),
+    autoAnalyzePhishing: aiAutoPhishing,
+    apiKey: null,
+    ...patch,
+  });
+
+  const saveAi = async (patch: Partial<SaveAiConfigRequest> = {}, done?: string) => {
     setAiSaving(true);
     try {
-      const saved = await api.saveAiConfig({
-        enabled: overrides?.enabled ?? aiEnabled,
-        providerPreset: aiPreset,
-        baseUrl: aiBaseUrl.trim(),
-        model: aiModel.trim(),
-        autoAnalyzePhishing: overrides?.autoAnalyzePhishing ?? aiAutoPhishing,
-        apiKey: clearKey ? "" : aiKeyInput.trim() ? aiKeyInput.trim() : null,
-      });
+      const saved = await api.saveAiConfig(aiRequest(patch));
       setAiConfig(saved);
-      if (!clearKey && !overrides) {
-        setAiKeyInput("");
-        toast.success(uiText("AI 配置已保存"));
-      } else if (clearKey) {
-        setAiKeyInput("");
-        toast.success(uiText("已清除 API Key"));
-      }
+      if (done) toast.success(done);
+      return true;
     } catch (e) {
       toast.error(uiDiagnostic(e));
+      return false;
     } finally {
       setAiSaving(false);
     }
   };
 
-  const handleTestAi = async () => {
+  const clearAiKey = async () => {
+    if (await saveAi({ apiKey: "" }, uiText("已清除 API Key"))) setAiKeyInput("");
+  };
+
+  const lastTestedKey = useRef("");
+  const testAi = async (key = aiKeyInput.trim()) => {
     setAiTesting(true);
     setAiTestResult(null);
+    lastTestedKey.current = key;
     try {
-      const res = await api.testAiConnection({
-        enabled: true,
-        providerPreset: aiPreset,
-        baseUrl: aiBaseUrl.trim(),
-        model: aiModel.trim(),
-        autoAnalyzePhishing: aiAutoPhishing,
-        apiKey: aiKeyInput.trim() ? aiKeyInput.trim() : null,
-      });
+      const res = await api.testAiConnection(aiRequest({ enabled: true, apiKey: key || null }));
       setAiTestResult(res);
+      if (res.ok && key && (await saveAi({ enabled: true, apiKey: key }, uiText("AI 已可用")))) {
+        setAiEnabled(true);
+        setAiKeyInput("");
+      }
     } catch (e) {
       setAiTestResult({ ok: false, message: String(e), latencyMs: 0 });
     } finally {
@@ -414,59 +991,22 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     }
   };
 
-  const handleSaveTranslation = async (clearKey = false) => {
-    setTrSaving(true);
-    try {
-      const saved = await api.saveTranslationConfig({
-        provider: trProvider,
-        targetLanguage: trTargetLang,
-        autoTranslate: trAutoMode,
-        deeplEndpoint: trDeeplEndpoint.trim(),
-        microsoftRegion: trMsRegion.trim() || "global",
-        customBaseUrl: trCustomUrl.trim(),
-        customModel: trCustomModel.trim(),
-        apiKey: clearKey ? "" : trKeyInput.trim() ? trKeyInput.trim() : null,
-      });
-      setTranslationConfig(saved);
-      setTrKeyInput("");
-      if (clearKey) {
-        toast.success(uiText("已清除翻译服务 API Key"));
-      } else {
-        toast.success(uiText("翻译配置已保存"));
-      }
-    } catch (e) {
-      toast.error(uiDiagnostic(e));
-    } finally {
-      setTrSaving(false);
+  const saveUntestedKey = async () => {
+    const key = aiKeyInput.trim();
+    if (key && (await saveAi({ enabled: true, apiKey: key }, uiText("AI 配置已保存")))) {
+      setAiEnabled(true);
+      setAiKeyInput("");
+      setAiTestResult(null);
     }
   };
 
-  const handleTestTranslation = async () => {
-    setTrTesting(true);
-    setTrTestResult(null);
-    try {
-      const res = await api.testTranslationConfig({
-        provider: trProvider,
-        targetLanguage: trTargetLang,
-        autoTranslate: trAutoMode,
-        deeplEndpoint: trDeeplEndpoint.trim(),
-        microsoftRegion: trMsRegion.trim() || "global",
-        customBaseUrl: trCustomUrl.trim(),
-        customModel: trCustomModel.trim(),
-        apiKey: trKeyInput.trim() ? trKeyInput.trim() : null,
-      });
-      setTrTestResult(res);
-    } catch (e) {
-      setTrTestResult({
-        ok: false,
-        translatedSample: "",
-        message: String(e),
-        latencyMs: 0,
-      });
-    } finally {
-      setTrTesting(false);
-    }
-  };
+  // Arriving here from a feature that needs AI: with no key yet, the key field has focus.
+  const aiKeyField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!settingsOpen || tab !== "ai" || !aiConfig || aiConfig.hasApiKey || aiPreset === "ollama") return;
+    const frame = window.requestAnimationFrame(() => aiKeyField.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [settingsOpen, tab, aiConfig?.hasApiKey, aiPreset]);
 
   const navItems: Array<{ id: NavId; label: string; icon: typeof Sliders }> = [
     { id: "general", label: uiText("通用"), icon: Sliders },
@@ -490,29 +1030,45 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     zoomOptions.push({ value: zoomValue, label: `${Math.round(settings.textZoom * 100)}%` });
   }
 
+  const mod =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
+      ? "⌘"
+      : "Ctrl+";
+  const selectionPairs = [
+    [uiText("连续多选"), uiText("⇧+点击 / ⇧↑↓")],
+    [uiText("选择或取消当前会话"), "X"],
+    [uiText("全选已加载的会话"), `${mod}A`],
+    [uiText("移到文件夹"), "V"],
+  ];
   const shortcutPairs =
     settings.shortcutPreset === "gmail"
       ? [
           [uiText("上一封 / 下一封"), "K / J"],
           [uiText("归档完成"), "E"],
-          [uiText("稍后处理 (待处理 / 列表)"), "L"],
+          [uiText("稍后处理（↵ 沿用上次时间，数字键直选）"), "L"],
           [uiText("标为未读"), "⇧I"],
           [uiText("星标"), "S"],
+          ...selectionPairs,
           [uiText("翻译邮件 / 显示原文"), "T"],
           [uiText("回复 / 回复全部 / 转发"), "R / A / F"],
+          [uiText("AI 回复"), "I"],
+          [uiText("移至废纸篓"), DELETE_KEY],
           [uiText("写新邮件"), "C"],
-          [uiText("命令与秒搜面板"), "⌘K"],
+          [uiText("命令与秒搜面板"), `${mod}K`],
         ]
       : [
           [uiText("上一封 / 下一封"), "↑ / ↓"],
           [uiText("归档完成"), "E"],
-          [uiText("稍后处理 (待处理 / 列表)"), "L"],
+          [uiText("稍后处理（↵ 沿用上次时间，数字键直选）"), "L"],
           [uiText("切换已读 / 未读"), "U"],
           [uiText("星标"), "S"],
+          ...selectionPairs,
           [uiText("翻译邮件 / 显示原文"), "T"],
           [uiText("回复 / 回复全部 / 转发"), "R / ⇧R / F"],
+          [uiText("AI 回复"), "I"],
+          [uiText("移至废纸篓"), DELETE_KEY],
           [uiText("写新邮件"), "C"],
-          [uiText("命令与秒搜面板"), "⌘K"],
+          [uiText("命令与秒搜面板"), `${mod}K`],
         ];
 
   return (
@@ -680,7 +1236,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             checked={aiAutoPhishing}
                             onChange={(v) => {
                               setAiAutoPhishing(v);
-                              void handleSaveAi(false, { autoAnalyzePhishing: v });
+                              void saveAi({ autoAnalyzePhishing: v });
                             }}
                           />
                           <SettingsToggleRow
@@ -845,13 +1401,19 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             title={uiText("启用 AI 智能助手")}
                             description={uiText("支持钓鱼语义深检、一键智能回复与协同润色")}
                             checked={aiEnabled}
-                            onChange={setAiEnabled}
+                            onChange={(v) => {
+                              setAiEnabled(v);
+                              void saveAi({ enabled: v });
+                            }}
                           />
                           <SettingsToggleRow
                             title={uiText("打开邮件时自动获取 AI 复核意见")}
                             description={uiText("向所选服务发送发件域名、脱敏摘录和链接域名。风险等级由本地规则判断。")}
                             checked={aiAutoPhishing}
-                            onChange={setAiAutoPhishing}
+                            onChange={(v) => {
+                              setAiAutoPhishing(v);
+                              void saveAi({ autoAnalyzePhishing: v });
+                            }}
                           />
                         </SettingsCard>
 
@@ -860,11 +1422,14 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             title={uiText("服务商预设")}
                             value={aiPreset}
                             onChange={(id) => {
-                              setAiPreset(id);
                               const preset = AI_PRESETS.find((p) => p.id === id);
-                              if (preset?.baseUrl) setAiBaseUrl(preset.baseUrl);
-                              if (preset?.model) setAiModel(preset.model);
-                              setAiEnabled(true);
+                              const baseUrl = preset?.baseUrl || aiBaseUrl;
+                              const model = preset?.model || aiModel;
+                              setAiPreset(id);
+                              setAiBaseUrl(baseUrl);
+                              setAiModel(model);
+                              setAiTestResult(null);
+                              void saveAi({ providerPreset: id, baseUrl: baseUrl.trim(), model: model.trim() });
                             }}
                             options={AI_PRESETS.map((p) => ({
                               value: p.id,
@@ -880,6 +1445,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                               <input
                                 value={aiBaseUrl}
                                 onChange={(e) => setAiBaseUrl(e.target.value)}
+                                onBlur={() => {
+                                  if (aiBaseUrl.trim() !== (aiConfig?.baseUrl ?? "")) void saveAi();
+                                }}
                                 placeholder="https://api.deepseek.com/v1"
                                 className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
                               />
@@ -893,6 +1461,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                 <input
                                   value={aiModel}
                                   onChange={(e) => setAiModel(e.target.value)}
+                                  onBlur={() => {
+                                    if (aiModel.trim() !== (aiConfig?.model ?? "")) void saveAi();
+                                  }}
                                   placeholder="deepseek-chat / gpt-4o-mini"
                                   className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
                                 />
@@ -906,7 +1477,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                   {aiConfig?.hasApiKey && (
                                     <button
                                       type="button"
-                                      onClick={() => void handleSaveAi(true)}
+                                      onClick={() => void clearAiKey()}
                                       className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
                                     >
                                       {uiText("清除密钥")}
@@ -914,11 +1485,26 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                   )}
                                 </div>
                                 <input
+                                  ref={aiKeyField}
                                   type="password"
                                   value={aiKeyInput}
                                   onChange={(e) =>
                                     setAiKeyInput(e.target.value)
                                   }
+                                  onPaste={(e) => {
+                                    const pasted = e.clipboardData.getData("text").trim();
+                                    if (!pasted) return;
+                                    e.preventDefault();
+                                    setAiKeyInput(pasted);
+                                    void testAi(pasted);
+                                  }}
+                                  onBlur={() => {
+                                    const key = aiKeyInput.trim();
+                                    if (key && key !== lastTestedKey.current && !aiTesting) void testAi(key);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && aiKeyInput.trim()) void testAi();
+                                  }}
                                   placeholder={
                                     aiConfig?.hasApiKey &&
                                     aiConfig.providerPreset === aiPreset &&
@@ -955,386 +1541,44 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                     {aiTestResult.latencyMs}ms
                                   </span>
                                 )}
+                                {/* A key that fails the test (e.g. offline) can still be kept. */}
+                                {!aiTestResult.ok && aiKeyInput.trim() && (
+                                  <button
+                                    type="button"
+                                    disabled={aiSaving}
+                                    onClick={() => void saveUntestedKey()}
+                                    className="shrink-0 font-medium underline-offset-2 hover:underline cursor-default"
+                                  >
+                                    {uiText("仍然保存")}
+                                  </button>
+                                )}
                               </div>
                             )}
 
-                            <div className="flex items-center justify-end gap-2 pt-0.5">
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <span className="text-[11px] text-[var(--waftmail-ink-3)]">
+                                {aiSaving
+                                  ? uiText("保存中…")
+                                  : uiText("粘贴密钥后会自动测试并保存，修改即生效")}
+                              </span>
                               <PressButton
                                 variant="subtle"
                                 size="sm"
                                 disabled={aiTesting}
-                                onClick={() => void handleTestAi()}
+                                onClick={() => void testAi()}
                               >
                                 {aiTesting ? uiText("测试中…") : uiText("测试连接")}
-                              </PressButton>
-                              <PressButton
-                                variant="primary"
-                                size="sm"
-                                disabled={aiSaving}
-                                onClick={() => void handleSaveAi(false)}
-                              >
-                                {aiSaving ? uiText("保存中…") : uiText("保存配置")}
                               </PressButton>
                             </div>
                           </div>
                         </SettingsCard>
+
+                        <AiReplySettings cardClassName={SETTINGS_CARD_CLASS} />
                       </>
                     )}
 
                     {tab === "translation" && (
-                      <>
-                        <SettingsCard>
-                          <SettingsSelectRow
-                            title={uiText("默认翻译为")}
-                            description={uiText("点击工具栏「翻译」按钮或按 T 时使用的默认目标语言")}
-                            value={trTargetLang}
-                            onChange={setTrTargetLang}
-                            options={TRANSLATION_LANGUAGES.map((l) => ({
-                              value: l.code,
-                              label: languageLabel(l.code),
-                            }))}
-                          />
-                          <SettingsSelectRow
-                            title={uiText("自动翻译策略")}
-                            description={uiText("仅对非垃圾邮件且正文与目标语言不同的邮件生效")}
-                            value={trAutoMode}
-                            onChange={setTrAutoMode}
-                            options={[
-                              { value: "manual", label: uiText("仅手动点击翻译") },
-                              {
-                                value: "suggest",
-                                label: uiText("检测到外语时在顶部建议翻译"),
-                              },
-                              { value: "always", label: uiText("自动翻译外语邮件") },
-                            ]}
-                          />
-                        </SettingsCard>
-
-                        <SettingsCard>
-                          <SettingsSelectRow
-                            title={uiText("翻译引擎")}
-                            description={uiText("保留邮件原有排版、链接与图片位置；密钥由本机系统加密保存")}
-                            value={trProvider}
-                            onChange={(v) => {
-                              setTrProvider(v);
-                              setTrKeyInput("");
-                              setTrTestResult(null);
-                            }}
-                            options={[
-                              {
-                                value: "google",
-                                label: uiText("Google 翻译（免配置 · 免费）"),
-                              },
-                              {
-                                value: "ai",
-                                label: uiText("复用当前「AI 助手」（术语更自然）"),
-                              },
-                              { value: "deepl", label: uiText("DeepL API（需 API Key）") },
-                              {
-                                value: "microsoft",
-                                label: uiText("微软翻译 Azure Translator"),
-                              },
-                              {
-                                value: "custom_llm",
-                                label: uiText("自定义 OpenAI 兼容模型"),
-                              },
-                            ]}
-                          />
-
-                          <div className="px-4 py-3.5 space-y-3">
-                            {trProvider === "google" && (
-                              <div className="rounded-[10px] bg-[var(--waftmail-settings-bg)] px-3 py-2.5 text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
-                                {uiText("客户端自动按段落与内联标签占位符切分邮件正文，直连 Google 翻译，翻译后原位还原链接、加粗与图片，无需填写任何密钥。")}
-                              </div>
-                            )}
-
-                            {trProvider === "ai" && (
-                              <div className="rounded-[10px] bg-[var(--waftmail-settings-bg)] px-3 py-2.5 flex items-center justify-between gap-3 text-[12px]">
-                                <div className="text-[var(--waftmail-ink-2)] min-w-0">
-                                  {aiConfig?.enabled ? (
-                                    <span>
-                                      {uiText("当前复用模型：")}
-                                      <strong className="text-[var(--waftmail-ink)] font-medium">
-                                        {aiConfig.model}
-                                      </strong>
-                                    </span>
-                                  ) : (
-                                    <span className="text-[var(--waftmail-amber)]">
-                                      {uiText("尚未在「AI 与安全」中启用并配置模型")}
-                                    </span>
-                                  )}
-                                </div>
-                                <PressButton
-                                  size="sm"
-                                  onClick={() => setTab("ai")}
-                                >
-                                  {uiText("前往配置 AI")}
-                                </PressButton>
-                              </div>
-                            )}
-
-                            {trProvider === "deepl" && (
-                              <div className="space-y-3">
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between">
-                                    <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                      {uiText("DeepL 认证密钥")}
-                                    </label>
-                                    {translationConfig?.provider === "deepl" &&
-                                      translationConfig.hasApiKey && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleSaveTranslation(true)
-                                          }
-                                          className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
-                                        >
-                                          {uiText("清除密钥")}
-                                        </button>
-                                      )}
-                                  </div>
-                                  <input
-                                    type="password"
-                                    value={trKeyInput}
-                                    onChange={(e) =>
-                                      setTrKeyInput(e.target.value)
-                                    }
-                                    placeholder={
-                                      translationConfig?.provider === "deepl" &&
-                                      translationConfig.hasApiKey
-                                        ? uiText("••••••••（已保存）")
-                                        : uiText("填写 Free (:fx) 或 Pro Auth Key")
-                                    }
-                                    className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    {uiText("自定义接口地址（可选，留空自动识别 Free / Pro）")}
-                                  </label>
-                                  <input
-                                    value={trDeeplEndpoint}
-                                    onChange={(e) =>
-                                      setTrDeeplEndpoint(e.target.value)
-                                    }
-                                    placeholder="https://api-free.deepl.com/v2/translate"
-                                    className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                  />
-                                </div>
-                              </div>
-                            )}
-
-                            {trProvider === "microsoft" && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between">
-                                    <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                      {uiText("订阅密钥")}
-                                    </label>
-                                    {translationConfig?.provider ===
-                                      "microsoft" &&
-                                      translationConfig.hasApiKey && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleSaveTranslation(true)
-                                          }
-                                          className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
-                                        >
-                                          {uiText("清除密钥")}
-                                        </button>
-                                      )}
-                                  </div>
-                                  <input
-                                    type="password"
-                                    value={trKeyInput}
-                                    onChange={(e) =>
-                                      setTrKeyInput(e.target.value)
-                                    }
-                                    placeholder={
-                                      translationConfig?.provider ===
-                                        "microsoft" &&
-                                      translationConfig.hasApiKey
-                                        ? uiText("••••••••（已保存）")
-                                        : "Azure Translator Key"
-                                    }
-                                    className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    {uiText("区域 Region（全局填 global）")}
-                                  </label>
-                                  <input
-                                    value={trMsRegion}
-                                    onChange={(e) =>
-                                      setTrMsRegion(e.target.value)
-                                    }
-                                    placeholder="global / eastasia"
-                                    className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                  />
-                                </div>
-                              </div>
-                            )}
-
-                            {trProvider === "custom_llm" && (
-                              <div className="space-y-3">
-                                <div className="space-y-1">
-                                  <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                    {uiText("API Base URL（OpenAI 兼容接口）")}
-                                  </label>
-                                  <input
-                                    value={trCustomUrl}
-                                    onChange={(e) =>
-                                      setTrCustomUrl(e.target.value)
-                                    }
-                                    placeholder="https://api.deepseek.com/v1"
-                                    className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                  />
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                  <div className="space-y-1">
-                                    <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                      {uiText("模型名称")}
-                                    </label>
-                                    <input
-                                      value={trCustomModel}
-                                      onChange={(e) =>
-                                        setTrCustomModel(e.target.value)
-                                      }
-                                      placeholder="gpt-4o-mini / qwen2.5:14b"
-                                      className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                    />
-                                  </div>
-                                  <div className="space-y-1">
-                                    <div className="flex items-center justify-between">
-                                      <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
-                                        {uiText("API 密钥")}
-                                      </label>
-                                      {translationConfig?.provider ===
-                                        "custom_llm" &&
-                                        translationConfig.hasApiKey && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              void handleSaveTranslation(true)
-                                            }
-                                            className="text-[11px] text-[var(--waftmail-red)] hover:underline cursor-default"
-                                          >
-                                            {uiText("清除密钥")}
-                                          </button>
-                                        )}
-                                    </div>
-                                    <input
-                                      type="password"
-                                      value={trKeyInput}
-                                      onChange={(e) =>
-                                        setTrKeyInput(e.target.value)
-                                      }
-                                      placeholder={
-                                        translationConfig?.provider ===
-                                          "custom_llm" &&
-                                        translationConfig.hasApiKey
-                                          ? uiText("••••••••（已保存）")
-                                          : uiText("本地模型可留空")
-                                      }
-                                      className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            {trTestResult && (
-                              <div
-                                className={cn(
-                                  "rounded-[8px] px-3 py-2 text-[11.5px] space-y-1",
-                                  trTestResult.ok
-                                    ? "bg-[rgba(22,163,74,0.1)] text-[var(--waftmail-green)]"
-                                    : "bg-[rgba(220,38,38,0.1)] text-[var(--waftmail-red)]"
-                                )}
-                              >
-                                <div className="flex items-center gap-2">
-                                  {trTestResult.ok ? (
-                                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                  ) : (
-                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                  )}
-                                  <span className="flex-1 truncate font-medium">
-                                    {uiDiagnostic(trTestResult.message)}
-                                  </span>
-                                  {trTestResult.latencyMs > 0 && (
-                                    <span className="tabular-nums opacity-80">
-                                      {trTestResult.latencyMs}ms
-                                    </span>
-                                  )}
-                                </div>
-                                {trTestResult.ok &&
-                                  trTestResult.translatedSample && (
-                                    <div className="text-[var(--waftmail-ink-2)] pl-5">
-                                      {uiText("试译结果：{0}", trTestResult.translatedSample)}
-                                    </div>
-                                  )}
-                              </div>
-                            )}
-
-                            <div className="flex items-center justify-end gap-2 pt-0.5">
-                              <PressButton
-                                variant="subtle"
-                                size="sm"
-                                disabled={trTesting}
-                                onClick={() => void handleTestTranslation()}
-                              >
-                                {trTesting ? uiText("测试中…") : uiText("测试翻译")}
-                              </PressButton>
-                              <PressButton
-                                variant="primary"
-                                size="sm"
-                                disabled={trSaving}
-                                onClick={() => void handleSaveTranslation(false)}
-                              >
-                                {trSaving ? uiText("保存中…") : uiText("保存配置")}
-                              </PressButton>
-                            </div>
-                          </div>
-                        </SettingsCard>
-
-                        <SettingsCard>
-                          <div className="flex items-center justify-between gap-4 px-4 py-3 min-h-[46px]">
-                            <div className="min-w-0">
-                              <div className="text-[13px] text-[var(--waftmail-ink)]">
-                                {uiText("本地翻译缓存")}
-                              </div>
-                              <div className="text-[11px] text-[var(--waftmail-ink-3)] mt-0.5">
-                                {uiText("译文保存在本地 SQLite（30 天自动过期，上限 1 万条），切换回原文零延迟")}
-                              </div>
-                            </div>
-                            <PressButton
-                              size="sm"
-                              className="shrink-0 whitespace-nowrap"
-                              disabled={trClearingCache}
-                              onClick={async () => {
-                                setTrClearingCache(true);
-                                try {
-                                  const count =
-                                    await api.clearTranslationCache();
-                                  toast.success(
-                                    count > 0
-                                      ? uiText("已清除 {0} 条翻译缓存", count)
-                                      : uiText("暂无本地翻译缓存")
-                                  );
-                                } catch (e) {
-                                  toast.error(uiDiagnostic(e));
-                                } finally {
-                                  setTrClearingCache(false);
-                                }
-                              }}
-                            >
-                              {trClearingCache ? uiText("清理中…") : uiText("清除缓存")}
-                            </PressButton>
-                          </div>
-                        </SettingsCard>
-                      </>
+                      <TranslationSettings onOpenAi={() => setTab("ai")} />
                     )}
 
                     {tab === "shortcuts" && (
@@ -1392,7 +1636,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                         </span>
                                         {acc.needsReauth && (
                                           <span className="rounded bg-[rgba(217,119,6,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--waftmail-amber)]">
-                                            {uiText("需重新授权")}
+                                            {acc.authMethod === "password"
+                                              ? uiText("需更新密码")
+                                              : uiText("需重新授权")}
                                           </span>
                                         )}
                                       </div>
@@ -1417,6 +1663,21 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                         tooltip={reauthorizingId === acc.id ? uiText("等待浏览器授权") : uiText("重新授权")}
                                         disabled={reauthorizingId !== null}
                                         onClick={() => void reauthorizeAccount(acc)}
+                                      >
+                                        <KeyRound className="w-3.5 h-3.5" />
+                                      </PressButton>
+                                    )}
+                                    {acc.authMethod === "password" && (
+                                      <PressButton
+                                        size="icon"
+                                        tooltip={uiText("更新密码")}
+                                        aria-expanded={passwordAccId === acc.id}
+                                        className={cn(
+                                          acc.needsReauth && "text-[var(--waftmail-amber)]"
+                                        )}
+                                        onClick={() =>
+                                          setPasswordAccId(passwordAccId === acc.id ? null : acc.id)
+                                        }
                                       >
                                         <KeyRound className="w-3.5 h-3.5" />
                                       </PressButton>
@@ -1511,6 +1772,24 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                       </PressButton>
                                     </div>
                                   ))}
+                                <AnimatePresence initial={false}>
+                                  {passwordAccId === acc.id && acc.authMethod === "password" && (
+                                    <motion.div
+                                      initial={{ opacity: 0, height: 0 }}
+                                      animate={{ opacity: 1, height: "auto" }}
+                                      exit={{ opacity: 0, height: 0 }}
+                                      transition={{ duration: 0.15, ease: EASE_APPLE }}
+                                      className="overflow-hidden"
+                                    >
+                                      <AccountPasswordForm
+                                        account={acc}
+                                        onDone={() => setPasswordAccId(null)}
+                                        onCancel={() => setPasswordAccId(null)}
+                                        className="pt-2.5 border-t border-[var(--waftmail-border-subtle)]"
+                                      />
+                                    </motion.div>
+                                  )}
+                                </AnimatePresence>
                                 {removal?.id === acc.id && (
                                   <div
                                     role="alert"

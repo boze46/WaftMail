@@ -2,7 +2,8 @@ use crate::credentials::load_secret;
 use crate::db::{Database, MutationOpPayload};
 use crate::mail::{gmail, graph, imap, oauth, smtp};
 use crate::models::{
-    AuthMethod, ComposeRequest, ProviderKind, SendOutcome, SendResponse, SyncStatusPayload,
+    Account, AuthMethod, ComposeRequest, ProviderKind, SendOutcome, SendResponse,
+    SyncStatusPayload,
 };
 use std::{
     collections::HashMap,
@@ -44,7 +45,7 @@ pub(crate) async fn auth_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
 }
 
 fn emit_status(app: &AppHandle, account_id: &str, state: &str, detail: String, pending: i64) {
-    send_status(app, account_id, state, detail, pending, false);
+    send_status(app, account_id, state, detail, pending, false, false);
 }
 
 fn send_status(
@@ -54,6 +55,7 @@ fn send_status(
     detail: String,
     pending: i64,
     needs_review: bool,
+    needs_reauth: bool,
 ) {
     let _ = app.emit(
         "waftmail://sync-status",
@@ -63,8 +65,19 @@ fn send_status(
             detail,
             pending_ops_count: pending,
             needs_review,
+            needs_reauth,
         },
     );
+}
+
+/// A server that refused the saved password keeps refusing it. Background sync stops trying
+/// (repeated failed logins can get a mailbox locked) and the window asks for a new password.
+pub(crate) fn note_rejected_password(db: &Database, account: &Account, error: &str) {
+    if account.auth_method == AuthMethod::Password && imap::login_rejected(error) {
+        if let Err(e) = db.set_account_reauth(&account.id, true) {
+            tracing::warn!("无法记录账号需要更新密码: {e}");
+        }
+    }
 }
 
 const MISSING_TARGET: &str = "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。";
@@ -108,7 +121,8 @@ fn emit_problem(
     pending: i64,
 ) -> String {
     let (detail, needs_review) = problem_detail(db, account_id, error, pending);
-    send_status(app, account_id, "error", detail.clone(), pending, needs_review);
+    let needs_reauth = db.account_needs_reauth(account_id).unwrap_or(false);
+    send_status(app, account_id, "error", detail.clone(), pending, needs_review, needs_reauth);
     detail
 }
 
@@ -266,6 +280,7 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         }
         Ok(()) => {}
         Err(e) => {
+            note_rejected_password(db, &account, e);
             emit_problem(app, db, account_id, Some(e.clone()), pending);
         }
     }
@@ -374,6 +389,9 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         }
     }
     .unwrap_or_else(|_| Err("同步已到本轮时限，已保存的邮件将在下一轮继续核对".into()));
+    if let Err(e) = &res {
+        note_rejected_password(db, &account, e);
+    }
 
     let after_pending = db.count_pending_ops(Some(account_id)).unwrap_or(0);
     let result = match res {

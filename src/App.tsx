@@ -9,9 +9,7 @@ import { MessageList } from "@/components/MessageList";
 import { ThreadReader } from "@/components/ThreadReader";
 import { FlowView } from "@/components/FlowView";
 import { CommandPalette } from "@/components/CommandPalette";
-const ComposeModal = lazy(() =>
-  import("@/components/ComposeModal").then((m) => ({ default: m.ComposeModal }))
-);
+import { MovePicker } from "@/components/MovePicker";
 import { AddAccountModal } from "@/components/AddAccountModal";
 import { FirstRunTour } from "@/components/FirstRunTour";
 const SettingsModal = lazy(() =>
@@ -24,10 +22,12 @@ import {
   NARROW_BREAKPOINT,
   getLastRefreshStartedAt,
   useWaftmailStore,
+  type SettingsTab,
 } from "@/store/useWaftmailStore";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useDesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { api } from "@/lib/tauri";
+import { closeComposeWindows, onComposeFinished, onSettingsRequested } from "@/lib/composeWindow";
 import { EASE_APPLE } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { SyncDataChange } from "@/types/mail";
@@ -37,8 +37,6 @@ const MIN_DETAIL_WIDTH = 440;
 
 export function App() {
   useUiLanguage();
-  const composeOpen = useWaftmailStore((s) => s.compose.open);
-  const composeSession = useWaftmailStore((s) => s.compose.session);
   const settingsOpen = useWaftmailStore((s) => s.settingsOpen);
   const viewMode = useWaftmailStore((s) => s.viewMode);
   const listWidth = useWaftmailStore((s) => s.listWidth);
@@ -51,12 +49,8 @@ export function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const listPaneRef = useRef<HTMLDivElement>(null);
-  const saveBeforeRestart = useRef<(() => Promise<boolean>) | null>(null);
-  const prepareDraft = useCallback(async () => {
-    if (!useWaftmailStore.getState().compose.open) return true;
-    return await saveBeforeRestart.current?.() ?? false;
-  }, []);
-  const updater = useDesktopUpdater(prepareDraft);
+  // Before an update restarts the app, every compose window saves its draft and closes.
+  const updater = useDesktopUpdater(closeComposeWindows);
 
   useHotkeys(updater.installing);
 
@@ -65,7 +59,7 @@ export function App() {
   }, [settingsOpen]);
 
   useEffect(() => {
-    const { bootstrap, refreshAll, setSyncStatus, setViewportWidth } =
+    const { bootstrap, refreshAll, setSyncStatus, setViewportWidth, finishCompose, setSettingsOpen } =
       useWaftmailStore.getState();
 
     void bootstrap().catch((e) => toast.error(uiDiagnostic(e)));
@@ -77,6 +71,17 @@ export function App() {
     let unlistenSync: (() => void) | undefined;
     let unlistenData: (() => void) | undefined;
     let stopped = false;
+    const composeFinished = onComposeFinished((result) => {
+      void finishCompose(result).catch((e) => toast.error(uiDiagnostic(e)));
+    });
+    const settingsRequested = onSettingsRequested((tab) => {
+      setSettingsOpen(true, tab as SettingsTab);
+      void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        await win.unminimize();
+        await win.setFocus();
+      }).catch(() => {});
+    });
 
     void api.onSyncStatus((payload) => setSyncStatus(payload)).then((fn) => {
       if (stopped) fn();
@@ -129,6 +134,8 @@ export function App() {
     return () => {
       stopped = true;
       void delivery.then((off) => off());
+      void composeFinished.then((off) => off());
+      void settingsRequested.then((off) => off());
       window.removeEventListener("resize", onResize);
       window.cancelAnimationFrame(resizeFrame);
       window.clearTimeout(refreshTimer);
@@ -297,11 +304,7 @@ export function App() {
           </div>
 
           <CommandPalette />
-          <Suspense fallback={null}>
-            <AnimatePresence>
-              {composeOpen && <ComposeModal key={composeSession} saveBeforeRestart={saveBeforeRestart} />}
-            </AnimatePresence>
-          </Suspense>
+          <MovePicker />
           <AddAccountModal />
           <Suspense fallback={null}>
             {(settingsOpen || settingsLoaded) && <SettingsModal updater={updater} />}

@@ -4,7 +4,7 @@ pub mod seed;
 use crate::credentials::{load_ai_api_key, load_translation_api_key, local_ai};
 use crate::models::{
     Account, AiConfig, AppSettings, AttachmentInfo, AuthMethod, ComposeRequest, ContactSuggestion,
-    Folder, MessageBody, MessageDetail, Participant, PendingOp, ProviderKind, SearchRequest, SearchResultItem,
+    Folder, FolderReadResult, MessageBody, MessageDetail, Participant, PendingOp, ProviderKind, SearchRequest, SearchResultItem,
     SecurityAnalysis, SendOutcome, SendResponse, ServerConfig, ThreadCursor, ThreadDetail,
     ThreadMutationRequest, ThreadSummary, TranslationConfig,
 };
@@ -209,12 +209,81 @@ impl Database {
                 .optional()
                 .map_err(|e| e.to_string())?
                 .unwrap_or(false);
-            has_demo_account && !has_phishing_msg
+            // Samples never join a mailbox that already holds real mail.
+            has_demo_account && !has_phishing_msg && !has_real_account(&conn)?
         };
         if should_insert {
             seed::insert_demo_phishing_message(self)?;
         }
         Ok(())
+    }
+
+    /// Whether the user has connected a mailbox of their own.
+    pub fn has_real_account(&self) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        has_real_account(&conn)
+    }
+
+    pub fn demo_account_ids(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        demo_account_ids(&conn)
+    }
+
+    /// Deletes the sample mailbox with everything stored for it (folders, threads, messages,
+    /// bodies, attachment records, drafts and outbox, queued operations, sync cursors, risk
+    /// results, search entries, translations and the contacts only it introduced), but only
+    /// once a real account exists. Real accounts and their mail are left as they are.
+    /// Returns the ids of the removed sample accounts.
+    pub fn remove_demo_data(&self) -> Result<Vec<String>, String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
+        if !has_real_account(&tx)? {
+            return Ok(Vec::new());
+        }
+        let ids = demo_account_ids(&tx)?;
+        let mut contacts = BTreeSet::new();
+        for id in &ids {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT lower(from_email) FROM messages WHERE account_id=?1 AND is_sent=0
+                     UNION SELECT lower(j.value->>'email') FROM messages m, json_each(m.to_json) j
+                     WHERE m.account_id=?1 AND m.is_sent=1",
+                )
+                .map_err(|e| e.to_string())?;
+            let emails = stmt
+                .query_map([id], |r| r.get::<_, Option<String>>(0))
+                .map_err(|e| e.to_string())?;
+            for email in emails {
+                contacts.extend(email.map_err(|e| e.to_string())?);
+            }
+            // Neither table has a foreign key to the account; everything else cascades.
+            tx.execute(
+                "DELETE FROM translations WHERE message_id IN (SELECT id FROM messages WHERE account_id=?1)",
+                [id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM message_references WHERE account_id=?1", [id])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM accounts WHERE id=?1", [id])
+                .map_err(|e| e.to_string())?;
+        }
+        // Contacts the samples introduced are rebuilt from the mail that remains, so an
+        // address that only appeared in a sample leaves the suggestions.
+        for email in &contacts {
+            tx.execute("DELETE FROM contacts WHERE email=?1", [email])
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO contacts(email,name,sent_count,received_count,last_used_at)
+                 SELECT email,MAX(name),SUM(sent),SUM(received),MAX(date) FROM (
+                    SELECT lower(from_email) email,from_name name,0 sent,1 received,date FROM messages WHERE is_sent=0
+                    UNION ALL SELECT lower(j.value->>'email'),j.value->>'name',1,0,m.date FROM messages m,json_each(m.to_json) j WHERE m.is_sent=1
+                 ) WHERE email=?1 GROUP BY email",
+                [email],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(ids)
     }
 
     pub fn insert_account(&self, account: &Account) -> Result<(), String> {
@@ -455,6 +524,16 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn account_needs_reauth(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND needs_reauth!=0)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub(crate) fn can_sync_in_background(&self, id: &str) -> Result<bool, String> {
@@ -1493,66 +1572,8 @@ impl Database {
         before: Option<&ThreadCursor>,
     ) -> Result<Vec<ThreadSummary>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
-        let mut conditions = Vec::new();
-        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
-
-        if let Some(acc) = account_id {
-            conditions.push("t.account_id = ?".to_string());
-            bind_values.push(acc.to_string().into());
-        }
-
-        match folder_role {
-            "inbox" => {
-                conditions.push("t.in_inbox = 1 AND t.is_trash = 0 AND t.is_spam = 0 AND t.snooze_until IS NULL".to_string());
-            }
-            "starred" => {
-                conditions.push("t.is_starred = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
-            }
-            "snoozed" => {
-                conditions.push("t.snooze_until IS NOT NULL AND t.is_trash = 0".to_string());
-            }
-            "sent" => {
-                conditions.push("t.is_sent = 1 AND t.is_trash = 0".to_string());
-            }
-            "drafts" => {
-                conditions.push("t.is_draft = 1 AND t.is_trash = 0".to_string());
-            }
-            "archive" => {
-                conditions.push("t.is_archived = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
-            }
-            "spam" => {
-                conditions.push("EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.is_spam=1 AND m.is_trash=0)".to_string());
-            }
-            "trash" => {
-                conditions.push("t.is_trash = 1".to_string());
-            }
-            "flow" => {
-                conditions.push("t.in_inbox = 1 AND t.is_trash = 0 AND t.is_spam = 0 AND t.snooze_until IS NULL".to_string());
-            }
-            _ => {
-                if let Some(fid) = folder_id {
-                    // Collect the label's thread ids once. The previous correlated EXISTS walked
-                    // every message carrying the label again for each thread in the account.
-                    conditions.push("(t.folder_id = ? OR t.id IN (SELECT m.thread_id FROM folders f
-                      JOIN message_labels l ON l.label=f.remote_name
-                      JOIN messages m ON m.id=l.message_id AND m.account_id=f.account_id
-                      WHERE f.id=?)) AND t.is_trash=0".to_string());
-                    bind_values.push(fid.to_string().into());
-                    bind_values.push(fid.to_string().into());
-                }
-            }
-        }
-
-        if only_unread {
-            conditions.push(if folder_role == "spam" {
-                "EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.is_spam=1 AND m.is_trash=0 AND m.is_unread=1)"
-            } else {
-                "t.is_unread = 1"
-            }.to_string());
-        }
-        if has_attachment {
-            conditions.push("t.has_attachments = 1".to_string());
-        }
+        let (mut conditions, mut bind_values) =
+            thread_scope_filter(account_id, folder_role, folder_id, only_unread, has_attachment);
 
         let only_spam = i64::from(folder_role == "spam");
         if let Some(cursor) = before {
@@ -1750,156 +1771,130 @@ impl Database {
     pub fn mutate_thread_scope(&self, req: &ThreadMutationRequest, spam: Option<bool>) -> Result<Vec<PendingOp>, String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = guard.unchecked_transaction().map_err(|e| e.to_string())?;
-        let now = Utc::now().timestamp_millis();
-        let mut created_ops = Vec::new();
+        let created_ops = mutate_threads_in(&conn, req, spam)?;
+        conn.commit().map_err(|e| e.to_string())?;
+        Ok(created_ops)
+    }
 
-        for tid in &req.thread_ids {
-            let acc_info: Option<(String, String)> = conn
+    /// Marks every unread conversation of one folder view read, beyond the loaded page. Each
+    /// conversation goes through the same queue as a single "read", so the server gets it too.
+    pub fn mark_scope_read(
+        &self,
+        account_id: Option<&str>,
+        folder_role: &str,
+        folder_id: Option<&str>,
+        has_attachment: bool,
+    ) -> Result<(Vec<PendingOp>, FolderReadResult), String> {
+        let system_role = matches!(
+            folder_role,
+            "inbox" | "starred" | "snoozed" | "sent" | "drafts" | "archive" | "spam" | "trash" | "flow"
+        );
+        // Without a folder the filter would cover every conversation of the account.
+        if !system_role && folder_id.is_none() {
+            return Err("找不到要标为已读的文件夹".into());
+        }
+        let spam = folder_role == "spam";
+        let (conditions, binds) =
+            thread_scope_filter(account_id, folder_role, folder_id, true, has_attachment);
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
+        let thread_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT t.id FROM threads t WHERE {} ORDER BY t.last_date DESC, t.id DESC",
+                    conditions.join(" AND ")
+                ))
+                .map_err(|e| e.to_string())?;
+            let refs: Vec<&dyn rusqlite::ToSql> =
+                binds.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+            let rows = stmt
+                .query_map(refs.as_slice(), |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
+        };
+        // Exactly the messages the "read" below changes, so undo touches nothing else.
+        let mut message_ids = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM messages WHERE thread_id=?1 AND is_unread=1 AND is_spam=?2
+                     ORDER BY date, rowid",
+                )
+                .map_err(|e| e.to_string())?;
+            for tid in &thread_ids {
+                let rows = stmt
+                    .query_map(params![tid, spam], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                for id in rows {
+                    message_ids.push(id.map_err(|e| e.to_string())?);
+                }
+            }
+        }
+        let thread_count = thread_ids.len();
+        let ops = mutate_threads_in(
+            &tx,
+            &ThreadMutationRequest {
+                thread_ids,
+                action: "read".into(),
+                target_folder_id: None,
+                snooze_until: None,
+            },
+            Some(spam),
+        )?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((ops, FolderReadResult { thread_count, message_ids }))
+    }
+
+    /// Undo for `mark_scope_read`: makes these messages unread again, and only them, so
+    /// conversations that were partly read stay that way on the server as well.
+    pub fn restore_unread(&self, message_ids: &[String]) -> Result<Vec<PendingOp>, String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut ops = Vec::new();
+        let mut threads = BTreeSet::new();
+        for id in message_ids {
+            let found: Option<(String, String, String)> = tx
                 .query_row(
-                    "SELECT t.account_id, a.provider FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1
-                     AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND (?2 IS NULL OR m.is_spam=?2))",
-                    params![tid, spam],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    "SELECT m.thread_id, m.account_id, a.provider FROM messages m
+                     JOIN accounts a ON a.id=m.account_id WHERE m.id=?1 AND m.is_unread=0",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-
-            let Some((account_id, provider)) = acc_info else {
+            let Some((thread_id, account_id, provider)) = found else {
                 continue;
             };
-
-            if provider != "demo" && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
-                created_ops.push(enqueue_mutation(
-                    &conn, &account_id,
+            tx.execute("UPDATE messages SET is_unread=1 WHERE id=?1", [id])
+                .map_err(|e| e.to_string())?;
+            if provider != "demo" {
+                ops.push(enqueue_mutation(
+                    &tx,
+                    &account_id,
                     MutationOpPayload {
-                        thread_id: tid.clone(),
-                        action: req.action.clone(),
-                        target_folder_id: req.target_folder_id.clone(),
-                        snooze_until: req.snooze_until,
+                        thread_id: thread_id.clone(),
+                        action: "unread".into(),
+                        message_id: Some(id.clone()),
                         ..Default::default()
                     },
-                    spam,
+                    None,
                 )?);
             }
-
-            let update_messages = |assignment: &str| -> Result<(), String> {
-                conn.execute(
-                    &format!("UPDATE messages SET {assignment} WHERE thread_id=?1 AND (?2 IS NULL OR is_spam=?2)"),
-                    params![tid, spam],
-                ).map(|_| ()).map_err(|e| e.to_string())
-            };
-            match req.action.as_str() {
-                "archive" => {
-                    conn.execute(
-                        "UPDATE threads SET in_inbox = 0, is_archived = 1, snooze_until = NULL WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("in_inbox = 0")?;
-                }
-                "unarchive" => {
-                    conn.execute(
-                        "UPDATE threads SET in_inbox = 1, is_archived = 0, is_trash = 0, is_spam = 0 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("in_inbox = 1, is_trash = 0, is_spam = 0")?;
-                }
-                "trash" => {
-                    conn.execute(
-                        "UPDATE threads SET is_trash = 1, in_inbox = 0, is_archived = 0, snooze_until = NULL WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_trash = 1, in_inbox = 0, is_spam = 0")?;
-                }
-                "spam" => {
-                    conn.execute(
-                        "UPDATE threads SET is_spam = 1, in_inbox = 0, is_archived = 0, snooze_until = NULL WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_spam = 1, in_inbox = 0")?;
-                }
-                "notSpam" => {
-                    conn.execute(
-                        "UPDATE threads SET is_spam = 0, in_inbox = 1 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_spam = 0, in_inbox = 1")?;
-                }
-                "read" => {
-                    conn.execute(
-                        "UPDATE threads SET is_unread = 0 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_unread = 0")?;
-                }
-                "unread" => {
-                    conn.execute(
-                        "UPDATE threads SET is_unread = 1 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_unread = 1")?;
-                }
-                "star" => {
-                    conn.execute(
-                        "UPDATE threads SET is_starred = 1 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_starred = 1")?;
-                }
-                "unstar" => {
-                    conn.execute(
-                        "UPDATE threads SET is_starred = 0 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    update_messages("is_starred = 0")?;
-                }
-                "snooze" => {
-                    let until = req.snooze_until.unwrap_or(now + 3_600_000);
-                    conn.execute(
-                        "UPDATE threads SET snooze_until = ?1, in_inbox = 0 WHERE id = ?2",
-                        params![until, tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                "unsnooze" => {
-                    conn.execute(
-                        "UPDATE threads SET snooze_until = NULL, in_inbox = 1 WHERE id = ?1",
-                        params![tid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                "move" => {
-                    if let Some(ref target_fid) = req.target_folder_id {
-                        conn.execute(
-                            "UPDATE threads SET folder_id = ?1, in_inbox = 0 WHERE id = ?2",
-                            params![target_fid, tid],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        conn.execute(
-                            "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=messages.account_id AND a.provider='demo')",
-                            params![target_fid, tid, spam],
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                }
-                _ => {}
-            }
-
-            if spam.is_some() && !matches!(req.action.as_str(), "snooze" | "unsnooze" | "move") {
-                recompute_thread_aggregates(&conn, tid, &[])?;
-            }
+            threads.insert(thread_id);
         }
-
-        conn.commit().map_err(|e| e.to_string())?;
-        Ok(created_ops)
+        for thread in &threads {
+            // Same rule as the thread totals: spam copies count only in all-spam threads.
+            tx.execute(
+                "UPDATE threads SET is_unread = EXISTS(SELECT 1 FROM messages m
+                   WHERE m.thread_id=threads.id AND m.is_unread=1 AND (m.is_spam=0 OR NOT EXISTS(
+                     SELECT 1 FROM messages n WHERE n.thread_id=threads.id AND n.is_spam=0)))
+                 WHERE id=?1",
+                [thread],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(ops)
     }
 
     /// Change only the selected message and enqueue only its provider identifier.
@@ -2813,6 +2808,23 @@ const MESSAGE_SELECT: &str = "SELECT m.id,m.thread_id,m.account_id,m.remote_uid,
     FROM messages m LEFT JOIN message_bodies b ON b.message_id=m.id
     LEFT JOIN security_analyses s ON s.message_id=m.id";
 
+fn has_real_account(conn: &Connection) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE provider!='demo')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn demo_account_ids(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id FROM accounts WHERE provider='demo'")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+}
+
 fn map_message(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let to_json: String = row.get(9)?;
     let cc_json: String = row.get(10)?;
@@ -2952,6 +2964,236 @@ fn store_analysis(conn: &Connection, analysis: &SecurityAnalysis) -> Result<(), 
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Applies one thread action inside the caller's transaction and queues it for the server.
+fn mutate_threads_in(
+    conn: &Connection,
+    req: &ThreadMutationRequest,
+    spam: Option<bool>,
+) -> Result<Vec<PendingOp>, String> {
+    let now = Utc::now().timestamp_millis();
+    let mut created_ops = Vec::new();
+
+    for tid in &req.thread_ids {
+        let acc_info: Option<(String, String)> = conn
+            .query_row(
+                "SELECT t.account_id, a.provider FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1
+                 AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND (?2 IS NULL OR m.is_spam=?2))",
+                params![tid, spam],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some((account_id, provider)) = acc_info else {
+            continue;
+        };
+
+        if provider != "demo" && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
+            created_ops.push(enqueue_mutation(
+                conn, &account_id,
+                MutationOpPayload {
+                    thread_id: tid.clone(),
+                    action: req.action.clone(),
+                    target_folder_id: req.target_folder_id.clone(),
+                    snooze_until: req.snooze_until,
+                    ..Default::default()
+                },
+                spam,
+            )?);
+        }
+
+        let update_messages = |assignment: &str| -> Result<(), String> {
+            conn.execute(
+                &format!("UPDATE messages SET {assignment} WHERE thread_id=?1 AND (?2 IS NULL OR is_spam=?2)"),
+                params![tid, spam],
+            ).map(|_| ()).map_err(|e| e.to_string())
+        };
+        match req.action.as_str() {
+            "archive" => {
+                conn.execute(
+                    "UPDATE threads SET in_inbox = 0, is_archived = 1, snooze_until = NULL WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("in_inbox = 0")?;
+            }
+            "unarchive" => {
+                conn.execute(
+                    "UPDATE threads SET in_inbox = 1, is_archived = 0, is_trash = 0, is_spam = 0 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("in_inbox = 1, is_trash = 0, is_spam = 0")?;
+            }
+            "trash" => {
+                conn.execute(
+                    "UPDATE threads SET is_trash = 1, in_inbox = 0, is_archived = 0, snooze_until = NULL WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_trash = 1, in_inbox = 0, is_spam = 0")?;
+            }
+            "spam" => {
+                conn.execute(
+                    "UPDATE threads SET is_spam = 1, in_inbox = 0, is_archived = 0, snooze_until = NULL WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_spam = 1, in_inbox = 0")?;
+            }
+            "notSpam" => {
+                conn.execute(
+                    "UPDATE threads SET is_spam = 0, in_inbox = 1 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_spam = 0, in_inbox = 1")?;
+            }
+            "read" => {
+                conn.execute(
+                    "UPDATE threads SET is_unread = 0 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_unread = 0")?;
+            }
+            "unread" => {
+                conn.execute(
+                    "UPDATE threads SET is_unread = 1 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_unread = 1")?;
+            }
+            "star" => {
+                conn.execute(
+                    "UPDATE threads SET is_starred = 1 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_starred = 1")?;
+            }
+            "unstar" => {
+                conn.execute(
+                    "UPDATE threads SET is_starred = 0 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+                update_messages("is_starred = 0")?;
+            }
+            "snooze" => {
+                let until = req.snooze_until.unwrap_or(now + 3_600_000);
+                conn.execute(
+                    "UPDATE threads SET snooze_until = ?1, in_inbox = 0 WHERE id = ?2",
+                    params![until, tid],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            "unsnooze" => {
+                conn.execute(
+                    "UPDATE threads SET snooze_until = NULL, in_inbox = 1 WHERE id = ?1",
+                    params![tid],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            "move" => {
+                if let Some(ref target_fid) = req.target_folder_id {
+                    conn.execute(
+                        "UPDATE threads SET folder_id = ?1, in_inbox = 0 WHERE id = ?2",
+                        params![target_fid, tid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=messages.account_id AND a.provider='demo')",
+                        params![target_fid, tid, spam],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            _ => {}
+        }
+
+        if spam.is_some() && !matches!(req.action.as_str(), "snooze" | "unsnooze" | "move") {
+            recompute_thread_aggregates(conn, tid, &[])?;
+        }
+    }
+
+    Ok(created_ops)
+}
+
+/// Conditions on `threads t` that select one folder view with its filters. The list and
+/// folder-wide actions share them, so "everything in this folder" means exactly the mail shown.
+fn thread_scope_filter(
+    account_id: Option<&str>,
+    folder_role: &str,
+    folder_id: Option<&str>,
+    only_unread: bool,
+    has_attachment: bool,
+) -> (Vec<String>, Vec<rusqlite::types::Value>) {
+    let mut conditions = Vec::new();
+    let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(acc) = account_id {
+        conditions.push("t.account_id = ?".to_string());
+        bind_values.push(acc.to_string().into());
+    }
+
+    match folder_role {
+        "inbox" => {
+            conditions.push("t.in_inbox = 1 AND t.is_trash = 0 AND t.is_spam = 0 AND t.snooze_until IS NULL".to_string());
+        }
+        "starred" => {
+            conditions.push("t.is_starred = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+        }
+        "snoozed" => {
+            conditions.push("t.snooze_until IS NOT NULL AND t.is_trash = 0".to_string());
+        }
+        "sent" => {
+            conditions.push("t.is_sent = 1 AND t.is_trash = 0".to_string());
+        }
+        "drafts" => {
+            conditions.push("t.is_draft = 1 AND t.is_trash = 0".to_string());
+        }
+        "archive" => {
+            conditions.push("t.is_archived = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+        }
+        "spam" => {
+            conditions.push("EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.is_spam=1 AND m.is_trash=0)".to_string());
+        }
+        "trash" => {
+            conditions.push("t.is_trash = 1".to_string());
+        }
+        "flow" => {
+            conditions.push("t.in_inbox = 1 AND t.is_trash = 0 AND t.is_spam = 0 AND t.snooze_until IS NULL".to_string());
+        }
+        _ => {
+            if let Some(fid) = folder_id {
+                // Collect the label's thread ids once. The previous correlated EXISTS walked
+                // every message carrying the label again for each thread in the account.
+                conditions.push("(t.folder_id = ? OR t.id IN (SELECT m.thread_id FROM folders f
+                  JOIN message_labels l ON l.label=f.remote_name
+                  JOIN messages m ON m.id=l.message_id AND m.account_id=f.account_id
+                  WHERE f.id=?)) AND t.is_trash=0".to_string());
+                bind_values.push(fid.to_string().into());
+                bind_values.push(fid.to_string().into());
+            }
+        }
+    }
+
+    if only_unread {
+        conditions.push(if folder_role == "spam" {
+            "EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.is_spam=1 AND m.is_trash=0 AND m.is_unread=1)"
+        } else {
+            "t.is_unread = 1"
+        }.to_string());
+    }
+    if has_attachment {
+        conditions.push("t.has_attachments = 1".to_string());
+    }
+
+    (conditions, bind_values)
 }
 
 fn enqueue_mutation(

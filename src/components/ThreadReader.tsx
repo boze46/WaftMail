@@ -1,6 +1,7 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
-import { latestReplyMessage } from "@/lib/reply";
-import { openMailAttachment, openMailLink } from "@/lib/mailConfirmation";
+import { escapeText, latestReplyMessage } from "@/lib/reply";
+import { openMailLink } from "@/lib/mailConfirmation";
+import { canPreviewImage, openAttachment, saveAttachments } from "@/lib/attachmentActions";
 import { readMessageBody, useDefaultRemoteImages, useMessageBody } from "@/lib/messageBody";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -36,11 +37,15 @@ import {
   Printer,
   FolderInput,
   Languages,
+  Loader2,
   X,
+  Inbox,
+  Tag,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
+import { TranslateToggleIcon } from "@/components/motion/TranslateToggleIcon";
 import { SnoozePopover } from "@/components/SnoozePopover";
 import {
   SandboxedEmailFrame,
@@ -68,10 +73,120 @@ import {
   isAlreadyInTarget,
   languageLabel,
   providerLabel as formatProviderLabel,
+  resolveTranslationTarget,
 } from "@/lib/emailTranslator";
+import {
+  followTranslation,
+  translateForeignMailAlways,
+  useTranslationSession,
+} from "@/lib/translationSession";
 import { api } from "@/lib/tauri";
+import { moveOptions, recentMoveTargets, recentRank } from "@/lib/moveTargets";
 import { cn } from "@/lib/cn";
 import type { Account, AttachmentInfo, MessageDetail } from "@/types/mail";
+
+/** A mailing list the user can leave from the message header. */
+function offersUnsubscribe(msg: MessageDetail) {
+  return !msg.isDraft && /(?:https:\/\/|mailto:)/i.test(msg.listUnsubscribe ?? "");
+}
+
+/**
+ * One click opens the file (images preview in place); hovering a card offers a direct save,
+ * and several files can be saved together.
+ */
+function AttachmentList({
+  attachments,
+  onPreview,
+}: {
+  attachments: AttachmentInfo[];
+  onPreview: (att: AttachmentInfo) => void;
+}) {
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const track = async (ids: string[], task: () => Promise<void>) => {
+    setBusy((prev) => new Set([...prev, ...ids]));
+    try {
+      await task();
+    } finally {
+      setBusy((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+    }
+  };
+  const total = attachments.reduce((sum, att) => sum + att.size, 0);
+
+  return (
+    <div className="pt-2 space-y-1.5">
+      {attachments.length > 1 && (
+        <div className="flex items-center gap-2 text-[11.5px] text-[var(--waftmail-ink-3)]">
+          <span className="inline-flex items-center gap-1.5">
+            <Paperclip className="w-3 h-3" />
+            <span>{uiText("{0} 个附件", attachments.length)} · {formatBytes(total)}</span>
+          </span>
+          <button
+            type="button"
+            disabled={busy.size > 0}
+            onClick={() => void track(attachments.map((att) => att.id), () => saveAttachments(attachments))}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-[var(--waftmail-accent-text)] hover:bg-[var(--waftmail-accent-soft)] press-scale cursor-default disabled:opacity-50"
+          >
+            <Download className="w-3 h-3" />
+            <span>{uiText("全部保存")}</span>
+          </button>
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {attachments.map((att) => {
+          const working = busy.has(att.id);
+          return (
+            <div key={att.id} className="group/att relative w-[232px]">
+              <button
+                type="button"
+                disabled={working}
+                aria-busy={working}
+                onClick={() =>
+                  canPreviewImage(att)
+                    ? onPreview(att)
+                    : void track([att.id], () => openAttachment(att))
+                }
+                className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] py-2 pl-3 pr-10 text-left hover:bg-[var(--waftmail-wash)] press-scale cursor-default disabled:pointer-events-none"
+              >
+                <span className="w-8 h-9 rounded-lg bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)] flex items-center justify-center shrink-0">
+                  {working ? (
+                    <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <Paperclip className="w-4 h-4" />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="text-[12px] font-medium text-[var(--waftmail-ink)] truncate"
+                    title={att.filename}
+                  >
+                    {middleEllipsizeFilename(att.filename)}
+                  </div>
+                  <div className="text-[11px] text-[var(--waftmail-ink-3)]">
+                    {formatBytes(att.size)}
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={working}
+                title={uiText("保存至下载")}
+                aria-label={uiText("保存至下载")}
+                onClick={() => void track([att.id], () => saveAttachments([att]))}
+                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex size-7 items-center justify-center rounded-md text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash-strong)] hover:text-[var(--waftmail-ink)] opacity-0 transition-opacity group-hover/att:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--waftmail-accent)] disabled:hidden cursor-default"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function MessageBodyBlock({
   msg,
@@ -95,6 +210,8 @@ function MessageBodyBlock({
   onReply,
   onEditDraft,
   onPreviewAttachment,
+  onUnsubscribe,
+  unsubscribing,
 }: {
   msg: MessageDetail;
   isFlat: boolean;
@@ -117,6 +234,9 @@ function MessageBodyBlock({
   onReply: (mode: "reply" | "replyAll" | "forward", msg: MessageDetail) => void;
   onEditDraft: (msg: MessageDetail) => void;
   onPreviewAttachment: (att: AttachmentInfo) => void;
+  /** Absent where leaving the list is not offered, such as in Spam. */
+  onUnsubscribe?: (msg: MessageDetail) => void;
+  unsubscribing?: boolean;
 }) {
   const locale = useUiLanguage();
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -199,6 +319,24 @@ function MessageBodyBlock({
                   className="text-[11.5px] text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] truncate hidden sm:inline cursor-default"
                 >
                   &lt;{msg.from.email}&gt;
+                </button>
+              )}
+              {onUnsubscribe && (expanded || isFlat) && offersUnsubscribe(msg) && (
+                <button
+                  type="button"
+                  disabled={unsubscribing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUnsubscribe(msg);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--waftmail-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default disabled:opacity-60"
+                >
+                  {unsubscribing ? (
+                    <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <BellOff className="w-3 h-3" />
+                  )}
+                  <span>{unsubscribing ? uiText("正在退订…") : uiText("退订")}</span>
                 </button>
               )}
               {msg.isDraft && (
@@ -408,31 +546,7 @@ function MessageBodyBlock({
               </p>}
 
               {nonInlineAttachments.length > 0 && (
-                <div className="pt-2 flex flex-wrap gap-2">
-                  {nonInlineAttachments.map((att) => (
-                    <button
-                      key={att.id}
-                      type="button"
-                      onClick={() => onPreviewAttachment(att)}
-                      className="flex items-center gap-2.5 rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] px-3 py-2 text-left hover:bg-[var(--waftmail-wash)] press-scale w-[232px] cursor-default"
-                    >
-                      <span className="w-8 h-9 rounded-lg bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)] flex items-center justify-center shrink-0">
-                        <Paperclip className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className="text-[12px] font-medium text-[var(--waftmail-ink)] truncate"
-                          title={att.filename}
-                        >
-                          {middleEllipsizeFilename(att.filename)}
-                        </div>
-                        <div className="text-[11px] text-[var(--waftmail-ink-3)]">
-                          {formatBytes(att.size)}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+                <AttachmentList attachments={nonInlineAttachments} onPreview={onPreviewAttachment} />
               )}
             </div>
           </motion.div>
@@ -477,12 +591,15 @@ export const ThreadReader = memo(function ThreadReader({
   const {
     accounts,
     folders,
+    activeFolderId,
     activeDetail,
     selectedThreadId,
     settings,
     resolvedTheme,
     translationConfig,
     mutateThreads,
+    moveThreads,
+    openMovePicker,
     openCompose,
     openReply,
     updateSettings,
@@ -491,12 +608,15 @@ export const ThreadReader = memo(function ThreadReader({
   } = useWaftmailSelect(
     "accounts",
     "folders",
+    "activeFolderId",
     "activeDetail",
     "selectedThreadId",
     "settings",
     "resolvedTheme",
     "translationConfig",
     "mutateThreads",
+    "moveThreads",
+    "openMovePicker",
     "openCompose",
     "openReply",
     "updateSettings",
@@ -508,6 +628,7 @@ export const ThreadReader = memo(function ThreadReader({
     useState<AttachmentInfo | null>(null);
   const [attBusy, setAttBusy] = useState(false);
   const [unsubscribing, setUnsubscribing] = useState(false);
+  const [unsubscribingId, setUnsubscribingId] = useState<string | null>(null);
   const [rawSource, setRawSource] = useState<string | null>(null);
   const [rawCopied, setRawCopied] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -580,15 +701,36 @@ export const ThreadReader = memo(function ThreadReader({
     setTranslatedSubject(null);
     setTranslationStates({});
   };
+  const showOriginalRef = useRef(showOriginal);
+  showOriginalRef.current = showOriginal;
+  const shownThreadRef = useRef<string | null>(null);
+  shownThreadRef.current = activeDetail?.summary.id ?? null;
 
-  const defaultTargetLang = translationConfig?.targetLanguage || "zh-CN";
+  const defaultTargetLang = resolveTranslationTarget(translationConfig?.targetLanguage, locale);
+
+  // Translating by hand keeps later foreign mail translated; asking for the original stops it.
+  const translateByHand = () => {
+    startTranslate(defaultTargetLang, false);
+    followTranslation(true);
+  };
+
+  const translateAlways = () => {
+    const threadId = activeDetail?.summary.id;
+    if (!threadId) return;
+    startTranslate(defaultTargetLang, false);
+    void translateForeignMailAlways(() => {
+      if (shownThreadRef.current === threadId) showOriginalRef.current();
+    });
+  };
 
   toggleHandlerRef.current = () => {
     if (!activeDetail) return;
     if (translationTarget) {
       showOriginal();
+      followTranslation(false);
+      setDismissedSuggest(true);
     } else {
-      startTranslate(defaultTargetLang, false);
+      translateByHand();
     }
   };
 
@@ -604,7 +746,10 @@ export const ThreadReader = memo(function ThreadReader({
     if (autoCheckedThreadRef.current === summary.id) return;
     autoCheckedThreadRef.current = summary.id;
 
-    if (translationConfig?.autoTranslate !== "always" || summary.isSpam) return;
+    const automatic =
+      translationConfig?.autoTranslate === "always" ||
+      useTranslationSession.getState().following;
+    if (!automatic || summary.isSpam) return;
     const tail = messages[messages.length - 1];
     if (!tail) return;
     const sample = `${summary.subject}\n${tail.textBody || tail.snippet}`;
@@ -675,6 +820,8 @@ export const ThreadReader = memo(function ThreadReader({
       },
     });
     showOriginal();
+    // Do not retry on every following mail while the service is failing.
+    followTranslation(false);
   }, [translationSummary.status, translationSummary.error]);
 
   const searchPillButton = (
@@ -791,26 +938,49 @@ export const ThreadReader = memo(function ThreadReader({
     }
   };
 
-  const handleOpenAttachment = async (att: AttachmentInfo) => {
+  const withAttachmentBusy = async (task: () => Promise<void>) => {
     setAttBusy(true);
     try {
-      await openMailAttachment(att);
-    } catch (e) {
-      toast.info(uiDiagnostic(e));
+      await task();
     } finally {
       setAttBusy(false);
     }
   };
 
-  const handleSaveAttachment = async (att: AttachmentInfo) => {
-    setAttBusy(true);
+  // Ordinary list mail is left with one RFC 8058 request; otherwise the sender's page opens
+  // through the usual link checks, or a message to the list's address is prepared.
+  const handleUnsubscribe = async (msg: MessageDetail) => {
+    if (unsubscribingId) return;
+    const threadId = summary.id;
+    setUnsubscribingId(msg.id);
     try {
-      const msg = await api.saveAttachmentToDownloads(att.id);
-      toast.success(msg);
+      const outcome = await api.unsubscribeMessage(msg.id);
+      if (outcome.kind === "unsubscribed") {
+        const archived = await mutateThreads([threadId], "archive", { silent: true });
+        toast.success(archived ? uiText("已退订，邮件已归档") : uiText("已退订"), {
+          action: archived
+            ? {
+                label: uiText("撤销"),
+                onClick: () => void mutateThreads([threadId], "unarchive", { silent: true }),
+              }
+            : undefined,
+        });
+      } else if (outcome.kind === "openPage") {
+        if (outcome.oneClickFailed) toast.info(uiText("未能直接退订，已改为打开退订页面"));
+        await openMailLink(msg.id, outcome.url, uiText("退订"));
+      } else {
+        openCompose({
+          mode: "new",
+          accountId: msg.accountId,
+          to: outcome.to,
+          subject: outcome.subject,
+          htmlBody: escapeText(outcome.body).replace(/\n/g, "<br/>"),
+        });
+      }
     } catch (e) {
-      toast.info(uiDiagnostic(e));
+      toast.error(uiDiagnostic(e));
     } finally {
-      setAttBusy(false);
+      setUnsubscribingId(null);
     }
   };
 
@@ -923,9 +1093,12 @@ export const ThreadReader = memo(function ThreadReader({
     }
   };
 
-  const movableFolders = folders.filter(
-    (f) => f.accountId === summary.accountId && f.role === "label"
-  );
+  // Same destinations as the V picker, most recently used first.
+  const recentTargets = recentMoveTargets();
+  const moveChoices = moveOptions([summary], folders, activeFolderId)
+    .map((option, index) => ({ option, index, rank: recentRank(option, recentTargets) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ option }) => option);
 
   const isSingleMessage = messages.length === 1;
 
@@ -949,10 +1122,17 @@ export const ThreadReader = memo(function ThreadReader({
               <div className="flex items-center gap-2.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => startTranslate(defaultTargetLang, false)}
+                  onClick={translateByHand}
                   className="font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                 >
                   {uiText("翻译为{0}", languageLabel(defaultTargetLang))}
+                </button>
+                <button
+                  type="button"
+                  onClick={translateAlways}
+                  className="text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-accent-text)] hover:underline cursor-default"
+                >
+                  {uiText("总是翻译")}
                 </button>
                 <button
                   type="button"
@@ -1103,13 +1283,11 @@ export const ThreadReader = memo(function ThreadReader({
               shortcut="T"
               disabled={!lastMessage}
               onClick={() => toggleHandlerRef.current()}
-              className={cn(
-                "waftmail-liquid-seg w-[34px] p-0",
-                translationTarget &&
-                  "text-[var(--waftmail-accent-text)] bg-[var(--waftmail-accent-soft)]"
-              )}
+              data-active={translationTarget ? "" : undefined}
+              className="waftmail-liquid-seg w-[34px] p-0"
             >
-              <Languages
+              <TranslateToggleIcon
+                translated={!!translationTarget}
                 className={cn(
                   "w-[15px] h-[15px]",
                   translationSummary.status === "working" && "animate-pulse"
@@ -1135,6 +1313,10 @@ export const ThreadReader = memo(function ThreadReader({
                 align="end"
                 sideOffset={8}
                 data-ignore-keyboard
+                onCloseAutoFocus={(e) => {
+                  // The folder picker takes the focus for its search field.
+                  if (useWaftmailStore.getState().movePicker) e.preventDefault();
+                }}
                 className="waftmail-dropdown-menu z-[230] min-w-[228px] rounded-[14px] p-1.5 text-[13px] text-[var(--waftmail-ink)] outline-none select-none"
               >
                 <DropdownMenu.Item
@@ -1174,38 +1356,40 @@ export const ThreadReader = memo(function ThreadReader({
                       data-ignore-keyboard
                       className="waftmail-dropdown-menu z-[240] min-w-[176px] rounded-[13px] p-1.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none select-none"
                     >
-                      <DropdownMenu.Item
-                        onSelect={() =>
-                          void mutateThreads([summary.id], "unarchive")
-                        }
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
-                      >
-                        <span>{uiText("收件箱")}</span>
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Item
-                        onSelect={() =>
-                          void mutateThreads([summary.id], "archive")
-                        }
-                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
-                      >
-                        <span>{uiText("归档邮件")}</span>
-                      </DropdownMenu.Item>
-                      {movableFolders.length > 0 && (
+                      {moveChoices.map((option) => {
+                        const Icon =
+                          option.destination.kind === "inbox"
+                            ? Inbox
+                            : option.destination.kind === "archive"
+                              ? Archive
+                              : Tag;
+                        return (
+                          <DropdownMenu.Item
+                            key={option.key}
+                            onSelect={() =>
+                              void moveThreads([summary.id], option.destination)
+                            }
+                            className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
+                          >
+                            <Icon
+                              className="w-3.5 h-3.5 shrink-0 opacity-70"
+                              style={option.color ? { color: option.color } : undefined}
+                            />
+                            <span className="truncate">{option.name}</span>
+                          </DropdownMenu.Item>
+                        );
+                      })}
+                      {moveChoices.length > 0 && (
                         <DropdownMenu.Separator className="my-1 mx-1.5 h-[0.5px] bg-[var(--waftmail-border-strong)]" />
                       )}
-                      {movableFolders.map((f) => (
-                        <DropdownMenu.Item
-                          key={f.id}
-                          onSelect={() =>
-                            void mutateThreads([summary.id], "move", {
-                              targetFolderId: f.id,
-                            })
-                          }
-                          className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
-                        >
-                          <span className="truncate">{f.name}</span>
-                        </DropdownMenu.Item>
-                      ))}
+                      <DropdownMenu.Item
+                        onSelect={() => openMovePicker([summary.id])}
+                        className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
+                      >
+                        <Search className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                        <span className="flex-1">{uiText("查找文件夹…")}</span>
+                        <span className="text-[11px] opacity-55 font-mono">V</span>
+                      </DropdownMenu.Item>
                     </DropdownMenu.SubContent>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Sub>
@@ -1410,6 +1594,8 @@ export const ThreadReader = memo(function ThreadReader({
                   onReply={handleReply}
                   onEditDraft={handleEditDraft}
                   onPreviewAttachment={setPreviewAttachment}
+                  onUnsubscribe={summary.isSpam || msg.isSpam ? undefined : (m) => void handleUnsubscribe(m)}
+                  unsubscribing={unsubscribingId === msg.id}
                 />
               ))}
             </div>
@@ -1452,18 +1638,13 @@ export const ThreadReader = memo(function ThreadReader({
                 {previewAttachment.mimeType} ·{" "}
                 {formatBytes(previewAttachment.size)}
               </div>
-              {previewAttachment.previewDataUrl && /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(previewAttachment.previewDataUrl) ? (
+              {/* Only raster images open here; other files go straight to the system app. */}
+              {canPreviewImage(previewAttachment) && (
                 <img
-                  src={previewAttachment.previewDataUrl}
+                  src={previewAttachment.previewDataUrl!}
                   alt={previewAttachment.filename}
                   className="max-h-[340px] w-full object-contain rounded-xl bg-black/5"
                 />
-              ) : (
-                <div className="rounded-xl border border-dashed border-[var(--waftmail-border-strong)] p-6 text-center text-[12.5px] text-[var(--waftmail-ink-2)]">
-                  {previewAttachment.localPath
-                    ? uiText("附件已缓存到本地，可直接打开或保存到下载文件夹。")
-                    : uiText("点击下方按钮可尝试打开或按需从邮箱下载原文件。")}
-                </div>
               )}
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -1471,7 +1652,7 @@ export const ThreadReader = memo(function ThreadReader({
                   variant="subtle"
                   size="sm"
                   disabled={attBusy}
-                  onClick={() => void handleSaveAttachment(previewAttachment)}
+                  onClick={() => void withAttachmentBusy(() => saveAttachments([previewAttachment]))}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{uiText("保存至下载")}</span>
@@ -1480,7 +1661,7 @@ export const ThreadReader = memo(function ThreadReader({
                   variant="primary"
                   size="sm"
                   disabled={attBusy}
-                  onClick={() => void handleOpenAttachment(previewAttachment)}
+                  onClick={() => void withAttachmentBusy(() => openAttachment(previewAttachment))}
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>{uiText("打开文件")}</span>

@@ -93,9 +93,9 @@ function tourSteps(): TourStep[] {
       id: "flow",
       anchor: "flow",
       side: "right",
-      align: "center",
+      align: "start",
       reach: 5,
-      title: uiText("「待处理」：一封一封清空收件箱"),
+      title: uiText("「逐封处理」：一封一封清空收件箱"),
       body: withKeys(
         uiText("每次只看一封。按 {0} 归档、{1} 稍后处理、{2} 回复，处理完自动换下一封。"),
         "E",
@@ -483,8 +483,33 @@ function Tour() {
   );
 }
 
-/** The guided tour a newcomer gets after the welcome scene; ends by asking them to sign in. */
+/**
+ * A newcomer goes from the welcome scene straight to adding their mailbox; the guided tour
+ * follows once their first own mailbox is in, when it can show their own mail.
+ */
 export function FirstRunTour() {
-  const active = useFirstRun((s) => s.phase === "tour");
-  return <AnimatePresence>{active && <Tour key="tour" />}</AnimatePresence>;
+  const phase = useFirstRun((s) => s.phase);
+  const askForAccount = useFirstRun((s) => s.askForAccount);
+  const accountsReady = useWaftmailStore((s) => s.accountsReady);
+  const hasOwnAccount = useWaftmailStore((s) =>
+    s.accounts.some((a) => a.provider !== "demo")
+  );
+  // The tour starts only once nothing else is open on top of the mailbox.
+  const busy = useWaftmailStore(
+    (s) => s.addAccountOpen || s.settingsOpen
+  );
+
+  useEffect(() => {
+    if (!askForAccount || !accountsReady) return;
+    useFirstRun.getState().accountAsked();
+    if (!hasOwnAccount) useWaftmailStore.getState().setAddAccountOpen(true);
+  }, [askForAccount, accountsReady, hasOwnAccount]);
+
+  useEffect(() => {
+    if (phase === "waiting" && accountsReady && hasOwnAccount && !busy) {
+      useFirstRun.getState().startTour();
+    }
+  }, [phase, accountsReady, hasOwnAccount, busy]);
+
+  return <AnimatePresence>{phase === "tour" && <Tour key="tour" />}</AnimatePresence>;
 }

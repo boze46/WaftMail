@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod commands;
+mod compose_window;
 pub mod credentials;
 pub mod db;
 mod desktop_update;
@@ -49,14 +50,18 @@ fn get_startup_issue(app: tauri::AppHandle) -> Option<StartupIssue> {
 
 pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
     #[cfg(target_os = "macos")]
-    if let Some(window) = app.get_webview_window("main") {
+    {
         let native_theme = match theme {
             "light" => Some(tauri::Theme::Light),
             "dark" => Some(tauri::Theme::Dark),
             _ => None,
         };
-        let _ = window.set_theme(native_theme);
+        for window in app.webview_windows().values() {
+            let _ = window.set_theme(native_theme);
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, theme);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,6 +82,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init());
 
     builder
+        .manage(compose_window::ComposeWindows::default())
         .setup(|app| {
             let storage = app.path().app_data_dir()
                 .map_err(|e| StartupIssue {
@@ -95,6 +101,14 @@ pub fn run() {
             };
             mail::files::set_staging_dir(data_dir.join("staged-attachments"));
             providers::domain_icon::set_cache_dir(data_dir.join("domain-icons"));
+            // Sample mail is only for a mailbox with no real account. Once one exists, the
+            // samples go (also for those who added an account before this rule) and never
+            // come back; a brand-new install still starts with them.
+            if let Err(e) = commands::retire_demo_mailbox(&db, &data_dir.join("attachments")) {
+                tracing::error!("移除示例邮箱失败: {e}");
+            }
+            let _ = db.seed_demo_if_empty();
+            let _ = db.ensure_demo_phishing_sample();
             // Some time after launch, drop staged attachment files nothing refers to any more.
             let sweep_db = db.clone();
             tauri::async_runtime::spawn(async move {
@@ -167,8 +181,6 @@ pub fn run() {
                     }
                 }
             });
-            let _ = db.seed_demo_if_empty();
-            let _ = db.ensure_demo_phishing_sample();
             let security_db = db.clone();
             let security_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -201,6 +213,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_startup_issue,
+            compose_window::open_compose_window,
+            compose_window::compose_window_draft,
             desktop_update::desktop_update_target,
             desktop_update::reserve_desktop_update,
             desktop_update::release_desktop_update,
@@ -212,6 +226,7 @@ pub fn run() {
             commands::start_oauth_account,
             commands::list_accounts,
             commands::update_account_profile,
+            commands::update_account_password,
             commands::review_sync_ops,
             commands::dismiss_review_op,
             commands::account_removal_counts,
@@ -224,6 +239,8 @@ pub fn run() {
             commands::set_message_spam,
             commands::undo_message_spam,
             commands::mutate_threads,
+            commands::mark_folder_read,
+            commands::restore_unread,
             commands::sync_account,
             commands::search_messages,
             commands::suggest_contacts,
@@ -256,6 +273,7 @@ pub fn run() {
             commands::preview_mail_link,
             commands::prepare_forward_attachments,
             commands::save_attachment_to_downloads,
+            commands::unsubscribe_message,
             commands::export_message_eml,
             commands::get_message_raw_source,
         ])

@@ -1,10 +1,11 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
-import { Component, StrictMode, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, StrictMode, lazy, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { api, type StartupIssue } from "@/lib/tauri";
 import { installIntroDevTools, startLaunchIntro } from "@/lib/launchIntro";
 import { forgetFirstRun, useFirstRun } from "@/lib/firstRun";
+import { isComposeWindow } from "@/lib/composeWindow";
 import "./styles/index.css";
 
 interface ErrorBoundaryState {
@@ -83,16 +84,30 @@ function StartupGate() {
   );
 }
 
-// The first time Waft is opened on this computer it greets the newcomer; the guided
-// tour follows once they choose to enter.
-const firstRun = useFirstRun.getState();
-if (firstRun.phase === "intro") startLaunchIntro(firstRun.finishIntro);
-if (import.meta.env.DEV) installIntroDevTools(forgetFirstRun);
+// A window opened to write one message loads only the compose screen.
+const ComposeWindowRoot = lazy(() =>
+  import("@/components/ComposeWindow").then((m) => ({ default: m.ComposeWindowRoot }))
+);
+const composeWindow = isComposeWindow();
+
+if (!composeWindow) {
+  // The first time Waft is opened on this computer it greets the newcomer. Entering leads
+  // straight to adding a mailbox; the guided tour follows once the first one is in.
+  const firstRun = useFirstRun.getState();
+  if (firstRun.phase === "intro") startLaunchIntro(firstRun.finishIntro);
+  if (import.meta.env.DEV) installIntroDevTools(forgetFirstRun);
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <StartupGate />
+      {composeWindow ? (
+        <Suspense fallback={null}>
+          <ComposeWindowRoot />
+        </Suspense>
+      ) : (
+        <StartupGate />
+      )}
     </AppErrorBoundary>
   </StrictMode>
 );

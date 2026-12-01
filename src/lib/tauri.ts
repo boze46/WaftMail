@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   Account,
   AiConfig,
@@ -11,6 +11,7 @@ import type {
   AiTestResult,
   AppSettings,
   AutoconfigResult,
+  ComposeDraft,
   ComposeRequest,
   ContactSuggestion,
   Folder,
@@ -18,6 +19,7 @@ import type {
   ProviderKind,
   ProviderPreset,
   SaveAiConfigRequest,
+  SavedFile,
   SaveTranslationConfigRequest,
   SearchResultItem,
   SecurityAnalysis,
@@ -36,6 +38,7 @@ import type {
   TranslateSegmentsResponse,
   TranslationConfig,
   TranslationTestResult,
+  UnsubscribeOutcome,
 } from "@/types/mail";
 
 export interface StartupIssue {
@@ -87,6 +90,8 @@ export const api = {
       color,
       signature,
     }),
+  updateAccountPassword: (accountId: string, password: string) =>
+    invoke<Account>("update_account_password", { accountId, password }),
   reviewSyncOps: () =>
     invoke<
       Array<{
@@ -147,6 +152,20 @@ export const api = {
     targetFolderId?: string | null;
     snoozeUntil?: number | null;
   }, spamScope = false) => invoke<void>("mutate_threads", { req, spamScope }),
+  markFolderRead: (params: {
+    accountId?: string | null;
+    folderRole: string;
+    folderId?: string | null;
+    hasAttachment: boolean;
+  }) =>
+    invoke<{ threadCount: number; messageIds: string[] }>("mark_folder_read", {
+      accountId: params.accountId ?? null,
+      folderRole: params.folderRole,
+      folderId: params.folderId ?? null,
+      hasAttachment: params.hasAttachment,
+    }),
+  restoreUnread: (messageIds: string[]) =>
+    invoke<void>("restore_unread", { messageIds }),
   syncAccount: (accountId?: string | null) =>
     invoke<number>("sync_account", { accountId: accountId ?? null }),
   searchMessages: (req: {
@@ -210,6 +229,9 @@ export const api = {
     invoke<string>("save_draft", { req, notify }),
   queueDelivery: (req: ComposeRequest, delaySeconds: number) =>
     invoke<string>("queue_delivery", { req, delaySeconds }),
+  openComposeWindow: (draft: ComposeDraft, title: string) =>
+    invoke<void>("open_compose_window", { draft, title }),
+  composeWindowDraft: () => invoke<ComposeDraft | null>("compose_window_draft"),
   editLocalDraft: (id: string, confirmUncertain = false) =>
     invoke<ComposeRequest | null>("edit_local_draft", { id, confirmUncertain }),
   onDelivery: (cb: (result: SendResponse) => void) =>
@@ -223,7 +245,11 @@ export const api = {
   prepareForwardAttachments: (messageId: string) =>
     invoke<ComposeRequest["attachments"]>("prepare_forward_attachments", { messageId }),
   saveAttachmentToDownloads: (attachmentId: string) =>
-    invoke<string>("save_attachment_to_downloads", { attachmentId }),
+    invoke<SavedFile>("save_attachment_to_downloads", { attachmentId }),
+  /** Shows saved files selected in Finder, Explorer or the desktop's file manager. */
+  revealFiles: (paths: string[]) => revealItemInDir(paths),
+  unsubscribeMessage: (messageId: string) =>
+    invoke<UnsubscribeOutcome>("unsubscribe_message", { messageId }),
   exportMessageEml: (messageId: string) =>
     invoke<string>("export_message_eml", { messageId }),
   getMessageRawSource: (messageId: string) =>

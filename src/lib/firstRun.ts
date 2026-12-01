@@ -1,8 +1,9 @@
 import { create } from "zustand";
 
-// What a newcomer still has ahead of them: the welcome scene, then the guided tour.
+// What a newcomer still has ahead of them: the welcome scene, then the guided tour. The tour
+// waits until their first own mailbox is in, so it shows their mail rather than samples.
 // Both are remembered on this computer, so each is shown once.
-export type FirstRunPhase = "intro" | "tour" | "done";
+export type FirstRunPhase = "intro" | "waiting" | "tour" | "done";
 
 const INTRO_KEY = "waftmail.firstRun.intro";
 const TOUR_KEY = "waftmail.firstRun.tour";
@@ -31,13 +32,19 @@ function initialPhase(): FirstRunPhase {
   // on every launch. Leave it out instead.
   if (intro === undefined || tour === undefined) return "done";
   if (!intro) return "intro";
-  return tour ? "done" : "tour";
+  return tour ? "done" : "waiting";
 }
 
 interface FirstRunState {
   phase: FirstRunPhase;
+  /** The welcome scene just ended; the window adds a mailbox next if there is none. */
+  askForAccount: boolean;
   /** The newcomer chose to enter from the welcome scene. */
   finishIntro: () => void;
+  /** The window has acted on `askForAccount`. */
+  accountAsked: () => void;
+  /** Their first own mailbox is in: time for the tour. */
+  startTour: () => void;
   finishTour: () => void;
   /** Shows the tour again on request. */
   replayTour: () => void;
@@ -45,9 +52,14 @@ interface FirstRunState {
 
 export const useFirstRun = create<FirstRunState>((set, get) => ({
   phase: initialPhase(),
+  askForAccount: false,
   finishIntro: () => {
     remember(INTRO_KEY);
-    if (get().phase === "intro") set({ phase: "tour" });
+    if (get().phase === "intro") set({ phase: "waiting", askForAccount: true });
+  },
+  accountAsked: () => set({ askForAccount: false }),
+  startTour: () => {
+    if (get().phase === "waiting") set({ phase: "tour" });
   },
   finishTour: () => {
     remember(TOUR_KEY);

@@ -164,6 +164,17 @@ export interface MessageDetail {
   localState?: string | null;
 }
 
+/** A copy saved in Downloads; `name` differs from the attachment when the name was taken. */
+export interface SavedFile {
+  path: string;
+  name: string;
+}
+
+export type UnsubscribeOutcome =
+  | { kind: "unsubscribed" }
+  | { kind: "openPage"; url: string; oneClickFailed: boolean }
+  | { kind: "composeMail"; to: string[]; subject: string; body: string };
+
 export interface MessageBody {
   htmlBody: string;
   textBody: string;
@@ -225,6 +236,23 @@ export interface ComposeRequest {
   attachments: ComposeAttachment[];
 }
 
+/** A message being written: what a compose window opens with. */
+export interface ComposeDraft {
+  attachments: ComposeAttachment[];
+  mode: "new" | "reply" | "replyAll" | "forward";
+  replyNotice?: string;
+  accountId: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  htmlBody: string;
+  inReplyTo?: string | null;
+  references?: string | null;
+  threadId?: string | null;
+  draftId?: string | null;
+}
+
 export interface SendResponse {
   outcome: "sent" | "uncertain" | "queued" | "failed";
   messageId?: string | null;
@@ -238,6 +266,8 @@ export interface SyncStatusPayload {
   pendingOpsCount: number;
   /** The detail describes paused actions that the user resolves in Settings > Accounts. */
   needsReview?: boolean;
+  /** The account stopped syncing until the user signs in again or enters a new password. */
+  needsReauth?: boolean;
 }
 
 export interface SyncDataChange {
@@ -248,7 +278,8 @@ export interface SyncDataChange {
 }
 
 export interface AppSettings {
-  language: UiLanguage;
+  /** Empty when nothing is saved yet; the first run then adopts the system language. */
+  language: UiLanguage | "";
   theme: "system" | "light" | "dark";
   listDensity: "card" | "list";
   shortcutPreset: "modern" | "gmail";
@@ -260,6 +291,23 @@ export interface AppSettings {
   archiveAfterReply: boolean;
   confirmBeforeTrash: boolean;
   textZoom: number;
+  /** Absent until the user changes an AI reply choice; the built-in choices apply until then. */
+  aiReply?: AiReplySettings | null;
+}
+
+/** A quick reply (what to say) or a tone (how to say it) offered when drafting with AI. */
+export interface AiReplyPreset {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface AiReplySettings {
+  quickReplies: AiReplyPreset[];
+  tones: AiReplyPreset[];
+  defaultTone: string;
+  /** Followed in every AI reply, e.g. how to sign off. */
+  guidance: string;
 }
 
 export interface TestConnectionResult {
@@ -302,7 +350,6 @@ export type FocusArea =
   | "list"
   | "detail"
   | "flow"
-  | "compose"
   | "command"
   | "settings"
   | "addAccount";
@@ -379,6 +426,9 @@ export interface AiReplyRequest {
   intent: string;
   tone: string;
   customInstruction: string;
+  intentPrompt?: string;
+  tonePrompt?: string;
+  guidance?: string;
 }
 
 export interface AiReplyResponse {
@@ -419,6 +469,7 @@ export type AutoTranslateMode = "manual" | "suggest" | "always";
 
 export interface TranslationConfig {
   provider: TranslationProvider | string;
+  /** Empty (or "auto") follows the interface language until the user picks one. */
   targetLanguage: string;
   autoTranslate: AutoTranslateMode | string;
   deeplEndpoint: string;

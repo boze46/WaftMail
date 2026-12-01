@@ -25,6 +25,7 @@ import {
 } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { loadDomainIcon, mailDomain, useDomainIcon } from "@/lib/domainIcon";
+import { PROVIDER_HELP_URLS } from "@/lib/passwordHelp";
 import type { AutoconfigResult, ProviderKind, ProviderPreset } from "@/types/mail";
 import { cn } from "@/lib/cn";
 
@@ -41,17 +42,6 @@ const SHORT_LABELS: Partial<Record<ProviderKind, { title: string; sub?: string }
   exmailQq: { title: "腾讯企业邮" },
   aliyunQiye: { title: "阿里企业邮" },
   feishu: { title: "飞书邮箱" },
-};
-
-const PROVIDER_HELP_URLS: Partial<Record<ProviderKind, string>> = {
-  icloud: "https://account.apple.com/account/manage",
-  qq: "https://wx.mail.qq.com/account",
-  netease163: "https://mail.163.com",
-  netease126: "https://mail.126.com",
-  fastmail: "https://app.fastmail.com/settings/security/integrations",
-  yahoo: "https://login.yahoo.com/account/security",
-  zoho: "https://www.zoho.com/mail/help/imap-access.html",
-  exmailQq: "https://exmail.qq.com",
 };
 
 function GmailAppPasswordGuide() {

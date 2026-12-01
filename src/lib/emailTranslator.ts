@@ -1,4 +1,5 @@
 import { getUiLanguage, uiText } from "@/i18n";
+import type { UiLanguage } from "@/i18n/languages";
 export interface TranslationLanguageOption {
   code: string;
   label: string;
@@ -25,12 +26,28 @@ export const TRANSLATION_LANGUAGES: TranslationLanguageOption[] = [
   { code: "ca", label: "Català（加泰罗尼亚语）", shortLabel: "加泰" },
 ];
 
+/** The translation language that matches an interface language. */
+export function interfaceTranslationTarget(language: UiLanguage): string {
+  return language === "zh-Hant" ? "zh-TW" : language;
+}
+
+/** The chosen target, or the interface language while none is chosen (empty or "auto"). */
+export function resolveTranslationTarget(
+  target: string | null | undefined,
+  language: UiLanguage
+): string {
+  const chosen = target?.trim();
+  return chosen && chosen !== "auto" ? chosen : interfaceTranslationTarget(language);
+}
+
 export function languageLabel(code?: string | null): string {
   if (!code) return uiText("外语");
   const locale = getUiLanguage();
   if (locale !== "zh-CN") {
     try {
-      return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code;
+      // Name the Chinese targets by script ("Traditional Chinese"), not by region.
+      const tag = code === "zh-CN" ? "zh-Hans" : code === "zh-TW" ? "zh-Hant" : code;
+      return new Intl.DisplayNames([locale], { type: "language" }).of(tag) ?? code;
     } catch {
       return code;
     }
