@@ -1,5 +1,5 @@
 import { uiText, useUiLanguage } from "@/i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
 import * as ContextMenu from "@radix-ui/react-context-menu";
@@ -26,13 +26,14 @@ import {
   ListTodo,
 } from "lucide-react";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
-import { ProviderIcon } from "@/components/ProviderIcon";
+import { AccountIcon } from "@/components/ProviderIcon";
 import { PressButton } from "@/components/motion/PressButton";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { DesktopUpdateCard } from "@/components/DesktopUpdateCard";
 import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { EASE_APPLE, SPRING_GENTLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
+import { loadDomainIcon } from "@/lib/domainIcon";
 import { cn } from "@/lib/cn";
 import { toast } from "sonner";
 
@@ -99,6 +100,18 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
   );
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+
+  // Load website icons for custom-domain accounts up front, so the account menu opens
+  // with them already in place.
+  const customDomainEmails = accounts
+    .filter((account) => account.provider === "customImap")
+    .map((account) => account.email)
+    .join("\n");
+  useEffect(() => {
+    for (const email of customDomainEmails.split("\n")) {
+      if (email) void loadDomainIcon(email);
+    }
+  }, [customDomainEmails]);
 
   const countForRole = (role: string) =>
     folders
@@ -190,7 +203,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
             >
               <span className="w-5 h-5 shrink-0 flex items-center justify-center">
                 {currentAccount ? (
-                  <ProviderIcon provider={currentAccount.provider} size={17} />
+                  <AccountIcon account={currentAccount} size={17} />
                 ) : (
                   <Layers className="w-[16px] h-[16px] text-[var(--waftmail-ink-2)]" />
                 )}
@@ -268,7 +281,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                       activeAccountId === acc.id && "bg-[var(--waftmail-wash)]"
                     )}
                   >
-                    <ProviderIcon provider={acc.provider} size={16} />
+                    <AccountIcon account={acc} size={16} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-[12.5px] font-medium text-[var(--waftmail-ink)]">

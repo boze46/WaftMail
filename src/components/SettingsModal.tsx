@@ -26,7 +26,7 @@ import {
 import { toast } from "sonner";
 import { type SettingsTab, useWaftmailSelect } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
-import { ProviderIcon } from "@/components/ProviderIcon";
+import { AccountIcon } from "@/components/ProviderIcon";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
@@ -1383,10 +1383,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-3 min-w-0">
                                     <span className="w-8 h-8 rounded-[9px] bg-[var(--waftmail-settings-bg)] border border-[var(--waftmail-border-subtle)] flex items-center justify-center shrink-0">
-                                      <ProviderIcon
-                                        provider={acc.provider}
-                                        size={19}
-                                      />
+                                      <AccountIcon account={acc} size={19} />
                                     </span>
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5">

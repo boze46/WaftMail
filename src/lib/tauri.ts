@@ -49,6 +49,7 @@ export const api = {
   listProviderPresets: () => invoke<ProviderPreset[]>("list_provider_presets"),
   discoverAutoconfig: (email: string) =>
     invoke<AutoconfigResult>("discover_email_autoconfig", { email }),
+  getDomainIcon: (domain: string) => invoke<string | null>("get_domain_icon", { domain }),
   testImapConnection: (
     serverConfig: ServerConfig,
     email: string,

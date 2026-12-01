@@ -28,7 +28,7 @@ impl async_imap::Authenticator for XOAuth2Auth {
     }
 }
 
-fn build_tls_connector() -> Result<TlsConnector, String> {
+pub(crate) fn build_tls_connector() -> Result<TlsConnector, String> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let provider = Arc::new(rustls::crypto::ring::default_provider());

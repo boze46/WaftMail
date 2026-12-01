@@ -5946,7 +5946,7 @@ dependencies = [
 
 [[package]]
 name = "waftmail"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-imap",
  "base64 0.22.1",
@@ -5954,6 +5954,7 @@ dependencies = [
  "dirs",
  "dom_query 0.30.0",
  "futures",
+ "ico",
  "idna",
  "imap-proto",
  "keyring",
@@ -5961,6 +5962,7 @@ dependencies = [
  "mail-auth",
  "mail-parser",
  "once_cell",
+ "png",
  "psl",
  "regex",
  "reqwest 0.12.28",

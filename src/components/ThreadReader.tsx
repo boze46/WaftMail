@@ -46,7 +46,7 @@ import {
   SandboxedEmailFrame,
   type EmailTranslationState,
 } from "@/components/SandboxedEmailFrame";
-import { ProviderIcon } from "@/components/ProviderIcon";
+import { AccountIcon } from "@/components/ProviderIcon";
 import { SecurityCard } from "@/components/SecurityCard";
 import { AiReplyPopover } from "@/components/AiReplyPopover";
 import { getAvatarStyle } from "@/lib/avatarPalette";
@@ -276,7 +276,7 @@ function MessageBodyBlock({
               {flatAccountEmail && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--waftmail-wash)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-ink-3)]">
                   {flatAccount && (
-                    <ProviderIcon provider={flatAccount.provider} size={11} />
+                    <AccountIcon account={flatAccount} size={11} />
                   )}
                   <span>{flatAccountEmail}</span>
                 </span>
@@ -1358,7 +1358,7 @@ export const ThreadReader = memo(function ThreadReader({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]">
                       {account && (
-                        <ProviderIcon provider={account.provider} size={12} />
+                        <AccountIcon account={account} size={12} />
                       )}
                       <span>{summary.accountEmail}</span>
                     </span>

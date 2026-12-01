@@ -515,9 +515,10 @@ pub struct TestConnectionResult {
     pub capabilities: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoconfigResult {
+    /// An IMAP server was verified or published for the domain.
     pub found: bool,
     pub imap_host: String,
     pub imap_port: u16,
@@ -525,7 +526,25 @@ pub struct AutoconfigResult {
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_tls: String,
+    /// "builtin", "autoconfig", "dns", "mx", "probe", "hint", "mx-guess", "pop3",
+    /// "untrusted", "heuristic" or "invalid-domain".
     pub source: String,
+    /// The server greeted as IMAP with a valid certificate during detection.
+    pub imap_verified: bool,
+    pub smtp_verified: bool,
+    /// The domain answers POP3 but no IMAP server could be found.
+    pub pop3_only: bool,
+    pub pop3_host: Option<String>,
+    pub pop3_port: Option<u16>,
+    /// The sign-in option whose servers these are, when there is one.
+    pub provider: Option<ProviderKind>,
+    /// The server expects the client to identify itself with the IMAP ID command.
+    pub needs_imap_id: bool,
+    /// An IMAP server answered but cannot be used safely: "certificate" when its
+    /// certificate cannot be trusted, "outdated" when it only offers obsolete encryption.
+    pub tls_problem: Option<String>,
+    /// The mailbox is hosted by a service without IMAP access ("proton", "tuta").
+    pub unsupported: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

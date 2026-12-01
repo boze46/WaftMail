@@ -31,7 +31,7 @@ import {
 import { toast } from "sonner";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
-import { ProviderIcon } from "@/components/ProviderIcon";
+import { AccountIcon } from "@/components/ProviderIcon";
 import { EASE_APPLE, SPRING_GENTLE, TRANSITION_FAST } from "@/lib/motion";
 import { confirmMailAction } from "@/lib/mailConfirmation";
 import { api } from "@/lib/tauri";
@@ -547,7 +547,7 @@ export function ComposeModal({ saveBeforeRestart }: { saveBeforeRestart?: Ref<()
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       {activeAccount && (
-                        <ProviderIcon provider={activeAccount.provider} size={14} />
+                        <AccountIcon account={activeAccount} size={14} />
                       )}
                       <span className="truncate text-[var(--waftmail-ink)]">
                         {activeAccount
@@ -574,7 +574,7 @@ export function ComposeModal({ saveBeforeRestart }: { saveBeforeRestart?: Ref<()
                         }}
                         className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--waftmail-wash)] cursor-default"
                       >
-                        <ProviderIcon provider={a.provider} size={15} />
+                        <AccountIcon account={a} size={15} />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[12px] font-medium text-[var(--waftmail-ink)]">
                             {a.displayName}

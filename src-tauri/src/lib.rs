@@ -94,6 +94,7 @@ pub fn run() {
                 }
             };
             mail::files::set_staging_dir(data_dir.join("staged-attachments"));
+            providers::domain_icon::set_cache_dir(data_dir.join("domain-icons"));
             // Some time after launch, drop staged attachment files nothing refers to any more.
             let sweep_db = db.clone();
             tauri::async_runtime::spawn(async move {
@@ -205,6 +206,7 @@ pub fn run() {
             desktop_update::release_desktop_update,
             commands::list_provider_presets,
             commands::discover_email_autoconfig,
+            commands::get_domain_icon,
             commands::test_imap_connection,
             commands::add_password_account,
             commands::start_oauth_account,

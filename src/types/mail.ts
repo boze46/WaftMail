@@ -276,7 +276,26 @@ export interface AutoconfigResult {
   smtpHost: string;
   smtpPort: number;
   smtpTls: string;
+  /** "builtin" | "autoconfig" | "dns" | "mx" | "probe" | "pop3" | "heuristic" | "invalid-domain" */
   source: string;
+  /** The IMAP server answered with a valid certificate during detection. */
+  imapVerified: boolean;
+  smtpVerified: boolean;
+  /** The domain answers POP3 but offers no IMAP server. */
+  pop3Only: boolean;
+  pop3Host?: string | null;
+  pop3Port?: number | null;
+  /** The sign-in option whose servers these are, when there is one. */
+  provider?: ProviderKind | null;
+  /** The server expects the IMAP ID command (NetEase, Tencent). */
+  needsImapId: boolean;
+  /**
+   * An IMAP server answered but cannot be used safely: "certificate" when its certificate
+   * cannot be trusted, "outdated" when it only offers obsolete encryption.
+   */
+  tlsProblem?: "certificate" | "outdated" | null;
+  /** Hosted by a service without IMAP access: "proton" | "tuta". */
+  unsupported?: string | null;
 }
 
 export type FocusArea =

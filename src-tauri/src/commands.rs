@@ -16,7 +16,9 @@ use crate::models::{
     TranslateSegmentsResponse, TranslationConfig, TranslationTestResult,
 };
 use crate::translate;
-use crate::providers::presets::{all_presets, capabilities_for, discover_autoconfig};
+use crate::providers::discovery::discover_autoconfig;
+use crate::providers::domain_icon;
+use crate::providers::presets::{all_presets, capabilities_for};
 use crate::security;
 use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -35,6 +37,12 @@ pub fn list_provider_presets() -> Vec<ProviderPreset> {
 #[tauri::command]
 pub async fn discover_email_autoconfig(email: String) -> AutoconfigResult {
     discover_autoconfig(&email).await
+}
+
+/// The website icon of a custom mail domain as a PNG data URL, or `None` when it has none.
+#[tauri::command]
+pub async fn get_domain_icon(domain: String) -> Option<String> {
+    domain_icon::domain_icon(&domain).await
 }
 
 #[tauri::command]

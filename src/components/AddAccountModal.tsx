@@ -17,13 +17,14 @@ import { toast } from "sonner";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
 import { ModalDialog } from "@/components/ModalDialog";
-import { ProviderIcon } from "@/components/ProviderIcon";
+import { DomainIcon, ProviderIcon } from "@/components/ProviderIcon";
 import {
   EASE_APPLE,
   SPRING_SNAPPY,
 } from "@/lib/motion";
 import { api } from "@/lib/tauri";
-import type { ProviderKind, ProviderPreset } from "@/types/mail";
+import { loadDomainIcon, mailDomain, useDomainIcon } from "@/lib/domainIcon";
+import type { AutoconfigResult, ProviderKind, ProviderPreset } from "@/types/mail";
 import { cn } from "@/lib/cn";
 
 const SHORT_LABELS: Partial<Record<ProviderKind, { title: string; sub?: string }>> = {
@@ -100,6 +101,9 @@ export function AddAccountModal() {
   const [color, setColor] = useState("#0088FF");
   const [testing, setTesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const [detection, setDetection] = useState<{ email: string; result: AutoconfigResult } | null>(null);
+  const detectedIcon = useDomainIcon(detection?.email);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -117,6 +121,8 @@ export function AddAccountModal() {
       setTesting(false);
       setSubmitting(false);
       setTestResult(null);
+      setDetecting(false);
+      setDetection(null);
     }
   }, [addAccountOpen]);
 
@@ -158,6 +164,7 @@ export function AddAccountModal() {
     setShowAdvanced(p.id === "customImap");
     setColor(p.accentColor);
     setTestResult(null);
+    setDetection(null);
   };
 
   const chooseZohoServer = (server: string) => {
@@ -178,20 +185,119 @@ export function AddAccountModal() {
   };
 
   const handleAutoconfig = async () => {
-    if (!email.includes("@")) return;
-    const res = await api.discoverAutoconfig(email);
-    setImapHost(res.imapHost);
-    setImapPort(res.imapPort);
-    setImapTls(res.imapTls);
-    setSmtpHost(res.smtpHost);
-    setSmtpPort(res.smtpPort);
-    setSmtpTls(res.smtpTls);
-    toast.success(
-      res.found
-        ? uiText("已自动发现 {0} 配置 ({1})", res.imapHost, res.source)
-        : uiText("未发现公开 Autoconfig，已填入常规猜测地址")
-    );
+    const address = email.trim();
+    if (!mailDomain(address) || detecting) return;
+    setDetecting(true);
+    setTestResult(null);
+    // The website icon loads alongside detection and appears in the header when ready.
+    void loadDomainIcon(address);
+    try {
+      const res = await api.discoverAutoconfig(address);
+      setImapHost(res.imapHost);
+      setImapPort(res.imapPort);
+      setImapTls(res.imapTls);
+      setSmtpHost(res.smtpHost);
+      setSmtpPort(res.smtpPort);
+      setSmtpTls(res.smtpTls);
+      setNeedsImapId(res.needsImapId);
+      setDetection({ email: address, result: res });
+      if (!res.imapVerified || !res.smtpVerified) setShowAdvanced(true);
+    } catch (e) {
+      toast.error(uiDiagnostic(e));
+    } finally {
+      setDetecting(false);
+    }
   };
+
+  // Describe the detection only while the fields still hold what it filled in.
+  const detected =
+    detection &&
+    detection.email === email.trim() &&
+    detection.result.imapHost === imapHost &&
+    detection.result.imapPort === imapPort &&
+    detection.result.smtpHost === smtpHost &&
+    detection.result.smtpPort === smtpPort
+      ? detection.result
+      : null;
+  const detectionNotice = (() => {
+    if (!detected) return null;
+    const domain = mailDomain(detection?.email) ?? "";
+    if (detected.unsupported === "proton") {
+      return {
+        tone: "warning" as const,
+        text: uiText("{0} 的邮箱由 Proton Mail 托管，它不直接提供 IMAP。请先安装 Proton Mail Bridge，再填写 Bridge 给出的地址和密码。", domain),
+      };
+    }
+    if (detected.unsupported === "tuta") {
+      return {
+        tone: "warning" as const,
+        text: uiText("{0} 的邮箱由 Tuta 托管，Tuta 不支持 IMAP，暂时无法在 Waft 中添加。", domain),
+      };
+    }
+    if (detected.tlsProblem === "certificate") {
+      return {
+        tone: "warning" as const,
+        text: uiText(
+          "{0} 回应了 IMAP，但它的证书无法验证（可能是自签名或已过期），Waft 无法安全连接。请联系邮箱管理员更换证书。",
+          `${detected.imapHost}:${detected.imapPort}`,
+        ),
+      };
+    }
+    if (detected.tlsProblem === "outdated") {
+      return {
+        tone: "warning" as const,
+        text: uiText(
+          "{0} 回应了 IMAP，但只支持过时的加密方式，Waft 无法安全连接。请联系邮箱管理员升级服务器的 TLS 设置。",
+          `${detected.imapHost}:${detected.imapPort}`,
+        ),
+      };
+    }
+    if (detected.pop3Only) {
+      return {
+        tone: "warning" as const,
+        text: uiText(
+          "{0} 只开放了 POP3 收信（{1}），Waft 目前只支持 IMAP。请联系邮箱管理员开启 IMAP 后再添加。",
+          domain,
+          `${detected.pop3Host}:${detected.pop3Port}`,
+        ),
+      };
+    }
+    const imap = `${detected.imapHost}:${detected.imapPort}`;
+    const smtp = `${detected.smtpHost}:${detected.smtpPort}`;
+    if (detected.imapVerified && detected.smtpVerified) {
+      return {
+        tone: "success" as const,
+        text: detected.source === "hint"
+          ? uiText("根据域名的 DNS 记录推断，并已确认能连上：收信 {0}，发信 {1}", imap, smtp)
+          : uiText("已确认能连上：收信 {0}，发信 {1}", imap, smtp),
+      };
+    }
+    if (detected.imapVerified) {
+      return {
+        tone: "warning" as const,
+        text: uiText("已确认收信 {0}；发信服务器 {1} 没有连上，请向邮箱管理员核对", imap, smtp),
+      };
+    }
+    if (detected.source === "builtin") {
+      return { tone: "success" as const, text: uiText("已填入 {0} 的服务器设置", domain) };
+    }
+    if (detected.found) {
+      return {
+        tone: "neutral" as const,
+        text: uiText("已找到 {0} 公布的服务器设置，但暂时连不上，请检查网络后测试连接", domain),
+      };
+    }
+    return {
+      tone: "neutral" as const,
+      text: uiText("没有找到能连上的服务器，已填入常见地址，请向邮箱管理员确认"),
+    };
+  })();
+  // Microsoft 365 and Google Workspace usually turn password sign-in off, so offer their
+  // browser sign-in instead.
+  const browserSignIn =
+    detected && (detected.provider === "outlook" || detected.provider === "gmail")
+      ? presets.find((p) => p.id === detected.provider) ?? null
+      : null;
 
   const handleTest = async () => {
     setTesting(true);
@@ -294,7 +400,11 @@ export function AddAccountModal() {
                     <PressButton size="icon" tooltip={uiText("返回服务商列表")} onClick={goBack}>
                       <ArrowLeft className="w-4 h-4" />
                     </PressButton>
-                    <ProviderIcon provider={selectedPreset.id} size={20} />
+                    {selectedPreset.id === "customImap" && detectedIcon && detection ? (
+                      <DomainIcon email={detection.email} size={20} />
+                    ) : (
+                      <ProviderIcon provider={selectedPreset.id} size={20} />
+                    )}
                     <h3 className="text-[14px] font-semibold text-[var(--waftmail-ink)] truncate">
                       {uiText("连接 {0}", uiText(selectedPreset.name))}
                     </h3>
@@ -403,7 +513,7 @@ export function AddAccountModal() {
                               {uiText(customPreset.name)}
                             </div>
                             <div className="text-[11px] text-[var(--waftmail-ink-3)]">
-                              {uiText("支持 Autoconfig 与企业域 MX 自动发现")}
+                              {uiText("自动查找服务器，并实际连接确认收发地址")}
                             </div>
                           </div>
                         </span>
@@ -575,13 +685,53 @@ export function AddAccountModal() {
                               <PressButton
                                 variant="subtle"
                                 size="md"
+                                disabled={detecting || !mailDomain(email)}
                                 onClick={() => void handleAutoconfig()}
                               >
-                                <Sparkles className="w-3.5 h-3.5" />
-                                <span>{uiText("探测")}</span>
+                                {detecting ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                )}
+                                <span>{detecting ? uiText("探测中…") : uiText("探测")}</span>
                               </PressButton>
                             )}
                           </div>
+                          {selectedPreset.id === "customImap" && detectionNotice && (
+                            <p
+                              role="status"
+                              className={cn(
+                                "mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-[1.45]",
+                                detectionNotice.tone === "success" && "text-[var(--waftmail-green)]",
+                                detectionNotice.tone === "warning" && "text-[var(--waftmail-amber)]",
+                                detectionNotice.tone === "neutral" && "text-[var(--waftmail-ink-3)]",
+                              )}
+                            >
+                              {detectionNotice.tone === "success" ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 mt-px shrink-0" />
+                              ) : (
+                                <AlertCircle className="w-3.5 h-3.5 mt-px shrink-0" />
+                              )}
+                              <span className="min-w-0 break-words">{detectionNotice.text}</span>
+                            </p>
+                          )}
+                          {selectedPreset.id === "customImap" && browserSignIn && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] leading-[1.45] text-[var(--waftmail-ink-2)]">
+                              <span>
+                                {browserSignIn.id === "outlook"
+                                  ? uiText("{0} 的邮箱由 Microsoft 365 托管，通常需要用浏览器登录。", mailDomain(detection?.email) ?? "")
+                                  : uiText("{0} 的邮箱由 Google Workspace 托管，建议用浏览器登录。", mailDomain(detection?.email) ?? "")}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => choosePreset(browserSignIn)}
+                                className="inline-flex items-center gap-1 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
+                              >
+                                <ProviderIcon provider={browserSignIn.id} size={13} />
+                                <span>{uiText("改用 {0} 登录", uiText(browserSignIn.name))}</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         <div>
