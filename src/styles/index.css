@@ -174,8 +174,12 @@ body,
 }
 
 :root[data-window-platform="windows"],
-:root[data-window-platform="windows"] :is(body, #root, [data-tauri-drag-region].waftmail-glass) {
+:root[data-window-platform="windows"] :is(body, #root, [data-tauri-drag-region]) {
   background-color: var(--waftmail-window-surface);
+}
+
+:root[data-window-platform="windows"] [data-tauri-drag-region] {
+  transition-property: border-color;
 }
 
 :root[data-window-platform="windows"] [data-tauri-drag-region].waftmail-glass {
