@@ -29,7 +29,11 @@
 | Windows x64 | 下载 `*_x64-setup.exe`。发布说明会标明签名状态。 |
 | Linux x64 | Ubuntu 或 Debian 用户可安装 `.deb`，也可为 `.AppImage` 添加执行权限后运行。 |
 
-Gmail 和 Outlook 支持浏览器 OAuth 登录。如果构建没有预设 Client ID，可在添加账号的高级设置中填写自己的 Client ID。其他邮箱可以通过 IMAP/SMTP 连接，服务器地址、端口和应用专用密码以邮箱服务商的设置为准。Linux 登录需要桌面会话提供可用的 Secret Service，例如 GNOME Keyring。
+- **Gmail**。在 Waft 里选择「添加邮箱 → Gmail」。先[开启 Google 两步验证](https://myaccount.google.com/signinoptions/two-step-verification)，再[创建应用专用密码](https://myaccount.google.com/apppasswords)，应用名称填 `Waft`。回到 Waft，填入邮箱地址和生成的 16 位密码。部分工作或学校账号，以及启用了高级保护的账号，可能无法创建应用专用密码。 [Google 应用专用密码帮助](https://support.google.com/accounts/answer/185833?hl=zh-Hans)
+- **Outlook**。选择「Outlook → 继续使用 Microsoft 登录」，在浏览器完成授权。工作或学校账号可能需要管理员批准。
+- **其他邮箱**。按照邮箱服务商的要求填写 IMAP/SMTP 配置和应用专用密码。
+
+Linux 登录需要桌面会话提供可用的 Secret Service，例如 GNOME Keyring。
 
 ## 数据与隐私
 

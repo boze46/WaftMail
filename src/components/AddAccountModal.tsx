@@ -11,6 +11,8 @@ import {
   ChevronRight,
   ChevronDown,
   ExternalLink,
+  Eye,
+  EyeOff,
   Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -20,7 +22,6 @@ import { ModalDialog } from "@/components/ModalDialog";
 import { DomainIcon, ProviderIcon } from "@/components/ProviderIcon";
 import {
   EASE_APPLE,
-  SPRING_SNAPPY,
 } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { loadDomainIcon, mailDomain, useDomainIcon } from "@/lib/domainIcon";
@@ -28,7 +29,7 @@ import type { AutoconfigResult, ProviderKind, ProviderPreset } from "@/types/mai
 import { cn } from "@/lib/cn";
 
 const SHORT_LABELS: Partial<Record<ProviderKind, { title: string; sub?: string }>> = {
-  gmail: { title: "Gmail", sub: "Google Workspace" },
+  gmail: { title: "Gmail", sub: "应用专用密码" },
   outlook: { title: "Outlook", sub: "Microsoft 365" },
   icloud: { title: "iCloud" },
   qq: { title: "QQ 邮箱" },
@@ -43,7 +44,6 @@ const SHORT_LABELS: Partial<Record<ProviderKind, { title: string; sub?: string }
 };
 
 const PROVIDER_HELP_URLS: Partial<Record<ProviderKind, string>> = {
-  gmail: "https://myaccount.google.com/apppasswords",
   icloud: "https://account.apple.com/account/manage",
   qq: "https://wx.mail.qq.com/account",
   netease163: "https://mail.163.com",
@@ -53,6 +53,35 @@ const PROVIDER_HELP_URLS: Partial<Record<ProviderKind, string>> = {
   zoho: "https://www.zoho.com/mail/help/imap-access.html",
   exmailQq: "https://exmail.qq.com",
 };
+
+function GmailAppPasswordGuide() {
+  const steps = [
+    { title: uiText("开启两步验证"), url: "https://myaccount.google.com/signinoptions/two-step-verification" },
+    { title: uiText("创建应用专用密码"), url: "https://myaccount.google.com/apppasswords" },
+  ];
+
+  return (
+    <aside className="rounded-xl bg-[var(--waftmail-wash)] p-4 text-[12px] leading-relaxed text-[var(--waftmail-ink-2)]">
+      <h4 className="font-semibold text-[var(--waftmail-ink)]">{uiText("如何获取应用专用密码？")}</h4>
+      <ol className="mt-2 list-decimal space-y-2 pl-4">
+        {steps.map(({ title, url }) => (
+          <li key={url}>
+            <button
+              type="button"
+              onClick={() => void api.openExternalUrl(url).catch((error) => toast.error(uiDiagnostic(error)))}
+              className="inline-flex items-center gap-1 text-left font-medium text-[var(--waftmail-accent-text)] hover:underline"
+            >
+              {title}
+              <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+            </button>
+          </li>
+        ))}
+      </ol>
+      <p className="mt-3">{uiText("在 Google 页面输入应用名称 Waft 并生成密码，再把 16 位密码粘贴到这里。")}</p>
+      <p className="mt-2 text-[var(--waftmail-ink-3)]">{uiText("某些工作或学校账号及启用高级保护的账号可能无法创建应用专用密码。")}</p>
+    </aside>
+  );
+}
 
 const stepVariants: Variants = {
   enter: (dir: number) => ({
@@ -84,11 +113,9 @@ export function AddAccountModal() {
     null
   );
   const [stepDir, setStepDir] = useState<1 | -1>(1);
-  const [authTab, setAuthTab] = useState<"password" | "oauth">("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [oauthClientId, setOauthClientId] = useState("");
-  const [showOAuthAdvanced, setShowOAuthAdvanced] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [zohoServer, setZohoServer] = useState("standard");
   const [imapHost, setImapHost] = useState("");
   const [imapPort, setImapPort] = useState(993);
@@ -115,8 +142,7 @@ export function AddAccountModal() {
       setStepDir(1);
       setEmail("");
       setPassword("");
-      setOauthClientId("");
-      setShowOAuthAdvanced(false);
+      setShowPassword(false);
       setShowAdvanced(false);
       setTesting(false);
       setSubmitting(false);
@@ -141,18 +167,30 @@ export function AddAccountModal() {
     );
   }, [email, selectedPreset?.id]);
 
-  const oauthPresets = presets.filter((p) => p.authMethod === "oauth");
-  const gridPresets = presets.filter(
-    (p) => p.authMethod !== "oauth" && p.id !== "customImap"
-  );
+  const featuredPresets = presets.filter((p) => p.id === "gmail" || p.id === "outlook");
+  const gridPresets = presets.filter((p) => p.id !== "customImap" && !featuredPresets.includes(p));
   const customPreset = presets.find((p) => p.id === "customImap") ?? null;
+  const isOutlook = selectedPreset?.id === "outlook";
+  const isGmail = selectedPreset?.id === "gmail";
+  const connectionPassword = isGmail ? password.replace(/\s/g, "") : password.trim();
+  const passwordServerConfig = {
+    imapHost: isGmail ? selectedPreset.imapHost : imapHost.trim(),
+    imapPort: isGmail ? selectedPreset.imapPort : imapPort,
+    imapTls: isGmail ? selectedPreset.imapTls : imapTls,
+    smtpHost: isGmail ? selectedPreset.smtpHost : smtpHost.trim(),
+    smtpPort: isGmail ? selectedPreset.smtpPort : smtpPort,
+    smtpTls: isGmail ? selectedPreset.smtpTls : smtpTls,
+    needsImapId: isGmail ? selectedPreset.needsImapId : needsImapId,
+    oauthClientId: null,
+  };
+  const canAddPassword = !submitting && !testing && email.trim() && connectionPassword
+    && passwordServerConfig.imapHost && passwordServerConfig.smtpHost;
 
   const choosePreset = (p: ProviderPreset) => {
     setStepDir(1);
     setSelectedPreset(p);
-    setAuthTab(p.authMethod === "oauth" && (p.id !== "gmail" || p.oauthConfigured) ? "oauth" : "password");
-    setOauthClientId("");
-    setShowOAuthAdvanced(!p.oauthConfigured);
+    setPassword("");
+    setShowPassword(false);
     setZohoServer("standard");
     setImapHost(p.imapHost);
     setImapPort(p.imapPort);
@@ -292,9 +330,7 @@ export function AddAccountModal() {
       text: uiText("没有找到能连上的服务器，已填入常见地址，请向邮箱管理员确认"),
     };
   })();
-  // Microsoft 365 and Google Workspace usually turn password sign-in off, so offer their
-  // browser sign-in instead.
-  const browserSignIn =
+  const detectedPreset =
     detected && (detected.provider === "outlook" || detected.provider === "gmail")
       ? presets.find((p) => p.id === detected.provider) ?? null
       : null;
@@ -304,18 +340,9 @@ export function AddAccountModal() {
     setTestResult(null);
     try {
       const res = await api.testImapConnection(
-        {
-          imapHost,
-          imapPort,
-          imapTls,
-          smtpHost,
-          smtpPort,
-          smtpTls,
-          needsImapId,
-          oauthClientId: null,
-        },
+        passwordServerConfig,
         email,
-        password
+        connectionPassword
       );
       setTestResult({ ok: res.ok, message: res.message });
     } catch (e) {
@@ -326,27 +353,17 @@ export function AddAccountModal() {
   };
 
   const handleAddPassword = async () => {
-    if (!selectedPreset) return;
+    if (!selectedPreset || isOutlook || !canAddPassword) return;
     setSubmitting(true);
     setTestResult(null);
     const trimmedEmail = email.trim();
-    const trimmedPassword = password.trim();
     try {
       await api.addPasswordAccount({
         provider: selectedPreset.id,
         email: trimmedEmail,
-        password: trimmedPassword,
+        password: connectionPassword,
         color,
-        serverConfig: {
-          imapHost: imapHost.trim(),
-          imapPort,
-          imapTls,
-          smtpHost: smtpHost.trim(),
-          smtpPort,
-          smtpTls,
-          needsImapId,
-          oauthClientId: null,
-        },
+        serverConfig: passwordServerConfig,
       });
       await refreshAll();
       toast.success(uiText("已添加邮箱 {0}，正在后台同步", trimmedEmail));
@@ -364,15 +381,10 @@ export function AddAccountModal() {
   };
 
   const handleOAuth = async () => {
-    if (!selectedPreset) return;
-    if (!selectedPreset.oauthConfigured && !oauthClientId.trim()) return;
+    if (selectedPreset?.id !== "outlook" || !selectedPreset.oauthConfigured || submitting) return;
     setSubmitting(true);
     try {
-      const acc = await api.startOAuthAccount(
-        selectedPreset.id,
-        oauthClientId.trim(),
-        color
-      );
+      const acc = await api.startOAuthAccount(selectedPreset.id, color);
       await refreshAll();
       toast.success(uiText("OAuth2 授权成功：{0}", acc.email));
       setAddAccountOpen(false);
@@ -390,7 +402,10 @@ export function AddAccountModal() {
       onOpenChange={setAddAccountOpen}
       label={selectedPreset ? uiText("连接 {0}", uiText(selectedPreset.name)) : uiText("添加邮箱账号")}
       backdropClassName="z-[225] bg-black/35"
-      panelClassName="w-full max-w-[540px] max-h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-modal-bg)] shadow-[var(--waftmail-modal-shadow)]"
+      panelClassName={cn(
+        "w-full max-h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-modal-bg)] shadow-[var(--waftmail-modal-shadow)]",
+        isGmail ? "max-w-[720px]" : "max-w-[540px]",
+      )}
     >
             {/* Modal Header */}
             <div className="h-12 px-4 flex items-center justify-between border-b border-[var(--waftmail-border-subtle)] shrink-0">
@@ -440,13 +455,9 @@ export function AddAccountModal() {
                       {uiText("选择邮箱服务商，密码与令牌由本机系统加密保存")}
                     </p>
 
-                    {/* Side-by-Side Raised OAuth Quick Login Cards */}
                     <div className="space-y-2">
-                      <div className="text-[11px] font-medium text-[var(--waftmail-ink-3)]">
-                        {uiText("快速授权登录")}
-                      </div>
                       <div className="grid grid-cols-2 gap-2.5">
-                        {oauthPresets.map((p) => {
+                        {featuredPresets.map((p) => {
                           const meta = SHORT_LABELS[p.id];
                           return (
                             <button
@@ -464,7 +475,7 @@ export function AddAccountModal() {
                                     {uiText(meta?.title ?? p.name)}
                                   </span>
                                   <span className="block text-[11px] text-[var(--waftmail-ink-3)] mt-0.5 truncate">
-                                    {meta?.sub ?? "OAuth 2.0"}
+                                    {meta?.sub ? uiText(meta.sub) : "OAuth 2.0"}
                                   </span>
                                 </span>
                               </span>
@@ -529,13 +540,13 @@ export function AddAccountModal() {
                     initial="enter"
                     animate="center"
                     exit="exit"
-                    className="space-y-4 text-[13px]"
+                    className={cn("grid items-start gap-4 text-[13px]", isGmail && "sm:grid-cols-[minmax(0,1fr)_220px]")}
                   >
-                    <div className="rounded-xl bg-[var(--waftmail-wash)] px-3.5 py-2.5 text-[12px] text-[var(--waftmail-ink-2)] flex items-start gap-2.5 leading-relaxed">
+                    <div className="col-span-full rounded-xl bg-[var(--waftmail-wash)] px-3.5 py-2.5 text-[12px] text-[var(--waftmail-ink-2)] flex items-start gap-2.5 leading-relaxed">
                       <Shield className="w-4 h-4 text-[var(--waftmail-accent)] shrink-0 mt-0.5" />
                       <div className="flex-1 space-y-1">
                         <div>{uiText(selectedPreset.authHint)}</div>
-                        {PROVIDER_HELP_URLS[selectedPreset.id] && (selectedPreset.id !== "gmail" || authTab === "password") && (
+                        {PROVIDER_HELP_URLS[selectedPreset.id] && (
                           <button
                             type="button"
                             onClick={() =>
@@ -552,82 +563,18 @@ export function AddAccountModal() {
                       </div>
                     </div>
 
-                    {selectedPreset.id === "gmail" && (
-                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--waftmail-wash)] p-0.5">
-                        {(
-                          [
-                            { id: "oauth", label: uiText("OAuth2 浏览器授权 (PKCE)") },
-                            { id: "password", label: uiText("应用专用密码 (IMAP)") },
-                          ] as const
-                        ).map((t) => {
-                          const active = authTab === t.id;
-                          return (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() => setAuthTab(t.id)}
-                              className={cn(
-                                "relative z-10 h-7 rounded-md text-[12px] font-medium transition-colors cursor-default",
-                                active
-                                  ? "text-[var(--waftmail-ink)]"
-                                  : "text-[var(--waftmail-ink-2)]"
-                              )}
-                            >
-                              {active && (
-                                <motion.span
-                                  layoutId="add-acc-auth-pill"
-                                  transition={SPRING_SNAPPY}
-                                  className="absolute inset-0 -z-10 rounded-md bg-[var(--waftmail-surface)] shadow-[var(--waftmail-shadow-sm)]"
-                                />
-                              )}
-                              {t.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {authTab === "oauth" ? (
+                    {isOutlook ? (
                       <div className="space-y-3">
                         {!selectedPreset.oauthConfigured && (
                           <p className="text-[12px] leading-relaxed text-[var(--waftmail-ink-2)]">
-                            {uiText("当前构建需要自备 OAuth 应用，填写公开 Client ID 后即可打开浏览器。")}
+                            {uiText("当前版本未启用 Microsoft 登录。")}
                           </p>
                         )}
-                        {showOAuthAdvanced && (
-                          <div>
-                            <label htmlFor="waft-oauth-client-id" className="block text-[12px] font-medium text-[var(--waftmail-ink-2)] mb-1">
-                              {uiText("OAuth 客户端 ID")}
-                            </label>
-                            <input
-                              id="waft-oauth-client-id"
-                              value={oauthClientId}
-                              onChange={(e) => setOauthClientId(e.target.value)}
-                              placeholder={uiText("填入公开 Client ID")}
-                              className="w-full h-9 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 outline-none focus:border-[var(--waftmail-accent)]"
-                            />
-                          </div>
-                        )}
                         <div className="flex flex-wrap items-center justify-end gap-2">
-                          {selectedPreset.oauthConfigured && (
-                            <PressButton
-                              variant="subtle"
-                              size="md"
-                              className="rounded-full"
-                              aria-expanded={showOAuthAdvanced}
-                              disabled={submitting}
-                              onClick={() => {
-                                if (showOAuthAdvanced) setOauthClientId("");
-                                setShowOAuthAdvanced(!showOAuthAdvanced);
-                              }}
-                            >
-                              {uiText("使用自备 OAuth 应用")}
-                            </PressButton>
-                          )}
                           <PressButton
                             variant="primary"
                             size="md"
-                            disabled={submitting || (!selectedPreset.oauthConfigured && !oauthClientId.trim())}
+                            disabled={submitting || !selectedPreset.oauthConfigured}
                             onClick={() => void handleOAuth()}
                             className="rounded-full px-5"
                           >
@@ -637,13 +584,13 @@ export function AddAccountModal() {
                             <span>
                               {submitting
                                 ? uiText("等待浏览器完成授权…")
-                                : uiText("打开浏览器完成 OAuth2 登录")}
+                                : uiText("继续使用 Microsoft 登录")}
                             </span>
                           </PressButton>
                         </div>
                       </div>
                     ) : (
-                      <div className="space-y-3">
+                      <div className="min-w-0 space-y-3">
                         {selectedPreset.id === "zoho" && (
                           <div>
                             <label htmlFor="waft-zoho-server" className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
@@ -662,11 +609,12 @@ export function AddAccountModal() {
                           </div>
                         )}
                         <div>
-                          <label className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
+                          <label htmlFor="waft-account-email" className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
                             {uiText("邮箱地址")}
                           </label>
                           <div className="flex gap-1.5">
                             <input
+                              id="waft-account-email"
                               value={email}
                               onChange={(e) => setEmail(e.target.value)}
                               onBlur={() => {
@@ -715,53 +663,63 @@ export function AddAccountModal() {
                               <span className="min-w-0 break-words">{detectionNotice.text}</span>
                             </p>
                           )}
-                          {selectedPreset.id === "customImap" && browserSignIn && (
+                          {selectedPreset.id === "customImap" && detectedPreset && (
                             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] leading-[1.45] text-[var(--waftmail-ink-2)]">
                               <span>
-                                {browserSignIn.id === "outlook"
+                                {detectedPreset.id === "outlook"
                                   ? uiText("{0} 的邮箱由 Microsoft 365 托管，通常需要用浏览器登录。", mailDomain(detection?.email) ?? "")
-                                  : uiText("{0} 的邮箱由 Google Workspace 托管，建议用浏览器登录。", mailDomain(detection?.email) ?? "")}
+                                  : uiText("{0} 的邮箱由 Google 托管，可以尝试使用 Gmail 应用专用密码。", mailDomain(detection?.email) ?? "")}
                               </span>
                               <button
                                 type="button"
-                                onClick={() => choosePreset(browserSignIn)}
+                                onClick={() => choosePreset(detectedPreset)}
                                 className="inline-flex items-center gap-1 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                               >
-                                <ProviderIcon provider={browserSignIn.id} size={13} />
-                                <span>{uiText("改用 {0} 登录", uiText(browserSignIn.name))}</span>
+                                <ProviderIcon provider={detectedPreset.id} size={13} />
+                                <span>{uiText("改用 {0} 登录", uiText(detectedPreset.name))}</span>
                               </button>
                             </div>
                           )}
                         </div>
 
                         <div>
-                          <label className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
-                            {uiText("密码 / 授权码 / App 专用密码")}
+                          <label htmlFor="waft-account-password" className="block text-[11.5px] text-[var(--waftmail-ink-2)] mb-1">
+                            {isGmail ? uiText("应用专用密码") : uiText("密码 / 授权码 / App 专用密码")}
                           </label>
-                          <input
-                            type="password"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (
-                                e.key === "Enter" &&
-                                !submitting && !testing &&
-                                email.trim() &&
-                                password.trim() &&
-                                imapHost.trim() && smtpHost.trim()
-                              ) {
-                                void handleAddPassword();
-                              }
-                            }}
-                            placeholder="•••• •••• •••• ••••"
-                            className="w-full h-9 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 outline-none focus:border-[var(--waftmail-accent)]"
-                          />
+                          <div className="relative">
+                            <input
+                              id="waft-account-password"
+                              type={isGmail && showPassword ? "text" : "password"}
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && canAddPassword) {
+                                  void handleAddPassword();
+                                }
+                              }}
+                              placeholder="•••• •••• •••• ••••"
+                              className={cn(
+                                "w-full h-9 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 outline-none focus:border-[var(--waftmail-accent)]",
+                                isGmail && "pr-10",
+                              )}
+                            />
+                            {isGmail && (
+                              <button
+                                type="button"
+                                aria-label={showPassword ? uiText("隐藏密码") : uiText("显示密码")}
+                                onClick={() => setShowPassword((visible) => !visible)}
+                                className="absolute inset-y-0 right-0 grid w-9 place-items-center rounded-r-lg text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)]"
+                              >
+                                {showPassword ? <EyeOff aria-hidden="true" className="size-4" /> : <Eye aria-hidden="true" className="size-4" />}
+                              </button>
+                            )}
+                          </div>
                           <p className="mt-1.5 text-[11px] text-[var(--waftmail-ink-3)]">
                             {uiText("连接并同步后会自动从邮箱读取您的发件人显示名称，也可随时在设置中修改")}
                           </p>
                         </div>
 
-                        <div className="pt-1">
+                        <div className={cn("pt-1", isGmail && "hidden")}>
                           <button
                             type="button"
                             onClick={() => setShowAdvanced((v) => !v)}
@@ -904,7 +862,7 @@ export function AddAccountModal() {
                           <PressButton
                             variant="subtle"
                             size="md"
-                            disabled={testing || submitting || !email.trim() || !password.trim()}
+                            disabled={testing || submitting || !email.trim() || !connectionPassword}
                             onClick={() => void handleTest()}
                             className="rounded-full"
                           >
@@ -918,9 +876,7 @@ export function AddAccountModal() {
                           <PressButton
                             variant="primary"
                             size="md"
-                            disabled={
-                              submitting || testing || !email.trim() || !password.trim() || !imapHost.trim() || !smtpHost.trim()
-                            }
+                            disabled={!canAddPassword}
                             onClick={() => void handleAddPassword()}
                             className="rounded-full px-5"
                           >
@@ -928,12 +884,13 @@ export function AddAccountModal() {
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             )}
                             <span>
-                              {submitting ? uiText("正在验证并保存…") : uiText("添加邮箱")}
+                              {submitting ? uiText("正在验证并保存…") : isGmail ? uiText("连接") : uiText("添加邮箱")}
                             </span>
                           </PressButton>
                         </div>
                       </div>
                     )}
+                    {isGmail && <GmailAppPasswordGuide />}
                   </motion.div>
                 )}
               </AnimatePresence>

@@ -162,12 +162,11 @@ pub async fn start_oauth_account(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: ProviderKind,
-    client_id: String,
     color: Option<String>,
     reauthorize_id: Option<String>,
 ) -> Result<Account, String> {
     let _activity = crate::desktop_update::begin_activity()?;
-    let account = oauth::start_pkce_oauth_login(&app, &state.db, provider, client_id, color, reauthorize_id).await?;
+    let account = oauth::start_pkce_oauth_login(&app, &state.db, provider, color, reauthorize_id).await?;
     let db_clone = state.db.clone();
     let app_clone = app.clone();
     let acc_id = account.id.clone();

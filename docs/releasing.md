@@ -37,7 +37,9 @@ macOS 打包使用 Xcode 26 或更新版本编译 `Waft.icon`。DMG 和更新归
 
 Windows 当前发布未做 Authenticode 签名的 x64 NSIS 安装包。验收时用 `Get-AuthenticodeSignature -LiteralPath .\Waft_0.1.1_x64-setup.exe` 检查实际状态，文件名用对应发布版本。接入 Authenticode 后分别验证应用和安装包，并同步更新发布说明。[Tauri Windows 签名文档](https://v2.tauri.app/distribute/sign/windows/)
 
-如需为官方包预设 Gmail 或 Outlook 登录，在各发布环境的 **Variables** 中配置 `WAFT_GMAIL_CLIENT_ID` 和 `WAFT_OUTLOOK_CLIENT_ID`。它们是构建时使用的桌面 OAuth 公开 Client ID。留空时，用户可在添加账号的高级设置填写自己的 Client ID。
+新添加的 Gmail 账号使用 Google 应用专用密码，通过 IMAP/SMTP 连接。发布构建无需设置 Google OAuth 客户端变量。Gmail 添加界面和中英文 README 提供了开启两步验证和创建应用专用密码的入口。
+
+官方包的 Outlook 登录使用 Waft 自己的 Microsoft Entra **移动和桌面应用程序**注册。在 Entra 中选择支持任意组织目录和个人 Microsoft 账户，添加回调 `http://localhost/oauth/callback`。Waft 在授权时使用动态端口。配置 Microsoft Graph 的委托权限 `User.Read`、`Mail.ReadWrite` 和 `Mail.Send`，将 Application (client) ID 写入仓库的 Actions 变量 `WAFT_OUTLOOK_CLIENT_ID`，供三平台打包使用。Waft 使用 PKCE 和用户逐一授权。[Microsoft 应用注册](https://learn.microsoft.com/en-us/graph/auth-register-app-v2) · [Microsoft 回调地址规则](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url)
 
 ## 执行正式发布
 

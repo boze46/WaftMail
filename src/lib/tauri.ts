@@ -70,11 +70,10 @@ export const api = {
   }) => invoke<Account>("add_password_account", { req }),
   startOAuthAccount: (
     provider: ProviderKind,
-    clientId: string,
     color?: string,
     reauthorizeId?: string
   ) =>
-    invoke<Account>("start_oauth_account", { provider, clientId, color, reauthorizeId }),
+    invoke<Account>("start_oauth_account", { provider, color, reauthorizeId }),
   listAccounts: () => invoke<Account[]>("list_accounts"),
   updateAccountProfile: (
     accountId: string,

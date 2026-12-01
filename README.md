@@ -29,7 +29,11 @@ Installers will be available on [GitHub Releases](https://github.com/peng2132/Wa
 | Windows x64 | Download `*_x64-setup.exe`. See the release notes for its signing status. |
 | Linux x64 | Install the `.deb` on compatible Ubuntu or Debian systems, or make the `.AppImage` executable and run it. |
 
-Gmail and Outlook use browser-based OAuth. If your build comes without a default client ID, enter your own under the advanced options when adding an account. For other providers, use their IMAP and SMTP settings and an app password if your provider requires one. Signing in on Linux requires a working desktop Secret Service, such as GNOME Keyring.
+- **Gmail**. In Waft, choose **Add account → Gmail**. [Turn on Google 2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification), then [create an app password](https://myaccount.google.com/apppasswords) named `Waft`. Enter your Gmail address and the generated 16-character password. Some work or school accounts and accounts with Advanced Protection may not offer app passwords. [Google app password help](https://support.google.com/accounts/answer/185833)
+- **Outlook**. Choose **Outlook → Continue with Microsoft** to authorize Waft in your browser. Work or school accounts may require administrator approval.
+- **Other providers**. Use the provider’s IMAP and SMTP settings and an app password if required.
+
+Signing in on Linux requires a desktop Secret Service such as GNOME Keyring.
 
 ## Data and privacy
 

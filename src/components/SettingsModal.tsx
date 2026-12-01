@@ -278,7 +278,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const reauthorizeAccount = async (account: Account) => {
     setReauthorizingId(account.id);
     try {
-      await api.startOAuthAccount(account.provider, "", undefined, account.id);
+      await api.startOAuthAccount(account.provider, undefined, account.id);
       await refreshAll();
       toast.success(uiText("已重新授权 {0}", account.email));
     } catch (error) {
