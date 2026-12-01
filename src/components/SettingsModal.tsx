@@ -32,7 +32,7 @@ import {
 import { toast } from "sonner";
 import { type SettingsTab, useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
-import { DELETE_KEY } from "@/components/KeyCap";
+import { DELETE_KEY, PRIMARY_MODIFIER } from "@/components/KeyCap";
 import { AccountIcon } from "@/components/ProviderIcon";
 import { AiReplySettings } from "@/components/AiReplySettings";
 import { DecisionSettings } from "@/components/DecisionSettings";
@@ -930,14 +930,10 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     zoomOptions.push({ value: zoomValue, label: `${Math.round(settings.textZoom * 100)}%` });
   }
 
-  const mod =
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
-      ? "⌘"
-      : "Ctrl+";
   const selectionPairs = [
     [uiText("连续多选"), uiText("⇧+点击 / ⇧↑↓")],
     [uiText("选择或取消当前会话"), "X"],
-    [uiText("全选已加载的会话"), `${mod}A`],
+    [uiText("全选已加载的会话"), PRIMARY_MODIFIER + "A"],
     [uiText("移到文件夹"), "V"],
   ];
   const shortcutPairs =
@@ -954,7 +950,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
           [uiText("AI 回复"), "I"],
           [uiText("移至废纸篓"), DELETE_KEY],
           [uiText("写新邮件"), "C"],
-          [uiText("命令与秒搜面板"), `${mod}K`],
+          [uiText("命令与秒搜面板"), PRIMARY_MODIFIER + "K"],
         ]
       : [
           [uiText("上一封 / 下一封"), "↑ / ↓"],
@@ -968,7 +964,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
           [uiText("AI 回复"), "I"],
           [uiText("移至废纸篓"), DELETE_KEY],
           [uiText("写新邮件"), "C"],
-          [uiText("命令与秒搜面板"), `${mod}K`],
+          [uiText("命令与秒搜面板"), PRIMARY_MODIFIER + "K"],
         ];
 
   return (
@@ -1164,7 +1160,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                               }}
                               className="text-[var(--waftmail-ink-2)] leading-relaxed transition-[font-size] duration-150"
                             >
-                              {uiText("阅读字号预览：安静、清晰、跟手 —— Waft（支持 ⌘+ / ⌘- 缩放）。")}
+                              {uiText("阅读字号预览：安静、清晰、跟手 —— Waft（支持 {0}+ / {0}- 缩放）。", PRIMARY_MODIFIER)}
                             </div>
                           </div>
                         </SettingsCard>

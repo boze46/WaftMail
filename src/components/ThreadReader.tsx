@@ -56,6 +56,7 @@ import { toast } from "sonner";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { useJsonStable } from "@/hooks/useJsonStable";
 import { PressButton } from "@/components/motion/PressButton";
+import { DELETE_KEY, PRIMARY_MODIFIER } from "@/components/KeyCap";
 import { TranslateToggleIcon } from "@/components/motion/TranslateToggleIcon";
 import { SnoozePopover } from "@/components/SnoozePopover";
 import {
@@ -887,35 +888,51 @@ export const ThreadReader = memo(function ThreadReader({
   }, [translationSummary.status, translationSummary.error]);
 
   const searchPillButton = (
-    <button
-      type="button"
+    <PressButton
+      size="icon"
+      tooltip={uiText("搜索")}
+      shortcut={PRIMARY_MODIFIER + "K"}
       onClick={() => setCommandOpen(true)}
-      className="waftmail-liquid-pill px-3 gap-1.5 text-[12px] text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)] press-scale cursor-default"
+      className="waftmail-liquid-pill w-8 h-8 shrink-0 p-0 text-[12px] font-normal hover:bg-[var(--waftmail-liquid-hover)] @min-[560px]/reader:w-auto @min-[560px]/reader:px-3"
     >
       <Search className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)] shrink-0" />
-      <span>{uiText("搜索")}</span>
-      <kbd className="hidden lg:inline font-mono text-[10px] text-[var(--waftmail-ink-3)] ml-0.5">
-        ⌘K
+      <span className="hidden @min-[560px]/reader:inline">{uiText("搜索")}</span>
+      <kbd className="hidden @min-[600px]/reader:inline font-mono text-[10px] text-[var(--waftmail-ink-3)] ml-0.5">
+        {PRIMARY_MODIFIER + "K"}
       </kbd>
-    </button>
+    </PressButton>
+  );
+
+  const backButton = isOverlay && onCloseOverlay && (
+    <PressButton
+      size="icon"
+      tooltip={uiText("返回列表")}
+      onClick={onCloseOverlay}
+      className="waftmail-liquid-pill w-8 h-8 shrink-0 p-0 hover:bg-[var(--waftmail-liquid-hover)]"
+    >
+      <ArrowLeft className="w-4 h-4" />
+    </PressButton>
   );
 
   if (!activeDetail) {
     return (
-      <section data-tour="reader" className="h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
+      <section data-tour="reader" className="@container/reader h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
         <div
           data-tauri-drag-region
           className="h-[52px] shrink-0 px-4 flex items-center justify-between gap-2"
         >
-          <PressButton
-            size="icon"
-            tooltip={uiText("写邮件")}
-            shortcut="C"
-            onClick={() => openCompose()}
-            className="waftmail-liquid-pill w-8 h-8 p-0 justify-center text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)]"
-          >
-            <SquarePen className="w-[15px] h-[15px]" />
-          </PressButton>
+          <div className="flex items-center gap-2">
+            {backButton}
+            <PressButton
+              size="icon"
+              tooltip={uiText("写邮件")}
+              shortcut="C"
+              onClick={() => openCompose()}
+              className="waftmail-liquid-pill w-8 h-8 p-0 hover:bg-[var(--waftmail-liquid-hover)]"
+            >
+              <SquarePen className="w-[15px] h-[15px]" />
+            </PressButton>
+          </div>
 
           {searchPillButton}
         </div>
@@ -934,7 +951,7 @@ export const ThreadReader = memo(function ThreadReader({
               {uiText("选择一封邮件开始阅读")}
             </div>
             <div className="text-[11.5px] text-[var(--waftmail-ink-3)] mt-1">
-              {uiText("↑ / ↓ 切换 · E 归档 · L 稍后 · ⌘K 搜索")}
+              {uiText("↑ / ↓ 切换 · E 归档 · L 稍后 · {0} 搜索", PRIMARY_MODIFIER + "K")}
             </div>
           </div>
         )}
@@ -1218,7 +1235,7 @@ export const ThreadReader = memo(function ThreadReader({
   );
 
   return (
-    <section data-tour="reader" className="relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
+    <section data-tour="reader" className="@container/reader relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
       {/* Apple Mail Tahoe Liquid Glass Top Toolbar */}
       <div
         data-tauri-drag-region
@@ -1231,16 +1248,7 @@ export const ThreadReader = memo(function ThreadReader({
       >
         {/* Left: Back (overlay) + Solo Compose Pill + Triage Pill + Search */}
         <div className="flex items-center gap-2 min-w-0">
-          {isOverlay && onCloseOverlay && (
-            <PressButton
-              size="icon"
-              tooltip={uiText("返回列表")}
-              onClick={onCloseOverlay}
-              className="waftmail-liquid-pill w-8 h-8 p-0 justify-center text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)]"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </PressButton>
-          )}
+          {backButton}
 
           <PressButton
             size="icon"
@@ -1283,7 +1291,7 @@ export const ThreadReader = memo(function ThreadReader({
             <PressButton
               size="icon"
               tooltip={uiText("移至废纸篓")}
-              shortcut="⌫"
+              shortcut={DELETE_KEY}
               onClick={() => void mutateThreads([summary.id], "trash")}
               className="waftmail-liquid-seg w-[32px] p-0 hover:text-[var(--waftmail-red)]"
             >

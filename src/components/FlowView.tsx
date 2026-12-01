@@ -608,26 +608,26 @@ export function FlowView() {
         </div>
       </div>
 
-      {/* Floating Frosted Action Dock: decide · respond · mark. Every button is the same height
-          and shows its key; when the window is narrow the respond group keeps only icon and key. */}
+      {/* Keep the shortcuts visible when there is only room for icons and keys. */}
       <div className="@container pointer-events-none absolute bottom-6 left-0 right-0 flex justify-center z-20 px-4">
-        <div className="pointer-events-auto waftmail-glass border border-[var(--waftmail-border-strong)] rounded-full p-1.5 shadow-[var(--waftmail-modal-shadow)] flex items-center gap-1">
+        <div className="pointer-events-auto waftmail-glass border border-[var(--waftmail-border-strong)] rounded-full p-1.5 shadow-[var(--waftmail-modal-shadow)] flex items-center gap-1 whitespace-nowrap">
           <PressButton
             variant="primary"
             size="md"
             disabled={flowActionPending}
+            tooltip={uiText("完成")}
             onClick={() => handleStep("archive")}
             className="rounded-full pr-2"
           >
             <Archive className="w-4 h-4" />
-            <span>{uiText("完成")}</span>
+            <span className="@max-[560px]:hidden">{uiText("完成")}</span>
             <KeyCap onAccent>E</KeyCap>
           </PressButton>
 
           <SnoozePopover onSelect={(until) => handleStep("snooze", until)}>
-            <PressButton variant="ghost" size="md" disabled={flowActionPending} className="rounded-full pr-2">
+            <PressButton variant="ghost" size="md" tooltip={uiText("稍后")} disabled={flowActionPending} className="rounded-full pr-2">
               <Clock className="w-4 h-4 text-[var(--waftmail-amber)]" />
-              <span>{uiText("稍后")}</span>
+              <span className="@max-[560px]:hidden">{uiText("稍后")}</span>
               <KeyCap>L</KeyCap>
             </PressButton>
           </SnoozePopover>

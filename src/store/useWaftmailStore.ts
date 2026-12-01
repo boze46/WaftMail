@@ -289,7 +289,11 @@ const UNDO_ACTION: Partial<Record<ThreadAction, ThreadAction>> = {
   snooze: "unsnooze",
 };
 
-export const NARROW_BREAKPOINT = 860;
+export const SIDEBAR_WIDTH = 220;
+export const MIN_LIST_WIDTH = 304;
+export const MIN_DETAIL_WIDTH = 440;
+// Switching earlier keeps the reader clear while the sidebar expands.
+export const NARROW_BREAKPOINT = SIDEBAR_WIDTH + MIN_LIST_WIDTH + MIN_DETAIL_WIDTH;
 export const DEFAULT_LIST_WIDTH = 368;
 
 const THREAD_PAGE_SIZE = 150;

@@ -25,6 +25,8 @@ $installDir = Join-Path ([IO.Path]::GetTempPath()) "WaftMail-smoke-$([guid]::New
 $binary = Join-Path $installDir 'Waft.exe'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $app = $null
+$browserPolicy = $null
+$addedBrowserPolicy = $false
 
 try {
     # NSIS requires /D= to appear last without quoting its value.
@@ -41,8 +43,17 @@ try {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
         try { $port = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
-        $launch.Environment = @{
-            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
+        $arguments = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
+        if ($env:GITHUB_ACTIONS -eq 'true') {
+            # Elevated runners ignore WebView2 environment overrides. Scope the temporary policy to Waft.
+            $browserPolicy = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments')
+            if ($browserPolicy.GetValueNames() -contains 'Waft.exe') {
+                throw 'Use a clean Windows runner with no existing Waft WebView2 policy.'
+            }
+            $browserPolicy.SetValue('Waft.exe', $arguments, [Microsoft.Win32.RegistryValueKind]::String)
+            $addedBrowserPolicy = $true
+        } else {
+            $launch.Environment = @{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $arguments }
         }
     }
     $app = Start-Process @launch
@@ -74,9 +85,15 @@ public static class WaftWindowFrame {
 }
 '@
         $palette = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../src/lib/windowsPalette.json') | ConvertFrom-Json
-        foreach ($case in @(@{ Theme = 'light'; Width = 1280 }, @{ Theme = 'dark'; Width = 1280 }, @{ Theme = 'dark'; Width = 740 })) {
-            $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width).png"
-            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $image
+        $cases = @(
+            @{ Theme = 'light'; Width = 1280; Language = 'en' },
+            @{ Theme = 'dark'; Width = 1280; Language = 'en' },
+            @{ Theme = 'light'; Width = 964; Language = 'es' },
+            @{ Theme = 'dark'; Width = 740; Language = 'fr' }
+        )
+        foreach ($case in $cases) {
+            $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width)-$($case.Language).png"
+            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."
             }
@@ -100,6 +117,13 @@ public static class WaftWindowFrame {
     }
 }
 finally {
+    if ($null -ne $browserPolicy) {
+        try {
+            if ($addedBrowserPolicy) { $browserPolicy.DeleteValue('Waft.exe', $false) }
+        } finally {
+            $browserPolicy.Dispose()
+        }
+    }
     if ($null -ne $app -and !$app.HasExited) {
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000)) {
             $app.Kill()

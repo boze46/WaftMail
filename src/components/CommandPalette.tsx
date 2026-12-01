@@ -38,6 +38,7 @@ import { requestSnoozeChoices } from "@/lib/snooze";
 import { cn } from "@/lib/cn";
 import type { SearchResultItem, ThreadSummary } from "@/types/mail";
 import { PressButton } from "@/components/motion/PressButton";
+import { PRIMARY_MODIFIER } from "@/components/KeyCap";
 
 type CommandGroupId = "actions" | "goto" | "accounts" | "settings";
 
@@ -411,7 +412,7 @@ export function CommandPalette() {
         label: uiText("打开 waftmail 设置"),
         terms: ["设置", "偏好设置", "settings", "preferences", "options", "sz", "pz"],
         icon: Settings,
-        shortcut: "⌘,",
+        shortcut: PRIMARY_MODIFIER + ",",
         run: close(() => setSettingsOpen(true)),
       }
     );

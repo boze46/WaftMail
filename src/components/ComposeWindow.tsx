@@ -30,6 +30,7 @@ import {
 import { Toaster, toast } from "sonner";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
+import { SEND_SHORTCUT } from "@/components/KeyCap";
 import { AccountIcon } from "@/components/ProviderIcon";
 import { MailConfirmation } from "@/components/MailConfirmation";
 import { EASE_APPLE, TRANSITION_FAST } from "@/lib/motion";
@@ -177,7 +178,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
       TextStyle,
       Color,
       TextAlign.configure({ types: ["heading", "paragraph"] }),
-      Placeholder.configure({ placeholder: uiText("输入正文内容…（支持 ⌘↩ 发送）") }),
+      Placeholder.configure({ placeholder: uiText("输入正文内容…（支持 {0} 发送）", SEND_SHORTCUT) }),
     ],
     content: compose.htmlBody || "",
     onUpdate: () => setRevision((n) => n + 1),
@@ -694,7 +695,9 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
                 }
               }}
               autoFocus={compose.to.length === 0}
-              placeholder={uiText("输入邮箱并回车…")}
+              aria-label={uiText("收件人")}
+              placeholder={uiText("邮箱地址")}
+              title={uiText("输入邮箱并回车…")}
               className="flex-1 min-w-[140px] bg-transparent text-[var(--waftmail-ink)] outline-none"
             />
           </div>
@@ -1157,7 +1160,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
             className="rounded-full px-4"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>{uiText("发送 (⌘↩)")}</span>
+            <span>{uiText("发送 ({0})", SEND_SHORTCUT)}</span>
           </PressButton>
         </div>
       </div>

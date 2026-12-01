@@ -30,6 +30,7 @@ import {
 import { toast } from "sonner";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
+import { DELETE_KEY } from "@/components/KeyCap";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { MailListError } from "@/components/MailListError";
 import { TriageChips } from "@/components/TriageChips";
@@ -820,14 +821,14 @@ export const MessageList = memo(function MessageList() {
   const firstLoad = threads.length === 0 && listStatus === "loading";
 
   return (
-    <section data-tour="list" className="h-full flex flex-col border-r border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] min-w-0">
+    <section data-tour="list" className="@container/message-list h-full flex flex-col border-r border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] min-w-0">
       {/* Integrated 52px Draggable Header */}
       <div
         data-tauri-drag-region
-        className="h-[52px] px-3.5 flex items-center justify-between gap-2 shrink-0"
+        className="h-[52px] px-3 flex items-center justify-between gap-1.5 shrink-0 @min-[400px]/message-list:px-3.5"
       >
-        <div className="flex items-baseline gap-2 min-w-0">
-          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--waftmail-ink)] truncate">
+        <div className="flex items-baseline gap-1.5 min-w-0">
+          <h1 title={folderTitle} className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--waftmail-ink)] truncate">
             {folderTitle}
           </h1>
           <AnimatedNumber
@@ -839,16 +840,16 @@ export const MessageList = memo(function MessageList() {
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Going through the inbox one message at a time is a way of reading this list. */}
           {activeFolderRole === "inbox" && !activeFolderId && (
-            <div className="waftmail-liquid-pill px-0.5">
-              <PressButton
-                data-tour="flow"
-                onClick={() => setViewMode("flow")}
-                className="waftmail-liquid-seg gap-1.5 px-2.5 text-[12px] font-medium"
-              >
-                <ListTodo className="w-3.5 h-3.5" />
-                <span>{uiText("逐封处理")}</span>
-              </PressButton>
-            </div>
+            <PressButton
+              size="icon"
+              data-tour="flow"
+              tooltip={uiText("逐封处理")}
+              onClick={() => setViewMode("flow")}
+              className="waftmail-liquid-pill w-8 h-8 p-0 text-[12px] hover:bg-[var(--waftmail-liquid-hover)] @min-[400px]/message-list:w-auto @min-[400px]/message-list:px-3"
+            >
+              <ListTodo className="w-3.5 h-3.5" />
+              <span className="hidden @min-[400px]/message-list:inline">{uiText("逐封处理")}</span>
+            </PressButton>
           )}
           <div className="waftmail-liquid-pill px-0.5">
             <PressButton
@@ -1039,7 +1040,7 @@ export const MessageList = memo(function MessageList() {
                     size="icon"
                     variant="danger"
                     tooltip={uiText("移至废纸篓")}
-                    shortcut="⌫"
+                    shortcut={DELETE_KEY}
                     onClick={() => void mutateThreads(selectedIds, "trash")}
                   >
                     <Trash2 className="w-3.5 h-3.5" />

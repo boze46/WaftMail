@@ -59,6 +59,7 @@
     0 1px 3px rgba(15, 18, 28, 0.06),
     0 4px 12px rgba(15, 18, 28, 0.04);
   --waftmail-liquid-hover: rgba(15, 18, 28, 0.06);
+  --waftmail-keycap-bg: #e9ecf2;
   --waftmail-settings-sidebar: rgba(244, 245, 248, 0.88);
   --waftmail-settings-bg: #f5f5f7;
   --waftmail-settings-card: #ffffff;
@@ -123,6 +124,7 @@
     0 2px 8px rgba(0, 0, 0, 0.34),
     0 1px 2px rgba(0, 0, 0, 0.24);
   --waftmail-liquid-hover: rgba(255, 255, 255, 0.11);
+  --waftmail-keycap-bg: #393d49;
   --waftmail-settings-sidebar: rgba(28, 29, 34, 0.88);
   --waftmail-settings-bg: #16171b;
   --waftmail-settings-card: #202127;

@@ -19,6 +19,8 @@ const SettingsModal = lazy(() =>
 );
 import {
   DEFAULT_LIST_WIDTH,
+  MIN_DETAIL_WIDTH,
+  MIN_LIST_WIDTH,
   NARROW_BREAKPOINT,
   getLastRefreshStartedAt,
   useWaftmailStore,
@@ -31,9 +33,6 @@ import { closeComposeWindows, onComposeFinished, onSettingsRequested } from "@/l
 import { EASE_APPLE } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { SyncDataChange } from "@/types/mail";
-
-const MIN_LIST_WIDTH = 304;
-const MIN_DETAIL_WIDTH = 440;
 
 export function App() {
   useUiLanguage();

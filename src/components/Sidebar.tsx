@@ -24,9 +24,10 @@ import {
   Monitor,
   SquarePen,
 } from "lucide-react";
-import { useWaftmailSelect } from "@/store/useWaftmailStore";
+import { SIDEBAR_WIDTH, useWaftmailSelect } from "@/store/useWaftmailStore";
 import { AccountIcon } from "@/components/ProviderIcon";
 import { PressButton } from "@/components/motion/PressButton";
+import { PRIMARY_MODIFIER } from "@/components/KeyCap";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { DesktopUpdateCard } from "@/components/DesktopUpdateCard";
 import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
@@ -160,7 +161,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
     <motion.aside
       data-tour="sidebar"
       initial={false}
-      animate={{ width: sidebarCollapsed ? 64 : 220 }}
+      animate={{ width: sidebarCollapsed ? 64 : SIDEBAR_WIDTH }}
       transition={SPRING_GENTLE}
       className="shrink-0 h-full flex flex-col border-r border-[var(--waftmail-border)] bg-[var(--waftmail-sidebar)] overflow-hidden select-none"
     >
@@ -512,7 +513,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
               <PressButton
                 size="icon"
                 tooltip={uiText("设置")}
-                shortcut="⌘,"
+                shortcut={PRIMARY_MODIFIER + ","}
                 onClick={() => setSettingsOpen(true)}
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -523,7 +524,8 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
           <div className="w-full flex items-center justify-center">
             <PressButton
               size="icon"
-              tooltip={uiText("设置 (⌘,)")}
+              tooltip={uiText("设置")}
+              shortcut={PRIMARY_MODIFIER + ","}
               onClick={() => setSettingsOpen(true)}
             >
               <Settings className="w-4 h-4" />

@@ -130,6 +130,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   const isDarkActive = darken && isDark;
   // When user disables "调暗邮件" while app is dark, render email on a true light paper card
   const isLightPaperInDark = isDark && !darken && !declaresDarkScheme;
+  const colorScheme = isDark && !isLightPaperInDark ? "dark" : "light";
 
   const preparedHtml = useMemo(() => {
     if (isDarkActive) {
@@ -144,11 +145,12 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
     srcDocBuiltAt.current = perfNow();
     const bodyBg = isLightPaperInDark ? "#ffffff" : "transparent";
     const bodyPadding = isLightPaperInDark ? "18px 20px" : "2px 0";
-    const textColor = isDarkActive ? "#eceef2" : "#18181c";
-    const linkColor = isDarkActive ? "#7cb3ff" : "#1d4ed8";
+    const textColor = colorScheme === "dark" ? "#eceef2" : "#18181c";
+    const linkColor = colorScheme === "dark" ? "#7cb3ff" : "#1d4ed8";
 
+    // A different scheme on the iframe and its document gives the transparent canvas an opaque backdrop.
     return `<!doctype html>
-<html>
+<html style="color-scheme: ${colorScheme} !important;">
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
@@ -186,7 +188,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   }, [
     preparedHtml,
     allowRemoteImages,
-    isDarkActive,
+    colorScheme,
     isLightPaperInDark,
     textZoom,
   ]);
@@ -490,7 +492,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
         }}
         sandbox="allow-same-origin"
         scrolling="no"
-        style={{ height: `${height}px` }}
+        style={{ height: `${height}px`, colorScheme }}
         className={cn(
           "w-full border-0 block opacity-100",
           settled &&
