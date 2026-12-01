@@ -212,6 +212,10 @@ body.waftmail-resizing iframe {
   -webkit-backdrop-filter: blur(22px) saturate(165%);
 }
 
+.dark .waftmail-flow-actions {
+  --waftmail-ink-2: var(--waftmail-ink);
+}
+
 .waftmail-liquid-pill {
   display: inline-flex;
   align-items: center;

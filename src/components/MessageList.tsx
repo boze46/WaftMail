@@ -837,7 +837,7 @@ export const MessageList = memo(function MessageList() {
           />
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="@container/list-tools flex flex-1 min-w-28 items-center justify-end gap-1.5">
           {/* Going through the inbox one message at a time is a way of reading this list. */}
           {activeFolderRole === "inbox" && !activeFolderId && (
             <PressButton
@@ -845,10 +845,10 @@ export const MessageList = memo(function MessageList() {
               data-tour="flow"
               tooltip={uiText("逐封处理")}
               onClick={() => setViewMode("flow")}
-              className="waftmail-liquid-pill w-8 h-8 p-0 text-[12px] hover:bg-[var(--waftmail-liquid-hover)] @min-[400px]/message-list:w-auto @min-[400px]/message-list:px-3"
+              className="waftmail-liquid-pill w-8 h-8 p-0 text-[12px] hover:bg-[var(--waftmail-liquid-hover)] @min-[216px]/list-tools:w-auto @min-[216px]/list-tools:px-3"
             >
               <ListTodo className="w-3.5 h-3.5" />
-              <span className="hidden @min-[400px]/message-list:inline">{uiText("逐封处理")}</span>
+              <span className="hidden @min-[216px]/list-tools:inline">{uiText("逐封处理")}</span>
             </PressButton>
           )}
           <div className="waftmail-liquid-pill px-0.5">

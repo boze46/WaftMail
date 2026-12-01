@@ -112,6 +112,7 @@ try {
       names, colors, width: innerWidth,
       opened, overlaps, clipped,
       clippedTitle: !!headline && headline.scrollWidth > headline.clientWidth + 2,
+      flowLabelVisible: !!pane("list")?.querySelector("[data-tour=flow] span")?.getClientRects().length,
       schemes: doc?.body ? [getComputedStyle(frame).colorScheme, doc.defaultView.getComputedStyle(doc.documentElement).colorScheme] : [],
       dark: document.documentElement.classList.contains("dark"),
       language: document.documentElement.lang,
@@ -125,6 +126,7 @@ try {
     assert.equal(actual.width, width);
     assert.ok(actual.colors.every((color) => color === surface), JSON.stringify(actual));
     assert.ok(!actual.clippedTitle, "Inbox title should fit in " + language);
+    if (width === 1280) assert.ok(actual.flowLabelVisible, "Keep the action label at desktop width");
   };
   assertAppearance(await evaluate(inspect));
 
@@ -158,8 +160,20 @@ try {
   const hints = await waitFor(() => evaluate(String.raw`[...document.querySelectorAll("button kbd")].map((key) => {
     const style = getComputedStyle(key);
     const {left, right, width} = key.getBoundingClientRect();
-    return [key.textContent, style.color, style.backgroundColor, left >= 0 && right <= innerWidth && width > 0];
+    return {
+      key: key.textContent, foreground: style.color, background: style.backgroundColor,
+      visible: left >= 0 && right <= innerWidth && width > 0, labelColor: getComputedStyle(key.closest("button")).color,
+    };
   })`), (keys) => keys.length === 7, "Show the one-by-one processing shortcuts");
+  // Blend the glass over the least favorable email color for the current theme.
+  const dockBackground = await evaluate(`(() => {
+    const paint = document.createElement("canvas").getContext("2d");
+    paint.fillStyle = document.documentElement.classList.contains("dark") ? "white" : "black";
+    paint.fillRect(0, 0, 1, 1);
+    paint.fillStyle = getComputedStyle(document.querySelector("button kbd").closest(".waftmail-glass")).backgroundColor;
+    paint.fillRect(0, 0, 1, 1);
+    return "rgb(" + [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ") + ")";
+  })()`);
   const luminance = (color) => {
     const rgb = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
     assert.ok(rgb, "Shortcut colors must be opaque: " + color);
@@ -169,10 +183,12 @@ try {
     }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
   };
   for (const key of ["L", "I", "T", "R", "S", "Del"]) {
-    const hint = hints.find(([label]) => label === key);
-    assert.ok(hint?.[3], "Shortcut should be in the viewport: " + key);
-    const colors = [luminance(hint[1]), luminance(hint[2])];
-    assert.ok((Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05) >= 4.5, "Unreadable shortcut: " + key);
+    const hint = hints.find((hint) => hint.key === key);
+    assert.ok(hint?.visible, "Shortcut should be in the viewport: " + key);
+    for (const [foreground, background] of [[hint.foreground, hint.background], [hint.labelColor, dockBackground]]) {
+      const colors = [luminance(foreground), luminance(background)];
+      assert.ok((Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05) >= 4.5, "Unreadable shortcut or action label: " + key);
+    }
   }
   await capture(screenshot.replace(/\.png$/, "-shortcuts.png"));
   console.log("Installed WebView: " + language + ", " + theme + " at " + width + "px, matching surfaces and readable, separated toolbars.");

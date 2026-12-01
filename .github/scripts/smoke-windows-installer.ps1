@@ -74,16 +74,62 @@ try {
 
     if ($VisualDirectory) {
         [void](New-Item -ItemType Directory -Path $VisualDirectory -Force)
+        Add-Type -AssemblyName System.Drawing
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class WaftWindowFrame {
-    [DllImport("dwmapi.dll")]
-    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out uint color, int size);
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")]
     public static extern int GetWindowLongW(IntPtr hwnd, int index);
 }
 '@
+        function Test-WaftCaption($hwnd, $expected, $outputPath) {
+            $bounds = [WaftWindowFrame+Rect]::new()
+            $origin = [WaftWindowFrame+Point]::new()
+            if (![WaftWindowFrame]::GetWindowRect($hwnd, [ref]$bounds) -or ![WaftWindowFrame]::ClientToScreen($hwnd, [ref]$origin)) {
+                throw 'Could not locate the installed window and its native title bar.'
+            }
+            $width = $bounds.Right - $bounds.Left
+            $height = $origin.Y - $bounds.Top
+            if ($height -lt 8) { throw "Expected a native caption above the client area, found ${height}px." }
+            $bitmap = [Drawing.Bitmap]::new($width, $height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            try {
+                # The DWM caption color is a set-only attribute. Sample the actual non-client pixels.
+                foreach ($method in @('PrintWindow', 'Screen')) {
+                    if ($method -eq 'PrintWindow') {
+                        $dc = $graphics.GetHdc()
+                        try { $captured = [WaftWindowFrame]::PrintWindow($hwnd, $dc, 2) }
+                        finally { $graphics.ReleaseHdc($dc) }
+                        if (!$captured) { continue }
+                    } else {
+                        [void][WaftWindowFrame]::SetForegroundWindow($hwnd)
+                        if ([WaftWindowFrame]::GetForegroundWindow() -ne $hwnd) { break }
+                        $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
+                    }
+                    $bitmap.Save($outputPath, [Drawing.Imaging.ImageFormat]::Png)
+                    $samples = @(foreach ($fraction in @(0.3, 0.5, 0.7)) {
+                        $bitmap.GetPixel([int]($width * $fraction), [int]($height / 2)).ToArgb()
+                    })
+                    if (@($samples | Where-Object { $_ -ne $expected.ToArgb() }).Count -eq 0) {
+                        Write-Host "Native caption matches $($expected.Name) at all three sample points ($method)."
+                        return
+                    }
+                    Write-Host "Native caption samples from $method were $($samples -join ', '), expected $($expected.ToArgb())."
+                }
+                throw 'The rendered native caption does not match the WebView toolbar.'
+            } finally {
+                $graphics.Dispose()
+                $bitmap.Dispose()
+            }
+        }
         $palette = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../src/lib/windowsPalette.json') | ConvertFrom-Json
         $cases = @(
             @{ Theme = 'light'; Width = 1280; Language = 'en' },
@@ -103,16 +149,9 @@ public static class WaftWindowFrame {
             if (([WaftWindowFrame]::GetWindowLongW($hwnd, -20) -band 0x80000) -ne 0) {
                 throw 'The installed window is still layered.'
             }
-            foreach ($check in @(@{ Id = 35; Name = 'surface' }, @{ Id = 36; Name = 'text' }, @{ Id = 34; Name = 'frame' })) {
-                $rgb = $palette.($case.Theme).($check.Name)
-                [uint32] $expected = [int]$rgb[0] + ([int]$rgb[1] -shl 8) + ([int]$rgb[2] -shl 16)
-                [uint32] $color = 0
-                $hr = [WaftWindowFrame]::DwmGetWindowAttribute($hwnd, $check.Id, [ref]$color, 4)
-                if ($hr -ne 0 -or $color -ne $expected) {
-                    throw "The native $($check.Name) differs from the $($case.Theme) palette ($hr, $color instead of $expected)."
-                }
-            }
-            Write-Host "Native Windows frame matches the $($case.Theme) WebView palette."
+            $rgb = $palette.($case.Theme).surface
+            $expected = [Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
+            Test-WaftCaption $hwnd $expected ($image -replace '\.png$', '-caption.png')
         }
     }
 }

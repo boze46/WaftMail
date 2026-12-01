@@ -610,7 +610,7 @@ export function FlowView() {
 
       {/* Keep the shortcuts visible when there is only room for icons and keys. */}
       <div className="@container pointer-events-none absolute bottom-6 left-0 right-0 flex justify-center z-20 px-4">
-        <div className="pointer-events-auto waftmail-glass border border-[var(--waftmail-border-strong)] rounded-full p-1.5 shadow-[var(--waftmail-modal-shadow)] flex items-center gap-1 whitespace-nowrap">
+        <div className="pointer-events-auto waftmail-glass waftmail-flow-actions border border-[var(--waftmail-border-strong)] rounded-full p-1.5 shadow-[var(--waftmail-modal-shadow)] flex items-center gap-1 whitespace-nowrap">
           <PressButton
             variant="primary"
             size="md"
