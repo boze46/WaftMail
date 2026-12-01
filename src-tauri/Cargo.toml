@@ -1,6 +1,6 @@
 [package]
 name = "waftmail"
-version = "0.2.2"
+version = "0.2.3"
 description = "Waft — Calm, privacy-first desktop email client"
 authors = ["Waft Team"]
 edition = "2021"
@@ -62,7 +62,7 @@ flate2 = "1"
 [target.'cfg(windows)'.dependencies]
 dirs = "7"
 tempfile = "3"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security_Cryptography"] }
 
 [profile.release]
 lto = true

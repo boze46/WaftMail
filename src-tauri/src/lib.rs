@@ -18,6 +18,8 @@ pub mod providers;
 mod reliability_tests;
 pub mod security;
 pub mod translate;
+#[cfg(target_os = "windows")]
+mod windows_appearance;
 
 use commands::AppState;
 use db::Database;
@@ -89,7 +91,7 @@ fn get_startup_issue(app: tauri::AppHandle) -> Option<StartupIssue> {
 }
 
 pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let native_theme = match theme {
             "light" => Some(tauri::Theme::Light),
@@ -98,9 +100,14 @@ pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
         };
         for window in app.webview_windows().values() {
             let _ = window.set_theme(native_theme);
+            #[cfg(target_os = "windows")]
+            windows_appearance::apply(
+                window,
+                native_theme.unwrap_or_else(|| window.theme().unwrap_or(tauri::Theme::Light)),
+            );
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (app, theme);
 }
 
@@ -121,9 +128,30 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
+    #[cfg(target_os = "windows")]
+    let builder = builder.on_window_event(|window, event| {
+        if let tauri::WindowEvent::ThemeChanged(theme) = event {
+            if let Some(window) = window.get_webview_window(window.label()) {
+                windows_appearance::apply(&window, *theme);
+            }
+        }
+    });
+
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    let context = {
+        let mut context = context;
+        for window in &mut context.config_mut().app.windows {
+            window.transparent = false;
+        }
+        context
+    };
+
     builder
         .manage(compose_window::ComposeWindows::default())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            apply_window_theme(app.handle(), "system");
             let storage = app.path().app_data_dir()
                 .map_err(|e| StartupIssue {
                     stage: "查找本地邮件数据",
@@ -324,6 +352,6 @@ pub fn run() {
             commands::export_message_eml,
             commands::get_message_raw_source,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Waft");
 }

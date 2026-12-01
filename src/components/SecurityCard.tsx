@@ -1,4 +1,5 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
+import { DEFAULT_UI_LANGUAGE, type UiLanguage } from "@/i18n/languages";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -15,6 +16,7 @@ import {
 import { toast } from "sonner";
 import { api } from "@/lib/tauri";
 import { confirmMailAction } from "@/lib/mailConfirmation";
+import { securityFindingDetail, securitySummary } from "@/lib/securityText";
 import { DecisionPhishingHint } from "@/components/DecisionPhishingHint";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { useJsonStable } from "@/hooks/useJsonStable";
@@ -69,7 +71,7 @@ function healthStatusText(
   return { text: uiText("未知"), tone: "muted" };
 }
 
-function summarizeReasons(analysis: SecurityAnalysis): string {
+function summarizeReasons(analysis: SecurityAnalysis, language: UiLanguage): string {
   const tags: string[] = [];
   for (const f of analysis.findings) {
     if (f.severity === "info") continue;
@@ -88,7 +90,7 @@ function summarizeReasons(analysis: SecurityAnalysis): string {
     }
     if (tags.length >= 3) break;
   }
-  return tags.length > 0 ? tags.map((tag) => uiText(tag)).join(" · ") : uiDiagnostic(analysis.summary);
+  return tags.length > 0 ? tags.map((tag) => uiText(tag)).join(" · ") : securitySummary(language, analysis);
 }
 
 export function SecurityCard({
@@ -104,7 +106,7 @@ export function SecurityCard({
   trackerVendors?: string[];
   onLocalAnalysis?: (analysis: SecurityAnalysis) => void;
 }) {
-  useUiLanguage();
+  const language = useUiLanguage();
   const { id: messageId } = message;
   const {
     aiConfig: latestAiConfig,
@@ -193,12 +195,12 @@ export function SecurityCard({
       .catch(() => {})
       .finally(() => { if (!cancelled) setLoading(false); });
     if (autoAi) void fetchLocal
-      .then(() => api.analyzeEmailSecurity(messageId, false, true))
+      .then(() => api.analyzeEmailSecurity(messageId, false, true, language))
       .then((res) => { if (!cancelled && res.messageId === messageId) setAnalysis(res); })
       .catch(() => { if (!cancelled) setAiError(true); })
       .finally(() => { if (!cancelled) setAiLoading(false); });
     return () => { cancelled = true; };
-  }, [messageId, initialAnalysis, expanded, message.isSpam, aiConfig, onLocalAnalysis]);
+  }, [messageId, initialAnalysis, expanded, message.isSpam, aiConfig, onLocalAnalysis, language]);
 
   const suspicious = analysis?.riskLevel === "caution" || analysis?.riskLevel === "danger";
   const domainChecked = analysis?.domainHealth.checkedLive ?? true;
@@ -240,7 +242,7 @@ export function SecurityCard({
     setAiError(false);
     setAiLoading(true);
     try {
-      const res = await api.analyzeEmailSecurity(messageId, true, true);
+      const res = await api.analyzeEmailSecurity(messageId, true, true, language);
       setAnalysis(res);
       toast.success(uiText("已获取 AI 复核意见"));
     } catch (e) {
@@ -298,10 +300,11 @@ export function SecurityCard({
   };
 
   const trackerLabel = trackerVendors.includes("微型远程图片") ? uiText("疑似追踪资源") : uiText("追踪像素");
+  const vendorNames = new Intl.ListFormat(language).format(trackerVendors.map(uiDiagnostic));
   const blockedLabel = uiText("已拦截 {0} 个{1}", blockedTrackers, trackerLabel);
   const vendorTitle =
-    blockedTrackers > 0 && trackerVendors.length > 0
-      ? uiText("已拦截{0}（{1}）", trackerLabel, trackerVendors.join("、"))
+    blockedTrackers > 0 && vendorNames
+      ? uiText("已拦截{0}（{1}）", trackerLabel, vendorNames)
       : undefined;
 
   if (!analysis && loading) {
@@ -340,6 +343,9 @@ export function SecurityCard({
   const isDanger = analysis.riskLevel === "danger";
   const isCaution = analysis.riskLevel === "caution";
   const isSafe = analysis.riskLevel === "safe";
+  const aiReview = (analysis.aiReview?.language ?? DEFAULT_UI_LANGUAGE) === language
+    ? analysis.aiReview
+    : undefined;
 
   const mxState = healthStatusText(analysis.domainHealth.hasMx);
   const spfState = healthStatusText(analysis.domainHealth.hasSpf, uiText("已设"), uiText("缺失"));
@@ -421,7 +427,7 @@ export function SecurityCard({
               {isDanger ? uiText("高危钓鱼风险") : uiText("需谨慎核实")}
             </span>
             <span className="text-[12px] text-[var(--waftmail-ink-2)] truncate">
-              {summarizeReasons(analysis)}
+              {summarizeReasons(analysis, language)}
               {authNote && ` · ${authNote}`}
               {blockedTrackers > 0 ? ` · ${blockedLabel}` : ""}
             </span>
@@ -435,7 +441,7 @@ export function SecurityCard({
             >
               {uiText("查看详情")}
             </button>
-            {!analysis.aiReview && (
+            {!aiReview && (
               <button
                 type="button"
                 disabled={aiLoading}
@@ -520,7 +526,7 @@ export function SecurityCard({
                     </span>
                   </div>
                   <p className="text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
-                    {uiDiagnostic(analysis.summary)}
+                    {securitySummary(language, analysis)}
                   </p>
                 </div>
 
@@ -600,8 +606,8 @@ export function SecurityCard({
                     </div>
                     <div className="text-[var(--waftmail-ink-2)] truncate text-right">
                       {blockedLabel}
-                      {trackerVendors.length > 0
-                        ? `（${trackerVendors.join("、")}）`
+                      {vendorNames
+                        ? "（" + vendorNames + "）"
                         : ""}
                     </div>
                   </div>
@@ -626,7 +632,7 @@ export function SecurityCard({
                           {uiDiagnostic(item.title)}
                         </div>
                         <div className="text-[11.5px] text-[var(--waftmail-ink-2)] mt-0.5 leading-relaxed waftmail-selectable">
-                          {uiDiagnostic(item.detail)}
+                          {securityFindingDetail(language, item)}
                         </div>
                       </div>
                     </div>
@@ -636,10 +642,10 @@ export function SecurityCard({
                 <div className="text-[11.5px] text-[var(--waftmail-ink-2)] bg-[var(--waftmail-wash)] rounded-lg px-3 py-2">
                   {uiText("建议：{0}", uiDiagnostic(analysis.recommendation))}
                 </div>
-                {analysis.aiReview && (
+                {aiReview && (
                   <div className="rounded-lg border border-[var(--waftmail-border-subtle)] px-3 py-2 text-xs">
                     <div className="mb-1 font-medium text-[var(--waftmail-ink)]">{uiText("AI 辅助意见")}</div>
-                    <p className="text-[var(--waftmail-ink-2)] waftmail-selectable">{analysis.aiReview.note}</p>
+                    <p className="text-[var(--waftmail-ink-2)] waftmail-selectable">{aiReview.note}</p>
                   </div>
                 )}
               </div>

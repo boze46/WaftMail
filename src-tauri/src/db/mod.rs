@@ -1287,7 +1287,7 @@ impl Database {
         let assessed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM security_analyses WHERE message_id=?1)",
             [&message_id], |r| r.get(0)).map_err(|e| e.to_string())?;
         if !assessed {
-            analyze_local(conn, &message_id)?;
+            analyze_local(conn, &message_id, false)?;
         }
         // Recompute thread aggregates
         recompute_thread_aggregates(&conn, &thread_id, &input.labels)?;
@@ -2595,7 +2595,7 @@ impl Database {
                 .map_err(|e| e.to_string())?
         };
         for id in &ids {
-            analyze_local(&tx, id)?;
+            analyze_local(&tx, id, true)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(ids.last().cloned())
@@ -2634,7 +2634,7 @@ impl Database {
         if let Some(verdict) = json.and_then(|s| serde_json::from_str(&s).ok()) {
             return Ok(verdict);
         }
-        analyze_local(&conn, id)
+        analyze_cached_mail(&conn, id)
     }
 
     /// Whether the user has ever sent mail to this address (tracked in `contacts`).
@@ -2733,7 +2733,7 @@ impl Database {
         }
         let mut verdict = match current.security_analysis {
             Some(verdict) => verdict,
-            None => analyze_local(&conn, &source.id)?,
+            None => analyze_cached_mail(&conn, &source.id)?,
         };
         if let Some(health) = domain_health {
             verdict.domain_verdict = crate::security::describe_domain_health(&health);
@@ -3028,8 +3028,28 @@ fn security_message(conn: &Connection, id: &str) -> Result<Option<MessageDetail>
     Ok(Some(msg))
 }
 
-fn analyze_local(conn: &Connection, id: &str) -> Result<SecurityAnalysis, String> {
+fn analyze_cached_mail(conn: &Connection, id: &str) -> Result<SecurityAnalysis, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let verdict = analyze_local(&tx, id, true)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(verdict)
+}
+
+fn analyze_local(conn: &Connection, id: &str, refresh_cached_otp: bool) -> Result<SecurityAnalysis, String> {
     let msg = security_message(conn, id)?.ok_or("未找到该邮件记录")?;
+    // Imported mail already has its OTP field set. The historical rules backfill can
+    // now recover codes that older language rules never marked.
+    if refresh_cached_otp && msg.otp_code.is_none() {
+        if let Some(code) = extract_otp_code(&msg.subject, &msg.text_body) {
+            conn.execute("UPDATE messages SET otp_code=?2 WHERE id=?1", params![id, code])
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                &format!("UPDATE threads AS t SET otp_code = {} WHERE t.id=?1", schema::LATEST_THREAD_OTP),
+                [&msg.thread_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
     let trackers = scan_trackers(&msg.html_body);
     if msg.tracker_count != trackers.count || msg.tracker_vendors != trackers.vendors {
         conn.execute("UPDATE messages SET tracker_count=?2,tracker_vendors_json=?3 WHERE id=?1",

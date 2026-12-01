@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)]
-    [string] $BundleDirectory
+    [string] $BundleDirectory,
+    [string] $VisualDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -35,7 +36,16 @@ try {
         throw 'Installation did not create Waft.exe and uninstall.exe.'
     }
 
-    $app = Start-Process -FilePath $binary -PassThru
+    $launch = @{ FilePath = $binary; PassThru = $true }
+    if ($VisualDirectory) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        try { $port = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+        $launch.Environment = @{
+            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
+        }
+    }
+    $app = Start-Process @launch
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 250
@@ -50,6 +60,44 @@ try {
         throw 'Waft did not open its main window and initialize its database within 45 seconds.'
     }
     Write-Host 'Waft installed, opened its main window and created its database.'
+
+    if ($VisualDirectory) {
+        [void](New-Item -ItemType Directory -Path $VisualDirectory -Force)
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WaftWindowFrame {
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out uint color, int size);
+    [DllImport("user32.dll")]
+    public static extern int GetWindowLongW(IntPtr hwnd, int index);
+}
+'@
+        $palette = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../src/lib/windowsPalette.json') | ConvertFrom-Json
+        foreach ($case in @(@{ Theme = 'light'; Width = 1280 }, @{ Theme = 'dark'; Width = 1280 }, @{ Theme = 'dark'; Width = 740 })) {
+            $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width).png"
+            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $image
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."
+            }
+            $app.Refresh()
+            $hwnd = $app.MainWindowHandle
+            # The extended style must describe a regular, opaque window.
+            if (([WaftWindowFrame]::GetWindowLongW($hwnd, -20) -band 0x80000) -ne 0) {
+                throw 'The installed window is still layered.'
+            }
+            foreach ($check in @(@{ Id = 35; Name = 'surface' }, @{ Id = 36; Name = 'text' }, @{ Id = 34; Name = 'frame' })) {
+                $rgb = $palette.($case.Theme).($check.Name)
+                [uint32] $expected = [int]$rgb[0] + ([int]$rgb[1] -shl 8) + ([int]$rgb[2] -shl 16)
+                [uint32] $color = 0
+                $hr = [WaftWindowFrame]::DwmGetWindowAttribute($hwnd, $check.Id, [ref]$color, 4)
+                if ($hr -ne 0 -or $color -ne $expected) {
+                    throw "The native $($check.Name) differs from the $($case.Theme) palette ($hr, $color instead of $expected)."
+                }
+            }
+            Write-Host "Native Windows frame matches the $($case.Theme) WebView palette."
+        }
+    }
 }
 finally {
     if ($null -ne $app -and !$app.HasExited) {

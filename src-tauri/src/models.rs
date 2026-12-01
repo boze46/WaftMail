@@ -639,6 +639,8 @@ pub enum SenderDomainAuth {
 pub struct AiSecurityReview {
     pub cache_key: String,
     pub note: String,
+    #[serde(default = "default_ui_language")]
+    pub language: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

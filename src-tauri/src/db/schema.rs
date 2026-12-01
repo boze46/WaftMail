@@ -1,4 +1,10 @@
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use crate::privacy::extract_otp_code;
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+
+const OTP_RULESET_VERSION: i64 = 2;
+pub(super) const LATEST_THREAD_OTP: &str = "(SELECT m.otp_code FROM messages m
+    WHERE m.thread_id = t.id AND m.otp_code IS NOT NULL AND (m.is_spam = 0 OR t.is_spam = 1)
+    ORDER BY m.date DESC, m.rowid DESC LIMIT 1)";
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -354,7 +360,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         }
         tx.commit()?;
     }
-    Ok(())
+    revalidate_cached_otp(conn)
 }
 
 fn upgrade_to_v5(conn: &Connection) -> rusqlite::Result<()> {
@@ -396,5 +402,49 @@ fn upgrade_to_v5(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     tx.pragma_update(None, "user_version", 5)?;
+    tx.commit()
+}
+
+fn revalidate_cached_otp(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let needs_refresh = tx.execute(
+        "INSERT INTO kv_settings (key, value_json) VALUES ('otp_ruleset_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+         WHERE CAST(kv_settings.value_json AS INTEGER) < ?1",
+        [OTP_RULESET_VERSION],
+    )?;
+    if needs_refresh == 0 {
+        return tx.commit();
+    }
+
+    let mut changed = Vec::new();
+    {
+        let mut select = tx.prepare(
+            "SELECT m.id, m.otp_code, m.subject, COALESCE(b.text, '')
+             FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.otp_code IS NOT NULL",
+        )?;
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            let old_code: String = row.get(1)?;
+            let subject: String = row.get(2)?;
+            let body: String = row.get(3)?;
+            let code = extract_otp_code(&subject, &body);
+            if code.as_deref() != Some(old_code.as_str()) {
+                changed.push((row.get::<_, String>(0)?, code));
+            }
+        }
+    }
+    {
+        let mut update = tx.prepare("UPDATE messages SET otp_code = ?2 WHERE id = ?1")?;
+        for (id, code) in changed {
+            update.execute(params![id, code])?;
+        }
+    }
+    // Match the thread summary's latest-code and spam rules.
+    tx.execute(
+        &format!("UPDATE threads AS t SET otp_code = {LATEST_THREAD_OTP} WHERE t.otp_code IS NOT NULL"),
+        [],
+    )?;
     tx.commit()
 }

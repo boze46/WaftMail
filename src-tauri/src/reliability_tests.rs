@@ -958,6 +958,163 @@ fn upgrading_mailboxes_restores_automatic_images_after_the_old_blocking_migratio
 }
 
 #[test]
+fn cached_otp_migration_updates_messages_and_thread_summaries_atomically() {
+    let dir = scratch();
+    let path = dir.join("legacy-otp.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = account(&db);
+    let inbox = format!("{account}:inbox");
+    let mut notice = source(&account, &inbox, 10, "Security change notice");
+    notice.text_body = "https://example.invalid/help/two-factor\n4711 Example Street".into();
+    let notice_thread = db.upsert_message(notice.clone()).unwrap();
+
+    let mut code = source(&account, &inbox, 11, "Your login code is 053192");
+    code.provider_thread_id = Some("login".into());
+    let login_thread = db.upsert_message(code).unwrap();
+    let mut follow_up = source(&account, &inbox, 12, "New login notice");
+    follow_up.provider_thread_id = Some("login".into());
+    follow_up.date = 200;
+    follow_up.text_body =
+        "Time: 2026-10-30 12:34:56 +0000. Two-factor authentication was used.".into();
+    assert_eq!(db.upsert_message(follow_up.clone()).unwrap(), login_thread);
+    let mut spam = source(&account, &inbox, 13, "Your login code is 948162");
+    spam.provider_thread_id = Some("login".into());
+    spam.date = 300;
+    spam.is_spam = true;
+    spam.in_inbox = false;
+    assert_eq!(db.upsert_message(spam).unwrap(), login_thread);
+
+    db.save_settings(&AppSettings {
+        block_remote_images: true,
+        ..AppSettings::default()
+    })
+    .unwrap();
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for (message, thread, incorrect_code) in [
+        (&notice.id, &notice_thread, "4711"),
+        (&follow_up.id, &login_thread, "0000"),
+    ] {
+        conn.execute(
+            "UPDATE messages SET otp_code=?2 WHERE id=?1",
+            [message, incorrect_code],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE threads SET otp_code=?2 WHERE id=?1",
+            [thread, incorrect_code],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "PRAGMA user_version=7;
+         DELETE FROM kv_settings WHERE key = 'otp_ruleset_version';
+         CREATE TRIGGER fail_otp_upgrade BEFORE UPDATE OF otp_code ON threads
+         BEGIN SELECT RAISE(ABORT, 'interrupted OTP upgrade'); END;",
+    )
+    .unwrap();
+    assert!(Database::open(&path).is_err());
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        7,
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT otp_code FROM messages WHERE id=?1",
+            [&notice.id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "4711",
+    );
+    assert!(!conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM kv_settings WHERE key = 'otp_ruleset_version')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap());
+    conn.execute_batch("DROP TRIGGER fail_otp_upgrade").unwrap();
+    drop(conn);
+
+    for _ in 0..2 {
+        let db = Database::open(&path).unwrap();
+        let detail = db.get_thread_detail(&notice_thread).unwrap().unwrap();
+        assert_eq!(detail.summary.otp_code, None);
+        assert_eq!(detail.messages[0].otp_code, None);
+        assert_eq!(detail.messages[0].text_body, notice.text_body);
+        let detail = db.get_thread_detail(&login_thread).unwrap().unwrap();
+        assert_eq!(detail.summary.otp_code.as_deref(), Some("053192"));
+        assert!(detail
+            .messages
+            .iter()
+            .any(|message| message.otp_code.as_deref() == Some("053192")));
+        let updated = detail
+            .messages
+            .iter()
+            .find(|message| message.id == follow_up.id)
+            .unwrap();
+        assert_eq!(updated.otp_code, None);
+        assert!(db.get_settings().unwrap().block_remote_images);
+    }
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        7,
+    );
+    drop(conn);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn multilingual_otp_reappears_in_already_downloaded_mail_after_a_rules_upgrade() {
+    let dir = scratch();
+    let path = dir.join("localized-cached-otp.sqlite");
+    let db = crate::open_startup_database(&path).unwrap_or_else(|e| panic!("{}", e.detail));
+    let account = account(&db);
+    let inbox = format!("{account}:inbox");
+    let mut cached = Vec::new();
+    for (epoch, subject, text, expected) in [
+        (81, "メールアドレスの確認", "認証コードは０５２１９３です。", "052193"),
+        (82, "Validation de l’adresse e-mail", "Code de sécurité : 042816", "042816"),
+        (83, "Verificar el correo", "Código de verificación: 032971", "032971"),
+    ] {
+        let mut mail = source(&account, &inbox, epoch, subject);
+        mail.text_body = text.into();
+        let thread_id = db.upsert_message(mail.clone()).unwrap();
+        cached.push((mail.id, thread_id, expected));
+    }
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for (id, thread, _) in &cached {
+        conn.execute("UPDATE messages SET otp_code=NULL WHERE id=?1", [id]).unwrap();
+        conn.execute("UPDATE threads SET otp_code=NULL WHERE id=?1", [thread]).unwrap();
+    }
+    conn.execute(
+        "UPDATE kv_settings SET value_json='6' WHERE key='security_ruleset_version'",
+        [],
+    ).unwrap();
+    drop(conn);
+
+    let db = crate::open_startup_database(&path).unwrap_or_else(|e| panic!("{}", e.detail));
+    db.local_verdict(&cached[0].0).unwrap();
+    let mut cursor = String::new();
+    while let Some(next) = db.backfill_security_batch(&cursor).unwrap() {
+        cursor = next;
+    }
+    for (id, thread, expected) in cached {
+        let detail = db.get_thread_detail(&thread).unwrap().unwrap();
+        assert_eq!(detail.summary.otp_code.as_deref(), Some(expected));
+        let mail = detail.messages.iter().find(|mail| mail.id == id).unwrap();
+        assert_eq!(mail.otp_code.as_deref(), Some(expected));
+    }
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn migrating_old_mail_rebuilds_references_and_search_without_losing_drafts() {
     let dir = scratch();
     let path = dir.join("legacy.sqlite");
@@ -1376,7 +1533,7 @@ fn risk_belongs_to_each_message_before_reading_and_survives_refresh() {
         let source = db.get_message_for_security(id).unwrap().unwrap();
         let before = db.local_verdict(id).unwrap();
         let commented = db.save_security_review(&source, None, Some(AiSecurityReview {
-            cache_key: "fixture".into(), note: "证据不足，需查看语境".into(),
+            cache_key: "fixture".into(), note: "证据不足，需查看语境".into(), language: "zh-CN".into(),
         })).unwrap();
         assert_eq!(commented.score, before.score);
         assert_eq!(commented.risk_level, before.risk_level);

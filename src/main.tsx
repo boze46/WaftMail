@@ -6,7 +6,10 @@ import { api, type StartupIssue } from "@/lib/tauri";
 import { installIntroDevTools, startLaunchIntro } from "@/lib/launchIntro";
 import { forgetFirstRun, useFirstRun } from "@/lib/firstRun";
 import { isComposeWindow } from "@/lib/composeWindow";
+import { applyWindowsAppearance } from "@/lib/windowsAppearance";
 import "./styles/index.css";
+
+applyWindowsAppearance(document.documentElement, navigator.platform);
 
 interface ErrorBoundaryState {
   error: Error | null;

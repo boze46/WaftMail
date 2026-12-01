@@ -399,7 +399,7 @@ export interface SecurityAnalysis {
   recommendation: string;
   findings: SecurityFinding[];
   domainHealth: DomainHealth;
-  aiReview?: { cacheKey: string; note: string };
+  aiReview?: { cacheKey: string; note: string; language?: string };
   analyzedAt: number;
 }
 

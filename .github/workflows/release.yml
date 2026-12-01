@@ -236,7 +236,7 @@ jobs:
       - name: Install, launch and uninstall on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./.github/scripts/smoke-windows-installer.ps1 -BundleDirectory src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
+        run: ./.github/scripts/smoke-windows-installer.ps1 -BundleDirectory src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -VisualDirectory (Join-Path $env:RUNNER_TEMP 'waft-windows-appearance')
       - name: Build the Linux DEB and AppImage
         if: runner.os == 'Linux'
         run: pnpm tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage --ci -- --locked

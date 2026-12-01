@@ -47,7 +47,7 @@ pub(crate) fn microsoft_target_code(code: &str) -> &str {
     }
 }
 
-fn target_language_prompt_name(code: &str) -> &'static str {
+pub(crate) fn target_language_prompt_name(code: &str) -> &'static str {
     match code {
         "zh-CN" | "zh" | "zh-Hans" => "简体中文 (Simplified Chinese)",
         "zh-TW" | "zh-Hant" => "繁體中文 (Traditional Chinese)",

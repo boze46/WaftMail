@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import type { UiLanguage } from "@/i18n/languages";
 import type {
   Account,
   AiConfig,
@@ -205,12 +206,14 @@ export const api = {
   analyzeEmailSecurity: (
     messageId: string,
     forceRefresh = false,
-    useAi?: boolean
+    useAi?: boolean,
+    language?: UiLanguage
   ) =>
     invoke<SecurityAnalysis>("analyze_email_security", {
       messageId,
       forceRefresh,
       useAi: useAi ?? null,
+      language: language ?? null,
     }),
   getDecisionConfig: () => invoke<DecisionConfig>("get_decision_config"),
   saveDecisionConfig: (req: SaveDecisionConfigRequest) =>

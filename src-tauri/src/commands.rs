@@ -822,6 +822,7 @@ pub async fn analyze_email_security(
     message_id: String,
     force_refresh: bool,
     use_ai: Option<bool>,
+    language: Option<String>,
 ) -> Result<SecurityAnalysis, String> {
     let verdict = state.db.local_verdict(&message_id)?;
     let use_ai = use_ai.unwrap_or(false);
@@ -842,13 +843,18 @@ pub async fn analyze_email_security(
     if !cfg.enabled || !(cfg.has_api_key || local_ai(&cfg.base_url)) {
         return Err("请先在设置 → AI 助手中启用并配置服务".into());
     }
-    let cache_key = ai::security_review_key(&cfg);
+    let settings = state.db.get_settings()?;
+    let language = match language.as_deref().unwrap_or(&settings.language) {
+        supported @ ("zh-CN" | "zh-Hant" | "en" | "ja" | "fr" | "es") => supported,
+        _ => "zh-CN",
+    };
+    let cache_key = ai::security_review_key(&cfg, language);
     if !force_refresh && verdict.ai_review.as_ref().is_some_and(|r| r.cache_key == cache_key) {
         return Ok(verdict);
     }
-    let review = ai::review_email_security(&cfg, &msg, &verdict).await?;
+    let review = ai::review_email_security(&cfg, &msg, &verdict, language).await?;
     let current = state.db.get_ai_config()?;
-    if !current.enabled || ai::security_review_key(&current) != cache_key {
+    if !current.enabled || ai::security_review_key(&current, language) != cache_key {
         return Err("AI 配置已变更，请重新复核".into());
     }
     state.db.save_security_review(&msg, None, Some(review))

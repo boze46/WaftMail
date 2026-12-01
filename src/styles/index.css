@@ -155,6 +155,32 @@ body,
   user-select: none;
 }
 
+:root[data-window-platform="windows"] {
+  color-scheme: light;
+  --waftmail-window-surface: var(--waftmail-windows-light);
+  --waftmail-sidebar: var(--waftmail-window-surface);
+  --waftmail-list-bg: var(--waftmail-window-surface);
+  --waftmail-bg: var(--waftmail-window-surface);
+  --waftmail-paper: var(--waftmail-window-surface);
+  --waftmail-row-active-bg: #eaf0fc;
+}
+
+:root[data-window-platform="windows"].dark {
+  color-scheme: dark;
+  --waftmail-window-surface: var(--waftmail-windows-dark);
+  --waftmail-row-active-bg: #22242c;
+}
+
+:root[data-window-platform="windows"],
+:root[data-window-platform="windows"] :is(body, #root, [data-tauri-drag-region].waftmail-glass) {
+  background-color: var(--waftmail-window-surface);
+}
+
+:root[data-window-platform="windows"] [data-tauri-drag-region].waftmail-glass {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .waftmail-selectable {
   user-select: text;
 }
