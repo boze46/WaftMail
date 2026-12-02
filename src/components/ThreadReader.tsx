@@ -60,7 +60,6 @@ import {
   SandboxedEmailFrame,
   type EmailTranslationState,
 } from "@/components/SandboxedEmailFrame";
-import { AccountIcon } from "@/components/ProviderIcon";
 import { MessageRecipients } from "@/components/MessageRecipients";
 import { SecurityCard } from "@/components/SecurityCard";
 import { AiReplyPopover } from "@/components/AiReplyPopover";
@@ -87,7 +86,7 @@ import {
 import { api } from "@/lib/tauri";
 import { moveOptions, recentMoveTargets, recentRank } from "@/lib/moveTargets";
 import { cn } from "@/lib/cn";
-import type { Account, AttachmentInfo, MessageDetail } from "@/types/mail";
+import type { AttachmentInfo, MessageDetail } from "@/types/mail";
 
 /** A mailing list the user can leave from the message header. */
 function offersUnsubscribe(msg: MessageDetail) {
@@ -202,8 +201,6 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
   darkenMessages,
   textZoom,
   flatSubject,
-  flatAccount,
-  flatAccountEmail,
   flatLabels,
   translationTarget,
   translationNonce,
@@ -225,8 +222,6 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
   darkenMessages: boolean;
   textZoom: number;
   flatSubject?: string;
-  flatAccount?: Pick<Account, "provider" | "email" | "color">;
-  flatAccountEmail?: string;
   flatLabels?: string[];
   translationTarget?: string | null;
   translationNonce?: number;
@@ -412,20 +407,12 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
             </div>
           </div>
 
-          {/* Line 2 (isFlat): Subject + Account/Labels */}
+          {/* Line 2 (isFlat): Subject and labels */}
           {isFlat && (
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
               <h2 className="text-[14px] font-medium tracking-[-0.012em] leading-[1.4] text-[var(--waftmail-ink)] waftmail-selectable">
                 {flatSubject || uiText("(无主题)")}
               </h2>
-              {flatAccountEmail && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--waftmail-wash)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-ink-3)]">
-                  {flatAccount && (
-                    <AccountIcon account={flatAccount} size={11} />
-                  )}
-                  <span>{flatAccountEmail}</span>
-                </span>
-              )}
               {flatLabels?.map((label) => (
                 <span
                   key={label}
@@ -738,11 +725,6 @@ export const ThreadReader = memo(function ThreadReader({
 
   // The mail blocks are memoized. What they are given keeps its identity while it holds the
   // same data, and they reach the handlers of the latest render through `blockHandlers`.
-  const flatAccount = useJsonStable(
-    account
-      ? { provider: account.provider, email: account.email, color: account.color }
-      : undefined
-  );
   const flatLabels = useJsonStable(activeDetail?.summary.labels);
   const blockHandlers = useRef<{
     reply: (mode: "reply" | "replyAll" | "forward", msg: MessageDetail) => void;
@@ -1496,22 +1478,18 @@ export const ThreadReader = memo(function ThreadReader({
                 <h2 className="text-[19px] font-semibold tracking-[-0.022em] leading-[1.35] text-[var(--waftmail-ink)] waftmail-selectable">
                   {displaySubject || uiText("(无主题)")}
                 </h2>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]">
-                    {account && (
-                      <AccountIcon account={account} size={12} />
-                    )}
-                    <span>{summary.accountEmail}</span>
-                  </span>
-                  {summary.labels.map((label) => (
-                    <span
-                      key={label}
-                      className="rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]"
-                    >
-                      {label}
-                    </span>
-                  ))}
-                </div>
+                {summary.labels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {summary.labels.map((label) => (
+                      <span
+                        key={label}
+                        className="rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]"
+                      >
+                        {label}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1529,8 +1507,6 @@ export const ThreadReader = memo(function ThreadReader({
                   darkenMessages={settings.darkenMessages}
                   textZoom={settings.textZoom}
                   flatSubject={displaySubject}
-                  flatAccount={flatAccount}
-                  flatAccountEmail={summary.accountEmail}
                   flatLabels={flatLabels}
                   translationTarget={translationTarget}
                   translationNonce={translationNonce}

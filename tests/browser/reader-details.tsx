@@ -6,7 +6,7 @@ import { ThreadReader } from "@/components/ThreadReader";
 import { applyUiLanguage } from "@/i18n";
 import { api } from "@/lib/tauri";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
-import type { MessageDetail, ThreadDetail, ThreadSummary } from "@/types/mail";
+import type { Account, MessageDetail, ThreadDetail, ThreadSummary } from "@/types/mail";
 
 const from = { name: "Mira Chen", email: "mira@example.test" };
 const subject = "Design review on Friday";
@@ -18,7 +18,7 @@ const recipients = Array.from({ length: 32 }, (_, n) => ({
 
 function example(id: string, conversation = false): ThreadDetail {
   const summary = {
-    id, subject, accountId: "example", participants: [from], snippet: text, labels: [],
+    id, subject, accountId: "example", accountEmail: "ari@example.test", participants: [from], snippet: text, labels: ["Follow-up"],
     lastDate: 1764486000000, messageCount: conversation ? 2 : 1, folderId: "inbox",
   } as ThreadSummary;
   const message = {
@@ -55,6 +55,10 @@ export function open(view = "reader", mode = "suggest", { conversation = false, 
     return { provider: "fixture", providerLabel: "Fixture", translations: req.segments.map(() => "译文"), fromCache: false };
   };
   useWaftmailStore.setState({
+    accounts: [
+      { id: "example", email: "ari@example.test", provider: "qq" },
+      { id: "personal", email: "personal@example.test", provider: "gmail" },
+    ] as Account[],
     activeDetail: detail, selectedThreadId: detail.summary.id, threads: [detail.summary, next.summary],
     flowIndex: 0, listStatus: "ready", resolvedTheme: "light",
     translationConfig: { provider: "google", targetLanguage: "zh-CN", autoTranslate: mode, deeplEndpoint: "", microsoftRegion: "global", customBaseUrl: "", customModel: "", hasApiKey: false },

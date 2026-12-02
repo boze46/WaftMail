@@ -14,6 +14,12 @@ for (const engine of availableEngines()) {
     try {
       const page = await browser.openPage();
       const read = (expression) => page.evaluate(expression);
+      const checkSubjectHeader = async () => {
+        const header = await read("document.querySelector('[data-tour=reader] h2').parentElement.textContent");
+        assert.ok(header.includes("Design review on Friday"));
+        assert.ok(header.includes("Follow-up"));
+        assert.ok(!header.includes("ari@example.test"), "The mailbox account badge appeared beside the subject");
+      };
       const until = async (expression) => {
         for (let attempt = 0; attempt < 100; attempt++) {
           if (await read(expression)) return;
@@ -25,6 +31,7 @@ for (const engine of availableEngines()) {
       for (const view of ["reader", "flow"]) {
         await read('fixture.open("' + view + '"); void 0');
         await until("!!document.querySelector('iframe')");
+        if (view === "reader") await checkSubjectHeader();
         await until("document.body.innerText.includes('模型提示需核实')");
         assert.equal(await read("document.body.innerText.includes('催促你立刻操作')"), false);
         assert.equal(await read("document.body.innerText.includes('检测到外语邮件内容')"), false);
@@ -61,6 +68,7 @@ for (const engine of availableEngines()) {
       }
       await read('fixture.open("reader","manual",{conversation:true}); void 0');
       await until("document.querySelectorAll('article').length===2");
+      await checkSubjectHeader();
       await read("document.querySelectorAll('article')[1].querySelector('button[title=\"收件人详情\"]').click()");
       await until("!!document.querySelector('[role=dialog]')");
       assert.ok(await read("document.querySelectorAll('article')[1].querySelector('button[aria-label=\"折叠这封邮件\"]')?.getAttribute('aria-expanded') === 'true'"));
