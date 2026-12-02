@@ -140,7 +140,7 @@ public static class WaftWindowFrame {
         )
         foreach ($case in $cases) {
             $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width)-$($case.Language).png"
-            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image
+            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image $database
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."
             }

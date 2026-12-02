@@ -732,6 +732,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     setAiConfig,
     decisionConfig,
     accounts,
+    accountsStatus,
+    refreshAccounts,
     syncNow,
     refreshAll,
     setAddAccountOpen,
@@ -747,6 +749,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     "setAiConfig",
     "decisionConfig",
     "accounts",
+    "accountsStatus",
+    "refreshAccounts",
     "syncNow",
     "refreshAll",
     "setAddAccountOpen",
@@ -1010,7 +1014,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
               </div>
 
               <div className="px-2.5 text-[11px] text-[var(--waftmail-ink-3)] tabular-nums">
-                {uiText("Waft · {0} 个账号", accounts.length)}
+                {accountsStatus === "ready" || accounts.length > 0 ? uiText("Waft · {0} 个账号", accounts.length) : "Waft"}
               </div>
             </aside>
 
@@ -1529,6 +1533,16 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                     {tab === "accounts" && (
                       <>
                         <SettingsCard>
+                          {accountsStatus === "error" ? (
+                            <div role="alert" className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]">
+                              <span>{uiText("无法读取邮箱账号")}</span>
+                              <PressButton size="sm" onClick={() => void refreshAccounts().catch(() => {})}>
+                                {uiText("重试")}
+                              </PressButton>
+                            </div>
+                          ) : accountsStatus === "loading" && accounts.length === 0 && (
+                            <p role="status" className="px-4 py-3 text-[13px] text-[var(--waftmail-ink-2)]">{uiText("正在加载…")}</p>
+                          )}
                           {accounts.map((acc) => {
                             const isEditing = editingAccId === acc.id;
                             return (

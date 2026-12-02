@@ -166,6 +166,7 @@ interface ThreadRowProps {
   start: number;
   size: number;
   isSelected: boolean;
+  selecting: boolean;
   isChecked: boolean;
   isCompact: boolean;
   isDark: boolean;
@@ -179,6 +180,7 @@ const ThreadRow = memo(function ThreadRow({
   start,
   size,
   isSelected,
+  selecting,
   isChecked,
   isCompact,
   isDark,
@@ -190,6 +192,11 @@ const ThreadRow = memo(function ThreadRow({
   const avatarStyle = getAvatarStyle(sender.email || sender.name, isDark);
   const mutate = (action: ThreadAction) =>
     void useWaftmailStore.getState().mutateThreads([t.id], action);
+  const openThread = () => {
+    const store = useWaftmailStore.getState();
+    if (store.selectedIds.length) store.clearSelection();
+    void store.selectThread(t.id);
+  };
 
   return (
     <div
@@ -216,10 +223,7 @@ const ThreadRow = memo(function ThreadRow({
           } else if (e.metaKey || (e.ctrlKey && !IS_MAC)) {
             store.toggleSelection(t.id);
           } else {
-            // A plain click picks this one conversation, as in Mail and Finder, so a
-            // following E or ⌫ cannot reach mail that was ticked earlier.
-            if (store.selectedIds.length) store.clearSelection();
-            void store.selectThread(t.id);
+            openThread();
           }
         }}
         onPointerDown={(e) => {
@@ -235,7 +239,7 @@ const ThreadRow = memo(function ThreadRow({
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            void useWaftmailStore.getState().selectThread(t.id);
+            openThread();
           }
         }}
         className={cn(
@@ -264,52 +268,35 @@ const ThreadRow = memo(function ThreadRow({
           </AnimatePresence>
         </div>
 
-        {/* Soft-Mineral Pastel Avatar with Smooth Checkbox Morph */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            const store = useWaftmailStore.getState();
-            if (e.shiftKey) store.selectRange(t.id);
-            else store.toggleSelection(t.id);
-          }}
-          title={uiText("多选")}
-          aria-label={isChecked ? uiText("取消选择") : uiText("选择这封邮件")}
-          aria-pressed={isChecked}
-          className="mt-0.5 w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-[11.5px] font-semibold shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.06)] transition-transform duration-150 active:scale-95"
-          style={
-            isChecked
-              ? {
-                  backgroundColor: "var(--waftmail-accent)",
-                  color: "#ffffff",
-                }
-              : avatarStyle
-          }
-        >
-          <AnimatePresence mode="wait" initial={false}>
-            {isChecked ? (
-              <motion.span
-                key="chk"
-                initial={{ scale: 0.5, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.5, opacity: 0 }}
-                transition={SPRING_TACTILE}
-              >
-                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              </motion.span>
-            ) : (
-              <motion.span
-                key="mono"
-                initial={{ scale: 0.8, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.8, opacity: 0 }}
-                transition={TRANSITION_FAST}
-              >
-                {sender.name.slice(0, 1).toUpperCase() || "?"}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </button>
+        {selecting ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const store = useWaftmailStore.getState();
+              if (e.shiftKey) store.selectRange(t.id);
+              else store.toggleSelection(t.id);
+            }}
+            aria-label={isChecked ? uiText("取消选择") : uiText("选择这封邮件")}
+            aria-pressed={isChecked}
+            className="mt-0.5 w-7 h-7 shrink-0 grid place-items-center rounded-md focus-visible:outline-[var(--waftmail-accent)]"
+          >
+            <span aria-hidden className={cn(
+              "w-5 h-5 rounded-md border grid place-items-center",
+              isChecked ? "border-transparent bg-[var(--waftmail-accent)] text-white" : "border-[var(--waftmail-ink-3)]",
+            )}>
+              {isChecked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+            </span>
+          </button>
+        ) : (
+          <span
+            aria-hidden
+            className="mt-0.5 w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-[11.5px] font-semibold shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.06)]"
+            style={avatarStyle}
+          >
+            {sender.name.slice(0, 1).toUpperCase() || "?"}
+          </span>
+        )}
 
         {/* 3-line Editorial Typography */}
         <div className="min-w-0 flex-1">
@@ -435,7 +422,7 @@ const MENU_ITEM_KEYED =
 /** Right-click menu. `ids` is the whole selection when the clicked row is part of it. */
 function ThreadMenuItems({ thread: t, ids }: { thread: ThreadSummary; ids: string[] }) {
   useUiLanguage();
-  const { mutateThreads, openReply, openMovePicker, threads } = useWaftmailStore.getState();
+  const { mutateThreads, openReply, openMovePicker, threads, selectedIds, toggleSelection } = useWaftmailStore.getState();
   const multi = ids.length > 1;
   const members = multi ? threads.filter((x) => ids.includes(x.id)) : [t];
   const anyUnread = members.some((x) => x.isUnread);
@@ -455,6 +442,10 @@ function ThreadMenuItems({ thread: t, ids }: { thread: ThreadSummary; ids: strin
           <span>{uiText("回复邮件")}</span>
         </ContextMenu.Item>
       )}
+      <ContextMenu.Item onSelect={() => toggleSelection(t.id)} className={MENU_ITEM}>
+        <Check className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
+        <span>{selectedIds.includes(t.id) ? uiText("取消选择") : uiText("选择这封邮件")}</span>
+      </ContextMenu.Item>
       <ContextMenu.Item
         onSelect={() => void mutateThreads(ids, "archive")}
         className={MENU_ITEM_KEYED}
@@ -1213,6 +1204,7 @@ export const MessageList = memo(function MessageList() {
                       start={vItem.start}
                       size={vItem.size}
                       isSelected={isSelected}
+                      selecting={checkedIds.size > 0}
                       isChecked={checkedIds.has(row.thread.id)}
                       isCompact={isCompact}
                       isDark={isDark}

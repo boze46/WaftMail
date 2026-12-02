@@ -268,43 +268,60 @@ pub(crate) fn store_account_password(
     db.get_account(account_id)?.ok_or_else(|| "账号不存在".into())
 }
 
-/// Once the first real account is in, the sample mailbox goes away so samples never sit next
-/// to real mail. Failing to remove it must not fail adding the account.
 async fn retire_demo_after_real_account(app: &AppHandle, db: &Database) {
-    let Ok(dir) = app.path().app_data_dir() else {
-        return;
-    };
-    let demo_ids = db.demo_account_ids().unwrap_or_default();
-    // Hold every sample account still, as removing an account does.
+    if let Err(e) = update_onboarding_samples(app, db, false).await {
+        tracing::error!("移除示例邮箱失败: {e}");
+    }
+}
+
+#[tauri::command]
+pub async fn sync_onboarding_samples(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tour_finished: bool,
+) -> Result<bool, String> {
+    update_onboarding_samples(&app, &state.db, tour_finished).await
+}
+
+async fn update_onboarding_samples(
+    app: &AppHandle,
+    db: &Database,
+    tour_finished: bool,
+) -> Result<bool, String> {
+    let demo_ids = db.demo_account_ids()?;
+    if demo_ids.is_empty() {
+        return Ok(false);
+    }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let mut locks = Vec::new();
     for id in &demo_ids {
         locks.push(sync::account_lock(id).await);
     }
-    match retire_demo_mailbox(db, &dir.join("attachments")) {
-        Ok(true) => {
-            let _ = app.emit("waftmail://data-changed", ());
-        }
-        Ok(false) => {}
-        Err(e) => tracing::error!("移除示例邮箱失败: {e}"),
+    let active = reconcile_onboarding_samples(db, &dir.join("attachments"), tour_finished)?;
+    if !active {
+        let _ = app.emit("waftmail://data-changed", ());
     }
+    Ok(active)
 }
 
-/// Removes the sample mailbox, its cached files included, if a real account exists. Returns
-/// whether anything was removed.
-pub(crate) fn retire_demo_mailbox(
+/// Returns true while the first-run tour still has a sample mailbox to show.
+pub(crate) fn reconcile_onboarding_samples(
     db: &Database,
     attachments_dir: &std::path::Path,
+    tour_finished: bool,
 ) -> Result<bool, String> {
-    if !db.has_real_account()? {
+    let ids = db.demo_account_ids()?;
+    if ids.is_empty() {
         return Ok(false);
     }
-    let ids = db.demo_account_ids()?;
-    for id in &ids {
-        if let Err(e) = remove_cached_files(db, attachments_dir, id) {
-            tracing::warn!("示例邮箱的缓存文件未能全部删除: {e}");
-        }
+    if !tour_finished && !db.has_real_account()? {
+        return Ok(true);
     }
-    Ok(!ids.is_empty() && !db.remove_demo_data()?.is_empty())
+    for id in &ids {
+        remove_cached_files(db, attachments_dir, id)?;
+    }
+    db.remove_demo_data()?;
+    Ok(false)
 }
 
 /// Deletes the attachment files cached for one account. Only files inside `dir` are touched.

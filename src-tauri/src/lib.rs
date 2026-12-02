@@ -76,12 +76,48 @@ fn open_startup_database(path: &Path) -> Result<Database, StartupIssue> {
         detail,
         database_path: Some(path.to_string_lossy().into_owned()),
     };
-    let db = Database::open(path).map_err(|e| failure("打开邮件数据库", e))?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let marker = path.with_added_extension("initialized");
+    let io_issue = |e: std::io::Error| failure("打开邮件数据库", e.to_string());
+    let new_file = if path.try_exists().map_err(io_issue)? {
+        false
+    } else {
+        // Before the marker existed, a SQLite journal or a mail cache could be the
+        // only surviving part of a mailbox. Opening SQLite with CREATE could erase it.
+        for previous in [
+            marker.clone(), path.with_extension("sqlite-wal"), path.with_extension("sqlite-shm"),
+            path.with_extension("sqlite-journal"), dir.join("attachments"),
+            dir.join("staged-attachments"), dir.join("domain-icons"),
+        ] {
+            if previous.try_exists().map_err(io_issue)? {
+                return Err(failure("打开邮件数据库", "找不到原有的邮件数据库，请检查数据目录或从备份恢复。".into()));
+            }
+        }
+        std::fs::create_dir_all(dir).map_err(io_issue)?;
+        match std::fs::File::create_new(path) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(io_issue(e)),
+        }
+    };
+    let db = Database::open_mailbox_file(path, new_file).map_err(|e| failure("打开邮件数据库", e))?;
     db.migrate_security_rules_v2_once()
         .and_then(|_| db.ensure_security_ruleset(security::SECURITY_RULESET_VERSION))
         .map_err(|e| failure("升级邮件安全规则", e))?;
     db.recover_deliveries()
         .map_err(|e| failure("恢复发件箱", e))?;
+    if let Err(e) = std::fs::File::create_new(&marker) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            tracing::warn!("无法记录邮件数据库已初始化: {e}");
+        }
+    }
+    if new_file {
+        if let Err(e) = db.seed_demo_if_empty() {
+            tracing::warn!("初始化示例邮箱失败: {e}");
+        }
+    } else if let Err(e) = commands::reconcile_onboarding_samples(&db, &dir.join("attachments"), false) {
+        tracing::error!("移除示例邮箱失败: {e}");
+    }
     Ok(db)
 }
 
@@ -169,14 +205,6 @@ pub fn run() {
             };
             mail::files::set_staging_dir(data_dir.join("staged-attachments"));
             providers::domain_icon::set_cache_dir(data_dir.join("domain-icons"));
-            // Sample mail is only for a mailbox with no real account. Once one exists, the
-            // samples go (also for those who added an account before this rule) and never
-            // come back; a brand-new install still starts with them.
-            if let Err(e) = commands::retire_demo_mailbox(&db, &data_dir.join("attachments")) {
-                tracing::error!("移除示例邮箱失败: {e}");
-            }
-            let _ = db.seed_demo_if_empty();
-            let _ = db.ensure_demo_phishing_sample();
             // Some time after launch, drop staged attachment files nothing refers to any more.
             let sweep_db = db.clone();
             tauri::async_runtime::spawn(async move {
@@ -300,6 +328,7 @@ pub fn run() {
             commands::add_password_account,
             commands::start_oauth_account,
             commands::list_accounts,
+            commands::sync_onboarding_samples,
             commands::update_account_profile,
             commands::update_account_password,
             commands::review_sync_ops,

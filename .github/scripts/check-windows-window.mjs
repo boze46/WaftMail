@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [port, theme, widthArg, language, screenshot] = process.argv.slice(2);
+const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
 const width = Number(widthArg);
 const palette = JSON.parse(readFileSync(new URL("../../src/lib/windowsPalette.json", import.meta.url), "utf8"));
 const surface = "rgb(" + palette[theme].surface.join(", ") + ")";
@@ -60,6 +61,19 @@ try {
     return result.result.value;
   };
 
+  // A completed tour removes its sample mail. Give the isolated installer profile
+  // its own offline mailbox for the reading and shortcut checks.
+  const db = new DatabaseSync(database, { timeout: 5000 });
+  try {
+    const accounts = db.prepare("SELECT id, provider FROM accounts").all();
+    assert.ok(accounts.every((a) => a.id === "fixture-offline" || a.provider === "demo"));
+    if (!accounts.some((a) => a.id === "fixture-offline")) {
+      db.exec(readFileSync(new URL("../../tests/fixtures/offline-mailbox.sql", import.meta.url), "utf8"));
+    }
+  } finally {
+    db.close();
+  }
+
   // Set the theme through the same command used by Settings, then load the normal inbox.
   await waitFor(() => evaluate("(async () => {"
     + "const settings = await window.__TAURI_INTERNALS__.invoke('get_settings');"
@@ -78,6 +92,8 @@ try {
   await waitFor(() => evaluate("document.documentElement.lang === " + JSON.stringify(language)
     + " && !!document.querySelector(" + JSON.stringify(listRow) + ")"),
   Boolean, "Wait for the synthetic inbox in " + language);
+  assert.deepEqual(await evaluate("window.__TAURI_INTERNALS__.invoke('list_accounts').then(accounts => accounts.map(a => a.id))"),
+    ["fixture-offline"]);
   await evaluate("document.fonts.ready.then(() => true)");
 
   const sidebarToggle = '[data-tour=sidebar] button:has(.lucide-panel-left)';

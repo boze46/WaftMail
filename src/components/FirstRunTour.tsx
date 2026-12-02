@@ -8,8 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { uiText, useUiLanguage } from "@/i18n";
+import { toast } from "sonner";
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { shouldStartTour, useFirstRun } from "@/lib/firstRun";
+import { api } from "@/lib/tauri";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import { EASE_APPLE, SPRING_GENTLE } from "@/lib/motion";
 import { PressButton } from "@/components/motion/PressButton";
@@ -341,16 +343,27 @@ function Tour() {
   const isLast = index === STEP_COUNT - 1;
   const target = useAnchorBox(step.anchor);
 
-  const close = useCallback(() => finishTour(), [finishTour]);
+  const finishing = useRef(false);
+  const endTour = useCallback(async (openMailbox: boolean) => {
+    if (finishing.current) return;
+    finishing.current = true;
+    try {
+      await finishTour(hasDemo ? async () => {
+        await api.syncOnboardingSamples(true);
+        await useWaftmailStore.getState().refreshAll();
+      } : undefined);
+      if (openMailbox) useWaftmailStore.getState().setAddAccountOpen(true);
+    } catch (error) {
+      finishing.current = false;
+      toast.error(uiText("示例邮箱清理失败，请重试。"), { description: uiDiagnostic(error) });
+    }
+  }, [finishTour, hasDemo]);
+  const close = useCallback(() => { void endTour(false); }, [endTour]);
   const back = useCallback(() => setIndex((i) => Math.max(0, i - 1)), []);
   const next = useCallback(
     () => setIndex((i) => Math.min(STEP_COUNT - 1, i + 1)),
     []
   );
-  const addAccount = useCallback(() => {
-    finishTour();
-    useWaftmailStore.getState().setAddAccountOpen(true);
-  }, [finishTour]);
 
   // The tour describes the three-pane mailbox, so start from it with nothing in the way.
   useEffect(() => {
@@ -372,6 +385,7 @@ function Tour() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (useFirstRun.getState().phase !== "tour") return;
       // The mailbox behind the tour must not act on stray keys.
       event.stopImmediatePropagation();
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -426,14 +440,14 @@ function Tour() {
   } else if (isLast) {
     body = hasDemo
       ? uiText(
-          "现在看到的是示例邮件。登录后，你自己的邮件会同步到这台电脑上。支持 Gmail、Outlook、iCloud、QQ、163 等邮箱。"
+          "引导结束后，示例邮箱和邮件会自动移除。你可以现在添加自己的邮箱，也可以稍后从侧栏添加。"
         )
       : uiText(
           "登录后，你自己的邮件会同步到这台电脑上。支持 Gmail、Outlook、iCloud、QQ、163 等邮箱。"
         );
     primary = uiText("添加邮箱");
     dismiss = uiText("稍后再说");
-    onPrimary = addAccount;
+    onPrimary = () => { void endTour(true); };
   }
 
   return (
@@ -483,37 +497,19 @@ function Tour() {
   );
 }
 
-/**
- * A newcomer goes from the welcome scene straight to adding their mailbox. The guided tour
- * follows as soon as the mailbox is in front of them: over their own mail once it is in,
- * or over the samples if they closed the dialog without adding one.
- */
 export function FirstRunTour() {
   const phase = useFirstRun((s) => s.phase);
-  const askForAccount = useFirstRun((s) => s.askForAccount);
-  const accountsReady = useWaftmailStore((s) => s.accountsReady);
-  const hasOwnAccount = useWaftmailStore((s) =>
-    s.accounts.some((a) => a.provider !== "demo")
-  );
-  const accountCount = useWaftmailStore((s) => s.accounts.length);
-  // The tour starts only once nothing else is open on top of the mailbox.
+  const accountsReady = useWaftmailStore((s) => s.accountsStatus === "ready");
+  const hasSamples = useWaftmailStore((s) => s.accounts.some((a) => a.provider === "demo"));
   const busy = useWaftmailStore(
     (s) => s.addAccountOpen || s.settingsOpen
   );
 
   useEffect(() => {
-    if (!askForAccount || !accountsReady) return;
-    // Open the dialog before clearing the request, so the tour below never sees a moment
-    // with neither of them and starts underneath the dialog.
-    if (!hasOwnAccount) useWaftmailStore.getState().setAddAccountOpen(true);
-    useFirstRun.getState().accountAsked();
-  }, [askForAccount, accountsReady, hasOwnAccount]);
-
-  useEffect(() => {
-    if (shouldStartTour({ phase, askForAccount, accountsReady, accountCount, busy })) {
+    if (shouldStartTour({ phase, accountsReady, hasSamples, busy })) {
       useFirstRun.getState().startTour();
     }
-  }, [phase, askForAccount, accountsReady, accountCount, busy]);
+  }, [phase, accountsReady, hasSamples, busy]);
 
   return <AnimatePresence>{phase === "tour" && <Tour key="tour" />}</AnimatePresence>;
 }

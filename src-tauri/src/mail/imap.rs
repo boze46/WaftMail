@@ -125,13 +125,7 @@ pub(crate) async fn connect_imap(
         )
         .await
         .map_err(|_| "IMAP 登录超时，请检查网络连接或授权码".to_string())?
-        .map_err(|(e, _)| {
-            if credentials_rejected(&e) {
-                format!("{LOGIN_REJECTED}: {e}")
-            } else {
-                format!("IMAP 登录失败（请检查邮箱地址或授权码）: {e}")
-            }
-        })?
+        .map_err(|(e, _)| password_login_error(&e))?
     };
 
     // Send IMAP ID for Chinese providers (163/126/QQ/Exmail) to prevent Unsafe Login
@@ -156,16 +150,27 @@ pub(crate) fn login_rejected(error: &str) -> bool {
     error.starts_with(LOGIN_REJECTED)
 }
 
-/// A NO answer to LOGIN means the credentials were refused, unless the server says it is only
-/// busy or unavailable for now (RFC 5530); those clear up on their own.
+pub(crate) fn password_login_error(error: &async_imap::error::Error) -> String {
+    let message = if credentials_rejected(error) { LOGIN_REJECTED } else { "IMAP 登录未完成" };
+    format!("{message}: {error}")
+}
+
+/// Only an explicit credential rejection should suspend background sync. Many servers
+/// also send an unqualified NO for throttling, outages or connection limits.
 pub(crate) fn credentials_rejected(error: &async_imap::error::Error) -> bool {
     let async_imap::error::Error::No(detail) = error else {
         return false;
     };
-    let detail = detail.to_ascii_uppercase();
-    !["[UNAVAILABLE]", "[LIMIT]", "[INUSE]", "[SERVERBUG]"]
-        .iter()
-        .any(|temporary| detail.contains(temporary))
+    let detail = detail.to_lowercase();
+    if ["[unavailable]", "[limit]", "[inuse]", "[serverbug]", "temporar", "too many",
+        "try again later", "rate limit"].iter().any(|s| detail.contains(s)) {
+        return false;
+    }
+    ["[authenticationfailed]", "[expired]", "invalid credentials", "invalid password",
+     "incorrect password", "wrong password", "application-specific password required",
+     "app password required", "密码错误", "密碼錯誤", "授权码错误", "授權碼錯誤",
+     "パスワードが正しくありません", "mot de passe incorrect", "contraseña incorrecta"]
+        .iter().any(|s| detail.contains(s))
 }
 
 pub async fn test_imap_connection(

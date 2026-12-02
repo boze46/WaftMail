@@ -903,7 +903,7 @@ fn once_a_real_mailbox_is_added_no_connection_shows_a_sample_any_more() {
     assert_eq!(db.list_accounts().unwrap().len(), 1);
 
     // With only the samples there is nothing to remove yet.
-    assert!(!crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+    assert!(crate::commands::reconcile_onboarding_samples(&db, &attachments, false).unwrap());
     assert_eq!(db.list_accounts().unwrap()[0].id, demo);
 
     // They sign in to a mailbox of their own, which already holds two messages.
@@ -912,7 +912,7 @@ fn once_a_real_mailbox_is_added_no_connection_shows_a_sample_any_more() {
     for uid in 1..=2 {
         db.upsert_message(mail(&own, &folder, uid, newsletter_html(uid as usize, 1))).unwrap();
     }
-    assert!(crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+    assert!(!crate::commands::reconcile_onboarding_samples(&db, &attachments, false).unwrap());
 
     // Lists and counts (the list connection).
     assert_eq!(db.list_accounts().unwrap().iter().map(|a| a.id.clone()).collect::<Vec<_>>(), [own.clone()]);
@@ -943,9 +943,10 @@ fn once_a_real_mailbox_is_added_no_connection_shows_a_sample_any_more() {
     assert!(db.message_sender(&message.id).is_err());
 
     // Nothing brings the samples back: not a second removal, not the next launch.
-    assert!(!crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+    assert!(!crate::commands::reconcile_onboarding_samples(&db, &attachments, true).unwrap());
     assert!(!db.seed_demo_if_empty().unwrap());
-    db.ensure_demo_phishing_sample().unwrap();
+    drop(db);
+    let db = crate::open_startup_database(&dir.join("samples.sqlite")).unwrap();
     assert_eq!(db.list_accounts().unwrap().len(), 1);
     assert_eq!(db.sync_account_ids().unwrap(), [own]);
     drop(db);

@@ -60,12 +60,23 @@ function StartupGate() {
   const [issue, setIssue] = useState<StartupIssue | null>();
   useEffect(() => {
     let cancelled = false;
-    void api.getStartupIssue().then(
-      (result) => { if (!cancelled) setIssue(result); },
-      (error) => {
-        if (!cancelled) setIssue({ stage: uiText("连接桌面程序"), detail: String(error) });
+    let stage = uiText("连接桌面程序");
+    async function openMailbox() {
+      const result = await api.getStartupIssue();
+      if (cancelled) return;
+      if (!result) {
+        stage = uiText("准备收件箱");
+        const firstRun = useFirstRun.getState();
+        const samples = await api.syncOnboardingSamples(firstRun.phase === "done");
+        if (cancelled) return;
+        if (!samples && firstRun.phase !== "done") await firstRun.finishTour();
+        if (samples && firstRun.phase === "intro") startLaunchIntro(firstRun.finishIntro);
       }
-    );
+      if (!cancelled) setIssue(result);
+    }
+    void openMailbox().catch((error) => {
+      if (!cancelled) setIssue({ stage, detail: String(error) });
+    });
     return () => { cancelled = true; };
   }, []);
 
@@ -79,9 +90,12 @@ function StartupGate() {
         {issue.databasePath && (
           <code className="block break-all rounded-lg bg-[var(--waftmail-wash)] p-2.5 text-[12px]">{issue.databasePath}</code>
         )}
-        <p className="text-[13px] text-[var(--waftmail-ink-2)]">
+        {issue.databasePath ? <p className="text-[13px] text-[var(--waftmail-ink-2)]">
           {uiText("请完全退出 Waft，检查数据目录权限。如需从备份恢复，请先保留当前数据文件，再重新打开 Waft。")}
-        </p>
+        </p> : <button type="button" onClick={() => window.location.reload()}
+          className="rounded-lg bg-[var(--waftmail-accent)] text-white px-3.5 py-1.5 text-[12px] font-medium">
+          {uiText("重试")}
+        </button>}
       </section>
     </main>
   );
@@ -93,13 +107,7 @@ const ComposeWindowRoot = lazy(() =>
 );
 const composeWindow = isComposeWindow();
 
-if (!composeWindow) {
-  // The first time Waft is opened on this computer it greets the newcomer. Entering leads
-  // straight to adding a mailbox; the guided tour follows once the first one is in.
-  const firstRun = useFirstRun.getState();
-  if (firstRun.phase === "intro") startLaunchIntro(firstRun.finishIntro);
-  if (import.meta.env.DEV) installIntroDevTools(forgetFirstRun);
-}
+if (import.meta.env.DEV && !composeWindow) installIntroDevTools(forgetFirstRun);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

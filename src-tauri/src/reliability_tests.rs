@@ -265,6 +265,68 @@ fn scratch() -> PathBuf {
 }
 
 #[test]
+fn startup_seeds_a_new_install_once_and_keeps_an_existing_empty_mailbox_empty() {
+    let dir = scratch();
+    let path = dir.join("waftmail.sqlite");
+    let db = crate::open_startup_database(&path).unwrap();
+    assert_eq!(db.demo_account_ids().unwrap(), ["demo-waftmail"]);
+    assert!(!db.list_threads(None, "inbox", None, false, false, 20, None).unwrap().is_empty());
+    let owner = own_account(&db, "work", ProviderKind::CustomImap, AuthMethod::Password);
+    let thread = inbox_message(&db, &owner.id, 42, "retained");
+    db.set_account_reauth(&owner.id, true).unwrap();
+    drop(db);
+
+    let db = crate::open_startup_database(&path).unwrap();
+    let accounts = db.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, owner.id);
+    assert!(accounts[0].needs_reauth);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().summary.subject, "retained");
+    db.delete_account(&owner.id).unwrap();
+    drop(db);
+    assert!(crate::open_startup_database(&path).unwrap().list_accounts().unwrap().is_empty());
+
+    // Older versions have no installation marker. Their empty databases are still in use.
+    let legacy_path = dir.join("legacy.sqlite");
+    drop(Database::open(&legacy_path).unwrap());
+    assert!(crate::open_startup_database(&legacy_path).unwrap().list_accounts().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn startup_reports_a_missing_or_replaced_database_and_can_reopen_the_restored_file() {
+    let dir = scratch();
+    let path = dir.join("waftmail.sqlite");
+    let db = crate::open_startup_database(&path).unwrap();
+    let owner = own_account(&db, "work", ProviderKind::CustomImap, AuthMethod::Password);
+    drop(db);
+    let backup = dir.join("saved.sqlite");
+    std::fs::rename(&path, &backup).unwrap();
+    assert!(crate::open_startup_database(&path).is_err());
+    assert!(!path.exists());
+    std::fs::File::create(&path).unwrap();
+    let wal = path.with_extension("sqlite-wal");
+    std::fs::write(&wal, b"existing journal").unwrap();
+    assert!(crate::open_startup_database(&path).is_err());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(std::fs::read(&wal).unwrap(), b"existing journal");
+    std::fs::remove_file(wal).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
+    assert!(crate::open_startup_database(&path).unwrap().get_account(&owner.id).unwrap().is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // A pre-marker install can leave only an uncheckpointed SQLite journal behind.
+    let old = scratch();
+    let wal = old.join("waftmail.sqlite-wal");
+    std::fs::write(&wal, b"existing journal").unwrap();
+    assert!(crate::open_startup_database(&old.join("waftmail.sqlite")).is_err());
+    assert!(!old.join("waftmail.sqlite").exists());
+    assert_eq!(std::fs::read(wal).unwrap(), b"existing journal");
+    std::fs::remove_dir_all(old).unwrap();
+}
+
+#[test]
 fn damaged_database_and_failed_migration_leave_the_original_data_available_for_recovery() {
     let dir = scratch();
     let path = dir.join("waftmail.sqlite");
@@ -2516,8 +2578,12 @@ fn adding_a_real_account_removes_every_trace_of_the_samples_and_nothing_else() {
     sent.provider_msg_id = Some(sent.id.clone());
     sent.is_sent = true;
     sent.in_inbox = false;
-    sent.to = vec![Participant { name: "Friend".into(), email: "friend@example.invalid".into() }];
+    sent.to = vec![
+        Participant { name: "Friend".into(), email: "friend@example.invalid".into() },
+        Participant { name: "Billing".into(), email: "notifications@stripe.com".into() },
+    ];
     db.upsert_message(sent).unwrap();
+    raw.execute("INSERT INTO contacts(email,name,sent_count,last_used_at) VALUES ('former@example.invalid','Former colleague',1,1)", []).unwrap();
     queue_archive(&db, &kept);
     persist_draft(&db, req(&real), Some(i64::MAX)).unwrap();
     let real_message: String = raw
@@ -2533,6 +2599,8 @@ fn adding_a_real_account_removes_every_trace_of_the_samples_and_nothing_else() {
     crate::db::seed::populate_demo(&db).unwrap();
     let demo = "demo-waftmail";
     db.set_message_spam("demo-msg-newsletter", true).unwrap();
+    raw.execute("DELETE FROM threads WHERE id IN (SELECT thread_id FROM messages WHERE id IN ('demo-msg-phishing','demo-msg-stripe'))", []).unwrap();
+    assert!(!db.suggest_contacts("verify.xyz").unwrap().is_empty());
     // Drafts are keyed by their own id; give the sample ones ids of their own.
     persist_draft(&db, ComposeRequest { draft_id: Some("draft:demo-queued".into()), ..req(demo) }, Some(i64::MAX))
         .unwrap();
@@ -2547,7 +2615,7 @@ fn adding_a_real_account_removes_every_trace_of_the_samples_and_nothing_else() {
     assert!(!db.suggest_contacts("linear").unwrap().is_empty());
 
     let attachments = dir.join("attachments");
-    assert!(crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+    assert!(!crate::commands::reconcile_onboarding_samples(&db, &attachments, false).unwrap());
 
     assert_eq!(leftovers(&raw, demo), Vec::<String>::new());
     let search_rows: i64 = raw
@@ -2564,7 +2632,7 @@ fn adding_a_real_account_removes_every_trace_of_the_samples_and_nothing_else() {
         .iter().all(|t| t.account_id == real));
     // Byte for byte what the user's own mailbox held before the samples came and went.
     assert_eq!(stored_rows(&raw), before);
-    assert!(!crate::commands::retire_demo_mailbox(&db, &attachments).unwrap());
+    assert!(!crate::commands::reconcile_onboarding_samples(&db, &attachments, true).unwrap());
 
     drop((db, raw));
     std::fs::remove_dir_all(dir).unwrap();
@@ -2575,11 +2643,6 @@ fn startup_clears_leftover_samples_and_never_seeds_them_beside_real_mail() {
     let dir = scratch();
     let path = dir.join("startup.sqlite");
     let attachments = dir.join("attachments");
-    let startup = |db: &Database| {
-        crate::commands::retire_demo_mailbox(db, &attachments).unwrap();
-        db.seed_demo_if_empty().unwrap();
-        db.ensure_demo_phishing_sample().unwrap();
-    };
 
     // Someone who added an account before samples were removed automatically.
     let db = Database::open(&path).unwrap();
@@ -2606,8 +2669,7 @@ fn startup_clears_leftover_samples_and_never_seeds_them_beside_real_mail() {
     std::fs::write(real_dir.join("mine.pdf"), b"real").unwrap();
     drop((db, raw));
 
-    let db = Database::open(&path).unwrap();
-    startup(&db);
+    let db = crate::open_startup_database(&path).unwrap();
     assert_eq!(
         db.list_accounts().unwrap().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
         [real.as_str()]
@@ -2619,10 +2681,38 @@ fn startup_clears_leftover_samples_and_never_seeds_them_beside_real_mail() {
     drop(db);
 
     // The next launch stays free of samples.
-    let db = Database::open(&path).unwrap();
-    startup(&db);
+    let db = crate::open_startup_database(&path).unwrap();
     assert_eq!(db.list_accounts().unwrap().len(), 1);
     assert!(db.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn finishing_the_tour_without_signing_in_retires_the_demo_across_restarts() {
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    let db = crate::open_startup_database(&path).unwrap();
+    assert!(db.get_message_for_security("demo-msg-otp").unwrap().is_some());
+    let attachments = dir.join("attachments");
+    assert!(crate::commands::reconcile_onboarding_samples(&db, &attachments, false).unwrap());
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute("DELETE FROM threads WHERE id=(SELECT thread_id FROM messages WHERE id='demo-msg-phishing')", []).unwrap();
+    sql.execute_batch("CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON accounts
+        BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END;").unwrap();
+    assert!(crate::commands::reconcile_onboarding_samples(&db, &attachments, true).is_err());
+    assert!(db.get_message_for_security("demo-msg-otp").unwrap().is_some());
+    sql.execute_batch("DROP TRIGGER interrupt_cleanup").unwrap();
+    drop(sql);
+    assert!(!crate::commands::reconcile_onboarding_samples(&db, &attachments, true).unwrap());
+    assert!(!crate::commands::reconcile_onboarding_samples(&db, &attachments, true).unwrap());
+    drop(db);
+
+    let db = crate::open_startup_database(&path).unwrap();
+    assert!(db.list_accounts().unwrap().is_empty());
+    assert!(db.get_message_for_security("demo-msg-otp").unwrap().is_none());
+    assert!(db.suggest_contacts("linear").unwrap().is_empty());
+    assert!(db.suggest_contacts("verify.xyz").unwrap().is_empty());
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2631,23 +2721,20 @@ fn startup_clears_leftover_samples_and_never_seeds_them_beside_real_mail() {
 fn samples_are_seeded_only_while_no_real_account_exists() {
     // A brand-new install still opens on the samples, phishing example included.
     let fresh = Database::open_in_memory().unwrap();
-    assert!(!crate::commands::retire_demo_mailbox(&fresh, std::path::Path::new("missing")).unwrap());
+    assert!(!crate::commands::reconcile_onboarding_samples(&fresh, std::path::Path::new("missing"), false).unwrap());
     assert!(fresh.seed_demo_if_empty().unwrap());
-    fresh.ensure_demo_phishing_sample().unwrap();
     assert!(fresh.get_message_for_security("demo-msg-phishing").unwrap().is_some());
-    assert!(!crate::commands::retire_demo_mailbox(&fresh, std::path::Path::new("missing")).unwrap());
+    assert!(crate::commands::reconcile_onboarding_samples(&fresh, std::path::Path::new("missing"), false).unwrap());
     assert_eq!(fresh.demo_account_ids().unwrap(), ["demo-waftmail"]);
 
     // Only a real account: nothing is seeded.
     let own = Database::open_in_memory().unwrap();
     own_account(&own, "acc-own", ProviderKind::Gmail, AuthMethod::Oauth);
     assert!(!own.seed_demo_if_empty().unwrap());
-    own.ensure_demo_phishing_sample().unwrap();
     assert!(own.demo_account_ids().unwrap().is_empty());
     assert!(own.get_message_for_security("demo-msg-phishing").unwrap().is_none());
 
-    // An older install that has samples beside real mail but lacks the phishing example does
-    // not get it back.
+    // Neither an existing demo-only mailbox nor a real one receives a deleted sample again.
     let dir = scratch();
     let path = dir.join("older.sqlite");
     let older = Database::open(&path).unwrap();
@@ -2656,9 +2743,15 @@ fn samples_are_seeded_only_while_no_real_account_exists() {
         .unwrap()
         .execute("DELETE FROM threads WHERE id IN (SELECT thread_id FROM messages WHERE id='demo-msg-phishing')", [])
         .unwrap();
-    own_account(&older, "acc-older", ProviderKind::Icloud, AuthMethod::Password);
-    older.ensure_demo_phishing_sample().unwrap();
+    drop(older);
+    let older = crate::open_startup_database(&path).unwrap();
     assert!(older.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    assert_eq!(older.demo_account_ids().unwrap(), ["demo-waftmail"]);
+    own_account(&older, "acc-older", ProviderKind::Icloud, AuthMethod::Password);
+    drop(older);
+    let older = crate::open_startup_database(&path).unwrap();
+    assert!(older.get_message_for_security("demo-msg-phishing").unwrap().is_none());
+    assert!(older.demo_account_ids().unwrap().is_empty());
     drop(older);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2756,6 +2849,45 @@ fn only_a_refused_password_stops_sync_and_asks_for_a_new_one() {
     // A later successful sync clears it again.
     db.mark_account_synced(&password.id).unwrap();
     assert!(!db.account_needs_reauth(&password.id).unwrap());
+}
+
+#[tokio::test]
+async fn temporary_imap_login_replies_leave_the_account_scheduled_for_retry() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "work", ProviderKind::CustomImap, AuthMethod::Password);
+    for (reply, permanent) in [
+        ("Temporary authentication failure. Try again later", false),
+        ("Too many simultaneous connections", false),
+        ("[UNAVAILABLE] Authentication failed", false),
+        ("[AUTHENTICATIONFAILED] Temporary login failure, try again later", false),
+        ("Service d’authentification indisponible", false),
+        ("Login denied", false),
+        ("[AUTHENTICATIONFAILED] Invalid credentials", true),
+        ("[ALERT] Application-specific password required", true),
+        ("Invalid password", true),
+        ("Mot de passe incorrect", true),
+        ("Contraseña incorrecta", true),
+        ("密码错误", true),
+        ("密碼錯誤", true),
+        ("パスワードが正しくありません", true),
+    ] {
+        let (client, wire) = tokio::io::duplex(2048);
+        let server = async {
+            let (read, mut write) = tokio::io::split(wire);
+            let line = BufReader::new(read).lines().next_line().await.unwrap().unwrap();
+            let (tag, command) = line.split_once(' ').unwrap();
+            assert!(command.starts_with("LOGIN "));
+            write.write_all(format!("{tag} NO {reply}\r\n").as_bytes()).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(async_imap::Client::new(client).login("work", "fixture"), server);
+        let (error, _) = result.err().expect("fixture refused LOGIN");
+        db.set_account_reauth(&account.id, false).unwrap();
+        let detail = crate::mail::imap::password_login_error(&error);
+        crate::mail::sync::note_rejected_password(&db, &account, &detail);
+        assert_eq!(db.sync_account_ids().unwrap().contains(&account.id), !permanent, "{reply}");
+        assert_eq!(db.list_accounts().unwrap().len(), 1);
+    }
 }
 
 #[test]

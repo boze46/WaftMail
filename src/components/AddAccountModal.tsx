@@ -1,5 +1,5 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import {
   X,
@@ -91,6 +91,7 @@ const stepVariants: Variants = {
 };
 
 export function AddAccountModal() {
+  const titleRef = useRef<HTMLHeadingElement>(null);
   useUiLanguage();
   const { addAccountOpen, setAddAccountOpen, presets, refreshAll } = useWaftmailSelect(
     "addAccountOpen",
@@ -389,6 +390,7 @@ export function AddAccountModal() {
   return (
     <ModalDialog
       open={addAccountOpen}
+      initialFocusRef={titleRef}
       onOpenChange={setAddAccountOpen}
       label={selectedPreset ? uiText("连接 {0}", uiText(selectedPreset.name)) : uiText("添加邮箱账号")}
       backdropClassName="z-[225] bg-black/35"
@@ -417,7 +419,7 @@ export function AddAccountModal() {
                 ) : (
                   <>
                     <ProviderIcon provider="demo" size={20} />
-                    <h3 className="text-[14px] font-semibold text-[var(--waftmail-ink)]">
+                    <h3 ref={titleRef} tabIndex={-1} className="text-[14px] font-semibold text-[var(--waftmail-ink)] outline-none">
                       {uiText("添加邮箱账号")}
                     </h3>
                   </>

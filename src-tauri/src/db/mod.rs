@@ -12,7 +12,7 @@ use crate::models::{
 use crate::privacy::{build_fts_query, extract_otp_code, scan_trackers, tokenize_for_fts};
 use crate::providers::presets::capabilities_for;
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -127,8 +127,32 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+        Self::with_writer(path.as_ref(), conn)
+    }
+
+    pub(crate) fn open_mailbox_file(path: &Path, new_file: bool) -> Result<Self, String> {
+        const MISSING_ACCOUNTS: &str = "现有文件缺少邮箱账号表，请检查邮件数据库或从备份恢复。";
+        // Opening a zero-byte database can cause SQLite to discard its surviving journal.
+        if !new_file && std::fs::metadata(path).map_err(|e| e.to_string())?.len() == 0 {
+            return Err(MISSING_ACCOUNTS.into());
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|e| e.to_string())?;
+        if !new_file {
+            let has_accounts: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts')",
+                [], |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if !has_accounts {
+                return Err(MISSING_ACCOUNTS.into());
+            }
+        }
+        Self::with_writer(path, conn)
+    }
+
+    fn with_writer(path: &Path, conn: Connection) -> Result<Self, String> {
         schema::init_schema(&conn).map_err(|e| e.to_string())?;
-        let read = Connection::open(&path).map_err(|e| e.to_string())?;
+        let read = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
         read.execute_batch(
             "PRAGMA busy_timeout = 5000;
              PRAGMA temp_store = MEMORY;
@@ -137,7 +161,7 @@ impl Database {
              PRAGMA query_only = ON;",
         )
         .map_err(|e| e.to_string())?;
-        let quick = Connection::open(&path).map_err(|e| e.to_string())?;
+        let quick = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
         quick
             .execute_batch(
                 "PRAGMA busy_timeout = 5000;
@@ -218,36 +242,6 @@ impl Database {
         Ok(false)
     }
 
-    pub fn ensure_demo_phishing_sample(&self) -> Result<(), String> {
-        let should_insert = {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            let has_demo_account: bool = conn
-                .query_row(
-                    "SELECT 1 FROM accounts WHERE id = 'demo-waftmail'",
-                    [],
-                    |_| Ok(true),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .unwrap_or(false);
-            let has_phishing_msg: bool = conn
-                .query_row(
-                    "SELECT 1 FROM messages WHERE id = 'demo-msg-phishing'",
-                    [],
-                    |_| Ok(true),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .unwrap_or(false);
-            // Samples never join a mailbox that already holds real mail.
-            has_demo_account && !has_phishing_msg && !has_real_account(&conn)?
-        };
-        if should_insert {
-            seed::insert_demo_phishing_message(self)?;
-        }
-        Ok(())
-    }
-
     /// Whether the user has connected a mailbox of their own.
     pub fn has_real_account(&self) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -261,15 +255,10 @@ impl Database {
 
     /// Deletes the sample mailbox with everything stored for it (folders, threads, messages,
     /// bodies, attachment records, drafts and outbox, queued operations, sync cursors, risk
-    /// results, search entries, translations and the contacts only it introduced), but only
-    /// once a real account exists. Real accounts and their mail are left as they are.
-    /// Returns the ids of the removed sample accounts.
-    pub fn remove_demo_data(&self) -> Result<Vec<String>, String> {
+    /// results, search entries, translations and the contacts only it introduced).
+    pub(crate) fn remove_demo_data(&self) -> Result<(), String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
-        if !has_real_account(&tx)? {
-            return Ok(Vec::new());
-        }
         let ids = demo_account_ids(&tx)?;
         let mut contacts = BTreeSet::new();
         for id in &ids {
@@ -297,6 +286,30 @@ impl Database {
             tx.execute("DELETE FROM accounts WHERE id=?1", [id])
                 .map_err(|e| e.to_string())?;
         }
+        // Suggestions outlive permanently deleted letters. An exclusively demo mailbox
+        // has no personal suggestions. In a mixed mailbox, keep unrelated history.
+        if !ids.is_empty() && !has_real_account(&tx)? {
+            tx.execute("DELETE FROM contacts", []).map_err(|e| e.to_string())?;
+            return tx.commit().map_err(|e| e.to_string());
+        }
+        if ids.iter().any(|id| id == seed::DEMO_ACCOUNT_ID) {
+            for (email, (sent, received)) in seed::sample_contact_counts() {
+                if contacts.contains(&email) {
+                    continue;
+                }
+                let rebuild: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM contacts WHERE email=?1 AND (
+                       (sent_count=?2 AND received_count=?3)
+                       OR EXISTS(SELECT 1 FROM messages WHERE is_sent=0 AND lower(from_email)=?1)
+                       OR EXISTS(SELECT 1 FROM messages m, json_each(m.to_json) j
+                                 WHERE m.is_sent=1 AND lower(j.value->>'email')=?1)))",
+                    params![email, sent, received], |row| row.get(0),
+                ).map_err(|e| e.to_string())?;
+                if rebuild {
+                    contacts.insert(email);
+                }
+            }
+        }
         // Contacts the samples introduced are rebuilt from the mail that remains, so an
         // address that only appeared in a sample leaves the suggestions.
         for email in &contacts {
@@ -312,8 +325,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(ids)
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn insert_account(&self, account: &Account) -> Result<(), String> {

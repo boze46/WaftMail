@@ -1,17 +1,18 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { motion } from "motion/react";
 import { cn } from "@/lib/cn";
 import { SPRING_GENTLE, TRANSITION_FAST } from "@/lib/motion";
 
 export function ModalDialog({
-  open, onOpenChange, label, backdropClassName, panelClassName, children,
+  open, onOpenChange, label, backdropClassName, panelClassName, initialFocusRef, children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   label: string;
   backdropClassName: string;
   panelClassName: string;
+  initialFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   const opener = useRef<HTMLElement | null>(null);
@@ -31,9 +32,13 @@ export function ModalDialog({
               asChild
               aria-modal="true"
               aria-describedby={undefined}
-              onOpenAutoFocus={() => {
+              onOpenAutoFocus={(event) => {
                 const active = document.activeElement;
                 opener.current = active instanceof HTMLElement ? active : null;
+                if (initialFocusRef?.current) {
+                  event.preventDefault();
+                  initialFocusRef.current.focus({ preventScroll: true });
+                }
               }}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();

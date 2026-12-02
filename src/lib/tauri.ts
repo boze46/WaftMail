@@ -54,6 +54,8 @@ export interface StartupIssue {
 
 export const api = {
   getStartupIssue: () => invoke<StartupIssue | null>("get_startup_issue"),
+  syncOnboardingSamples: (tourFinished: boolean) =>
+    invoke<boolean>("sync_onboarding_samples", { tourFinished }),
   listProviderPresets: () => invoke<ProviderPreset[]>("list_provider_presets"),
   discoverAutoconfig: (email: string) =>
     invoke<AutoconfigResult>("discover_email_autoconfig", { email }),

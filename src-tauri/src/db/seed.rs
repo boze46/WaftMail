@@ -4,13 +4,15 @@ use crate::models::{
 };
 use crate::providers::presets::capabilities_for;
 use chrono::Utc;
+use std::collections::BTreeMap;
+
+pub(super) const DEMO_ACCOUNT_ID: &str = "demo-waftmail";
 
 pub fn populate_demo(db: &Database) -> Result<(), String> {
     let now = Utc::now().timestamp_millis();
-    let hour = 3_600_000_i64;
     let day = 86_400_000_i64;
 
-    let account_id = "demo-waftmail".to_string();
+    let account_id = DEMO_ACCOUNT_ID.to_string();
     let account = Account {
         id: account_id.clone(),
         email: "alex@waft.example".into(),
@@ -29,12 +31,42 @@ pub fn populate_demo(db: &Database) -> Result<(), String> {
 
     db.insert_account(&account)?;
     db.ensure_default_folders(&account_id)?;
+    for message in sample_messages(now) {
+        db.upsert_message(message)?;
+    }
+    db.mutate_threads(&crate::models::ThreadMutationRequest {
+        thread_ids: vec![format!("{account_id}:th:th-arch-1")],
+        action: "archive".into(),
+        target_folder_id: None,
+        snooze_until: None,
+    })?;
+    Ok(())
+}
+
+pub(super) fn sample_contact_counts() -> BTreeMap<String, (i64, i64)> {
+    let mut counts = BTreeMap::<_, (i64, i64)>::new();
+    for message in sample_messages(0) {
+        if message.is_sent {
+            for recipient in message.to {
+                counts.entry(recipient.email.to_lowercase()).or_default().0 += 1;
+            }
+        } else {
+            counts.entry(message.from.email.to_lowercase()).or_default().1 += 1;
+        }
+    }
+    counts
+}
+
+fn sample_messages(now: i64) -> Vec<UpsertMessageInput> {
+    let hour = 3_600_000_i64;
+    let day = 86_400_000_i64;
+    let account_id = DEMO_ACCOUNT_ID.to_string();
     let inbox_id = format!("{account_id}:inbox");
     let sent_id = format!("{account_id}:sent");
     let archive_id = format!("{account_id}:archive");
     let drafts_id = format!("{account_id}:drafts");
 
-    let messages = vec![
+    vec![
         // 1. OTP Email (English + Chinese code banner showcase)
         UpsertMessageInput {
             id: "demo-msg-otp".into(),
@@ -677,31 +709,15 @@ pub fn populate_demo(db: &Database) -> Result<(), String> {
             attachments: vec![],
             local_state: None,
         },
-    ];
-
-    for msg in messages {
-        db.upsert_message(msg)?;
-    }
-
-    // Mark archived thread explicitly as archived
-    db.mutate_threads(&crate::models::ThreadMutationRequest {
-        thread_ids: vec![format!("{account_id}:th:th-arch-1")],
-        action: "archive".into(),
-        target_folder_id: None,
-        snooze_until: None,
-    })?;
-
-    insert_demo_phishing_message(db)?;
-
-    Ok(())
+        phishing_message(now),
+    ]
 }
 
-pub fn insert_demo_phishing_message(db: &Database) -> Result<(), String> {
-    let now = Utc::now().timestamp_millis();
-    let account_id = "demo-waftmail".to_string();
+fn phishing_message(now: i64) -> UpsertMessageInput {
+    let account_id = DEMO_ACCOUNT_ID.to_string();
     let inbox_id = format!("{account_id}:inbox");
 
-    db.upsert_message(UpsertMessageInput {
+    UpsertMessageInput {
         id: "demo-msg-phishing".into(),
         account_id,
         folder_id: inbox_id,
@@ -748,7 +764,5 @@ pub fn insert_demo_phishing_message(db: &Database) -> Result<(), String> {
         labels: vec!["安全演示".into()],
         attachments: vec![],
         local_state: None,
-    })?;
-
-    Ok(())
+    }
 }

@@ -46,8 +46,7 @@ type SettingsChange = Partial<AppSettings> | ((saved: AppSettings) => Partial<Ap
 interface WaftmailState {
   presets: ProviderPreset[];
   accounts: Account[];
-  /** The account list has been read from disk at least once. */
-  accountsReady: boolean;
+  accountsStatus: "loading" | "ready" | "error";
   /** The account whose browser sign-in is under way, if any. */
   reauthorizingId: string | null;
   folders: Folder[];
@@ -101,6 +100,7 @@ interface WaftmailState {
 
   // Actions
   bootstrap: () => Promise<void>;
+  refreshAccounts: () => Promise<void>;
   refreshAll: (changes?: SyncDataChange[]) => Promise<void>;
   refreshThreads: (changes?: SyncDataChange[]) => Promise<void>;
   selectThread: (threadId: string | null) => Promise<void>;
@@ -444,10 +444,20 @@ function changedThread(changes: SyncDataChange[], id: string, accountId?: string
 
 async function refreshAccounts() {
   const version = ++accountsVersion;
-  const accounts = await api.listAccounts();
+  if (useWaftmailStore.getState().accountsStatus === "error") {
+    useWaftmailStore.setState({ accountsStatus: "loading" });
+  }
+  let accounts: Account[];
+  try {
+    accounts = await api.listAccounts();
+  } catch (error) {
+    if (version !== accountsVersion) return;
+    useWaftmailStore.setState({ accountsStatus: "error" });
+    throw error;
+  }
   if (version !== accountsVersion) return;
   const previous = useWaftmailStore.getState().accounts;
-  useWaftmailStore.setState((s) => ({ accounts: shareList(s.accounts, accounts), accountsReady: true }));
+  useWaftmailStore.setState((s) => ({ accounts: shareList(s.accounts, accounts), accountsStatus: "ready" }));
   const gone = previous.filter((old) => !accounts.some((account) => account.id === old.id));
   if (gone.length) forgetAccounts(gone, accounts);
 }
@@ -595,7 +605,7 @@ async function undoMove(trips: Array<{ id: string; steps: ReturnStep[] }>) {
 export const useWaftmailStore = create<WaftmailState>((set, get) => ({
   presets: [],
   accounts: [],
-  accountsReady: false,
+  accountsStatus: "loading",
   reauthorizingId: null,
   folders: [],
   threads: [],
@@ -683,12 +693,14 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       api.getTranslationConfig().catch(() => null),
       api.getDecisionConfig().catch(() => null),
       loadSettings().catch(() => { toast.error(uiText("无法读取设置，请稍后重试")); }),
-      refreshAccounts(),
+      refreshAccounts().catch(() => toast.error(uiText("无法读取邮箱账号"))),
       refreshFolders(null),
     ]);
     set({ presets, aiConfig, translationConfig, decisionConfig });
     await threadsDone;
   },
+
+  refreshAccounts,
 
   refreshAll: async (changes) => {
     if (!changes) lastRefreshStartedAt = performance.now();
