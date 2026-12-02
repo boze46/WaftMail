@@ -4,10 +4,8 @@ import { openMailLink } from "@/lib/mailConfirmation";
 import { canPreviewImage, openAttachment, saveAttachments } from "@/lib/attachmentActions";
 import { readMessageBody, useDefaultRemoteImages, useMessageBody } from "@/lib/messageBody";
 import {
-  createContext,
   memo,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -46,7 +44,6 @@ import {
   FileCode2,
   Printer,
   FolderInput,
-  Languages,
   Loader2,
   X,
   Inbox,
@@ -64,6 +61,7 @@ import {
   type EmailTranslationState,
 } from "@/components/SandboxedEmailFrame";
 import { AccountIcon } from "@/components/ProviderIcon";
+import { MessageRecipients } from "@/components/MessageRecipients";
 import { SecurityCard } from "@/components/SecurityCard";
 import { AiReplyPopover } from "@/components/AiReplyPopover";
 import { getAvatarStyle } from "@/lib/avatarPalette";
@@ -83,15 +81,9 @@ import {
 import {
   detectNeedsTranslation,
   isAlreadyInTarget,
-  languageLabel,
   providerLabel as formatProviderLabel,
   resolveTranslationTarget,
 } from "@/lib/emailTranslator";
-import {
-  followTranslation,
-  translateForeignMailAlways,
-  useTranslationSession,
-} from "@/lib/translationSession";
 import { api } from "@/lib/tauri";
 import { moveOptions, recentMoveTargets, recentRank } from "@/lib/moveTargets";
 import { cn } from "@/lib/cn";
@@ -200,19 +192,6 @@ function AttachmentList({
   );
 }
 
-/**
- * What the reader puts above the body of a single mail. The mail block is memoized and the
- * reader builds this anew on every render, so the block is handed one fixed placeholder
- * and the content travels past it.
- */
-const FlatExtraContentContext = createContext<React.ReactNode>(null);
-
-function FlatExtraContent() {
-  return useContext(FlatExtraContentContext);
-}
-
-const FLAT_EXTRA_CONTENT = <FlatExtraContent />;
-
 const MessageBodyBlock = memo(function MessageBodyBlock({
   msg,
   isFlat,
@@ -226,7 +205,6 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
   flatAccount,
   flatAccountEmail,
   flatLabels,
-  flatExtraContent,
   translationTarget,
   translationNonce,
   translationForceRefresh,
@@ -250,7 +228,6 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
   flatAccount?: Pick<Account, "provider" | "email" | "color">;
   flatAccountEmail?: string;
   flatLabels?: string[];
-  flatExtraContent?: React.ReactNode;
   translationTarget?: string | null;
   translationNonce?: number;
   translationForceRefresh?: boolean;
@@ -460,15 +437,11 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
             </div>
           )}
 
-          {/* Line 3 (isFlat) / Line 2 (multi): Recipients or Snippet */}
-          <div className="mt-0.5 min-h-[18px] leading-[18px] text-[12px] text-[var(--waftmail-ink-3)] truncate">
-            {expanded || isFlat
-              ? [
-                  uiText("收件人：{0}", msg.to.map((p) => p.name || p.email).join(", ")),
-                  ...(msg.cc.length ? [uiText("抄送：{0}", msg.cc.map((p) => p.name || p.email).join(", "))] : []),
-                ].join(" · ")
-              : msg.snippet}
-          </div>
+          {expanded || isFlat ? (
+            <MessageRecipients to={msg.to} cc={msg.cc} bcc={msg.bcc} />
+          ) : (
+            <div className="mt-0.5 min-h-[18px] truncate text-xs leading-[18px] text-[var(--waftmail-ink-3)]">{msg.snippet}</div>
+          )}
         </div>
       </header>
 
@@ -476,10 +449,6 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
         <SecurityCard message={msg} expanded={isFlat || expanded} onLocalAnalysis={onLocalAnalysis}
           blockedTrackers={sanitized?.blockedTrackerCount ?? 0} trackerVendors={sanitized?.blockedTrackerVendors} />
       </div>
-      {isFlat && flatExtraContent && (
-        <div className="mb-2.5 space-y-2">{flatExtraContent}</div>
-      )}
-
       <AnimatePresence initial={false}>
         {(expanded || isFlat) && (
           <motion.div
@@ -662,7 +631,8 @@ export const ThreadReader = memo(function ThreadReader({
   const [scrolled, setScrolled] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const [translationTarget, setTranslationTarget] = useState<string | null>(null);
+  const [translation, setTranslation] = useState<{ threadId: string; target: string } | null>(null);
+  const translationTarget = translation && translation.threadId === activeDetail?.summary.id ? translation.target : null;
   const [translationNonce, setTranslationNonce] = useState(0);
   const [translationForceRefresh, setTranslationForceRefresh] = useState(false);
   const [translationStates, setTranslationStates] = useState<
@@ -671,7 +641,6 @@ export const ThreadReader = memo(function ThreadReader({
   const [translatedSubject, setTranslatedSubject] = useState<string | null>(
     null
   );
-  const [dismissedSuggest, setDismissedSuggest] = useState(false);
   const subjectReqRef = useRef(0);
   const autoCheckedThreadRef = useRef<string | null>(null);
   const toggleHandlerRef = useRef<() => void>(() => {});
@@ -685,17 +654,15 @@ export const ThreadReader = memo(function ThreadReader({
     setPreviewAttachment(null);
     subjectReqRef.current += 1;
     autoCheckedThreadRef.current = null;
-    setTranslationTarget(null);
+    setTranslation(null);
     setTranslationForceRefresh(false);
     setTranslationStates({});
     setTranslatedSubject(null);
-    setDismissedSuggest(false);
   }, [activeDetail?.summary.id]);
 
   const startTranslate = (targetLang: string, forceRefresh = false) => {
     if (!activeDetail) return;
-    setDismissedSuggest(false);
-    setTranslationTarget(targetLang);
+    setTranslation({ threadId: activeDetail.summary.id, target: targetLang });
     setTranslationForceRefresh(forceRefresh);
     setTranslationNonce((n) => n + 1);
 
@@ -724,41 +691,19 @@ export const ThreadReader = memo(function ThreadReader({
 
   const showOriginal = () => {
     subjectReqRef.current += 1;
-    setTranslationTarget(null);
+    setTranslation(null);
     setTranslationForceRefresh(false);
     setTranslatedSubject(null);
     setTranslationStates({});
   };
-  const showOriginalRef = useRef(showOriginal);
-  showOriginalRef.current = showOriginal;
-  const shownThreadRef = useRef<string | null>(null);
-  shownThreadRef.current = activeDetail?.summary.id ?? null;
-
   const defaultTargetLang = resolveTranslationTarget(translationConfig?.targetLanguage, locale);
-
-  // Translating by hand keeps later foreign mail translated; asking for the original stops it.
-  const translateByHand = () => {
-    startTranslate(defaultTargetLang, false);
-    followTranslation(true);
-  };
-
-  const translateAlways = () => {
-    const threadId = activeDetail?.summary.id;
-    if (!threadId) return;
-    startTranslate(defaultTargetLang, false);
-    void translateForeignMailAlways(() => {
-      if (shownThreadRef.current === threadId) showOriginalRef.current();
-    });
-  };
 
   toggleHandlerRef.current = () => {
     if (!activeDetail) return;
     if (translationTarget) {
       showOriginal();
-      followTranslation(false);
-      setDismissedSuggest(true);
     } else {
-      translateByHand();
+      startTranslate(defaultTargetLang);
     }
   };
 
@@ -769,15 +714,11 @@ export const ThreadReader = memo(function ThreadReader({
   }, []);
 
   useEffect(() => {
-    if (!activeDetail) return;
+    if (!activeDetail || translationConfig?.autoTranslate !== "always" || activeDetail.summary.isSpam) return;
     const { summary, messages } = activeDetail;
     if (autoCheckedThreadRef.current === summary.id) return;
     autoCheckedThreadRef.current = summary.id;
 
-    const automatic =
-      translationConfig?.autoTranslate === "always" ||
-      useTranslationSession.getState().following;
-    if (!automatic || summary.isSpam) return;
     const tail = messages[messages.length - 1];
     if (!tail) return;
     const sample = `${summary.subject}\n${tail.textBody || tail.snippet}`;
@@ -883,8 +824,6 @@ export const ThreadReader = memo(function ThreadReader({
       },
     });
     showOriginal();
-    // Do not retry on every following mail while the service is failing.
-    followTranslation(false);
   }, [translationSummary.status, translationSummary.error]);
 
   const searchPillButton = (
@@ -961,17 +900,6 @@ export const ThreadReader = memo(function ThreadReader({
 
   const { summary, messages } = activeDetail;
   const lastSender = lastMessage?.from ?? { name: "", email: "" };
-
-  const suggestTranslation =
-    translationConfig?.autoTranslate === "suggest" &&
-    !translationTarget &&
-    !dismissedSuggest &&
-    !summary.isSpam &&
-    Boolean(lastMessage) &&
-    detectNeedsTranslation(
-      `${summary.subject}\n${lastMessage?.textBody || lastMessage?.snippet || ""}`,
-      defaultTargetLang
-    );
 
   const displaySubject =
     translationTarget && translatedSubject ? translatedSubject : summary.subject;
@@ -1186,53 +1114,6 @@ export const ThreadReader = memo(function ThreadReader({
     .map(({ option }) => option);
 
   const isSingleMessage = messages.length === 1;
-
-  const translationNotice = (
-    <>
-      <AnimatePresence initial={false}>
-        {suggestTranslation && (
-          <motion.div
-            key="translate-banner"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={TRANSITION_BASE}
-            className="overflow-hidden"
-          >
-            <div className="rounded-lg border border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-wash)] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--waftmail-ink-2)]">
-              <div className="flex items-center gap-2 min-w-0">
-                <Languages className="w-3.5 h-3.5 text-[var(--waftmail-accent)] shrink-0" />
-                <span className="truncate">{uiText("检测到外语邮件内容")}</span>
-              </div>
-              <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={translateByHand}
-                  className="font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
-                >
-                  {uiText("翻译为{0}", languageLabel(defaultTargetLang))}
-                </button>
-                <button
-                  type="button"
-                  onClick={translateAlways}
-                  className="text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-accent-text)] hover:underline cursor-default"
-                >
-                  {uiText("总是翻译")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDismissedSuggest(true)}
-                  className="text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] cursor-default"
-                >
-                  {uiText("忽略")}
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </>
-  );
 
   return (
     <section data-tour="reader" className="@container/reader relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
@@ -1610,36 +1491,31 @@ export const ThreadReader = memo(function ThreadReader({
         >
             {/* Multi-Message Thread Header */}
             {!isSingleMessage && (
-              <>
-                <div className="space-y-2 pt-1">
-                  <h2 className="text-[19px] font-semibold tracking-[-0.022em] leading-[1.35] text-[var(--waftmail-ink)] waftmail-selectable">
-                    {displaySubject || uiText("(无主题)")}
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]">
-                      {account && (
-                        <AccountIcon account={account} size={12} />
-                      )}
-                      <span>{summary.accountEmail}</span>
+              <div className="space-y-2 pt-1">
+                <h2 className="text-[19px] font-semibold tracking-[-0.022em] leading-[1.35] text-[var(--waftmail-ink)] waftmail-selectable">
+                  {displaySubject || uiText("(无主题)")}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]">
+                    {account && (
+                      <AccountIcon account={account} size={12} />
+                    )}
+                    <span>{summary.accountEmail}</span>
+                  </span>
+                  {summary.labels.map((label) => (
+                    <span
+                      key={label}
+                      className="rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]"
+                    >
+                      {label}
                     </span>
-                    {summary.labels.map((label) => (
-                      <span
-                        key={label}
-                        className="rounded-full bg-[var(--waftmail-wash)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--waftmail-ink-2)]"
-                      >
-                        {label}
-                      </span>
-                    ))}
-                  </div>
+                  ))}
                 </div>
-
-                {translationNotice}
-              </>
+              </div>
             )}
 
             {/* Flat 3-Line Apple Mail Layout for 1-message threads; Collapsible Cards for multi-message */}
             <div className={cn(!isSingleMessage ? "space-y-3" : "")}>
-              <FlatExtraContentContext.Provider value={translationNotice}>
               {messages.map((msg, idx) => (
                 <MessageBodyBlock
                   key={msg.id}
@@ -1655,9 +1531,6 @@ export const ThreadReader = memo(function ThreadReader({
                   flatAccount={flatAccount}
                   flatAccountEmail={summary.accountEmail}
                   flatLabels={flatLabels}
-                  flatExtraContent={
-                    isSingleMessage ? FLAT_EXTRA_CONTENT : undefined
-                  }
                   translationTarget={translationTarget}
                   translationNonce={translationNonce}
                   translationForceRefresh={translationForceRefresh}
@@ -1670,7 +1543,6 @@ export const ThreadReader = memo(function ThreadReader({
                   unsubscribing={unsubscribingId === msg.id}
                 />
               ))}
-              </FlatExtraContentContext.Provider>
             </div>
         </motion.div>
       </div>

@@ -864,7 +864,7 @@ fn translation_follows_the_interface_language_until_a_target_is_chosen() {
     let db = Database::open_in_memory().unwrap();
     let fresh = db.get_translation_config().unwrap();
     assert_eq!(fresh.target_language, "");
-    assert_eq!(fresh.auto_translate, "suggest");
+    assert_eq!(fresh.auto_translate, "manual");
     assert_eq!(fresh.provider, "google");
     for (ui, target) in [
         ("zh-CN", "zh-CN"),
@@ -892,6 +892,16 @@ fn translation_follows_the_interface_language_until_a_target_is_chosen() {
     assert_eq!(restored.auto_translate, "always");
     assert_eq!(restored.effective_target_language("en"), "de");
 
+    // A saved banner preference becomes manual without changing the target or provider.
+    db.save_translation_config(&TranslationConfig {
+        auto_translate: "suggest".into(),
+        ..chosen
+    }).unwrap();
+    let previous_banner = db.get_translation_config().unwrap();
+    assert_eq!(previous_banner.auto_translate, "manual");
+    assert_eq!(previous_banner.target_language, "de");
+    assert_eq!(previous_banner.provider, restored.provider);
+
     // Configurations saved by older versions keep their explicit target and manual mode.
     let old: TranslationConfig = serde_json::from_value(json!({
         "provider": "deepl", "targetLanguage": "zh-CN", "autoTranslate": "manual",
@@ -908,13 +918,13 @@ fn translation_follows_the_interface_language_until_a_target_is_chosen() {
         serde_json::from_value(json!({ "provider": "microsoft", "hasApiKey": false })).unwrap();
     assert_eq!(partial.provider, "microsoft");
     assert_eq!(partial.target_language, "");
-    assert_eq!(partial.auto_translate, "suggest");
+    assert_eq!(partial.auto_translate, "manual");
     assert_eq!(partial.microsoft_region, "global");
 
     let request: SaveTranslationConfigRequest =
         serde_json::from_value(json!({ "provider": "google" })).unwrap();
     assert_eq!(request.target_language, "");
-    assert_eq!(request.auto_translate, "suggest");
+    assert_eq!(request.auto_translate, "manual");
 }
 
 #[test]

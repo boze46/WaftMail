@@ -54,8 +54,8 @@ import {
   interfaceTranslationTarget,
   languageLabel,
   TRANSLATION_LANGUAGES,
+  translationConfigRequest,
 } from "@/lib/emailTranslator";
-import { translationConfigRequest } from "@/lib/translationSession";
 import { cn } from "@/lib/cn";
 import type {
   AiTestResult,
@@ -211,7 +211,7 @@ function TranslationSettings({ onOpenAi }: { onOpenAi: () => void }) {
     useWaftmailSelect("aiConfig", "translationConfig", "setTranslationConfig", "setSettingsOpen");
   const [provider, setProvider] = useState(translationConfig?.provider || "google");
   const [targetLanguage, setTargetLanguage] = useState(translationConfig?.targetLanguage ?? "");
-  const [autoMode, setAutoMode] = useState(translationConfig?.autoTranslate || "suggest");
+  const [autoMode, setAutoMode] = useState(translationConfig?.autoTranslate || "manual");
   const [deeplEndpoint, setDeeplEndpoint] = useState(translationConfig?.deeplEndpoint ?? "");
   const [msRegion, setMsRegion] = useState(translationConfig?.microsoftRegion || "global");
   const [customUrl, setCustomUrl] = useState(translationConfig?.customBaseUrl ?? "");
@@ -229,7 +229,7 @@ function TranslationSettings({ onOpenAi }: { onOpenAi: () => void }) {
   const showChoices = (cfg: TranslationConfig) => {
     setProvider(cfg.provider || "google");
     setTargetLanguage(cfg.targetLanguage ?? "");
-    setAutoMode(cfg.autoTranslate || "suggest");
+    setAutoMode(cfg.autoTranslate || "manual");
   };
 
   useEffect(() => {
@@ -456,10 +456,6 @@ function TranslationSettings({ onOpenAi }: { onOpenAi: () => void }) {
           }}
           options={[
             { value: "manual", label: uiText("仅手动点击翻译") },
-            {
-              value: "suggest",
-              label: uiText("检测到外语时在顶部建议翻译"),
-            },
             { value: "always", label: uiText("自动翻译外语邮件") },
           ]}
         />

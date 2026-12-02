@@ -12,7 +12,6 @@ import {
   KeyRound,
   Copy,
   Check,
-  Languages,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
@@ -25,6 +24,7 @@ import {
   SandboxedEmailFrame,
   type EmailTranslationState,
 } from "@/components/SandboxedEmailFrame";
+import { MessageRecipients } from "@/components/MessageRecipients";
 import { SecurityCard } from "@/components/SecurityCard";
 import { AiReplyPopover } from "@/components/AiReplyPopover";
 import { DELETE_KEY, KeyCap } from "@/components/KeyCap";
@@ -33,7 +33,6 @@ import {
   EASE_APPLE,
   SPRING_GENTLE,
   SPRING_TACTILE,
-  TRANSITION_BASE,
   TRANSITION_FAST,
 } from "@/lib/motion";
 import { sanitizeMessageHtml } from "@/lib/emailSanitizer";
@@ -41,14 +40,8 @@ import { useDefaultRemoteImages, useMessageBody } from "@/lib/messageBody";
 import {
   detectNeedsTranslation,
   isAlreadyInTarget,
-  languageLabel,
   resolveTranslationTarget,
 } from "@/lib/emailTranslator";
-import {
-  followTranslation,
-  translateForeignMailAlways,
-  useTranslationSession,
-} from "@/lib/translationSession";
 import { latestReplyMessage } from "@/lib/reply";
 import { cn } from "@/lib/cn";
 import { api } from "@/lib/tauri";
@@ -140,7 +133,7 @@ export function FlowView() {
   const [otpCopied, setOtpCopied] = useState(false);
   const [imagesAllowedFor, setImagesAllowedFor] = useState<string | null>(null);
 
-  const [translationTarget, setTranslationTarget] = useState<string | null>(null);
+  const [translation, setTranslation] = useState<{ messageId: string; target: string } | null>(null);
   const [translationNonce, setTranslationNonce] = useState(0);
   const [translationForceRefresh, setTranslationForceRefresh] = useState(false);
   const [trState, setTrState] = useState<EmailTranslationState>({
@@ -149,7 +142,6 @@ export function FlowView() {
   const [translatedSubject, setTranslatedSubject] = useState<string | null>(
     null
   );
-  const [dismissedSuggest, setDismissedSuggest] = useState(false);
   const subjectReqRef = useRef(0);
   const autoCheckedRef = useRef<string | null>(null);
   const toggleHandlerRef = useRef<() => void>(() => {});
@@ -160,11 +152,10 @@ export function FlowView() {
   useEffect(() => {
     subjectReqRef.current += 1;
     autoCheckedRef.current = null;
-    setTranslationTarget(null);
+    setTranslation(null);
     setTranslationForceRefresh(false);
     setTrState({ status: "idle" });
     setTranslatedSubject(null);
-    setDismissedSuggest(false);
   }, [current?.id, current?.lastDate]);
 
   useEffect(() => setImagesAllowedFor(null), [current?.id]);
@@ -188,12 +179,12 @@ export function FlowView() {
       ? latestReplyMessage(detail.messages)
       : null;
   const { message: rendered, error: bodyError } = useMessageBody(lastMessage, true);
+  const translationTarget = translation && translation.messageId === lastMessage?.id ? translation.target : null;
   const imageKey = lastMessage && JSON.stringify([lastMessage.id, lastMessage.bodyVersion]);
 
   const startTranslate = (targetLang: string, forceRefresh = false) => {
-    if (!current) return;
-    setDismissedSuggest(false);
-    setTranslationTarget(targetLang);
+    if (!current || !lastMessage) return;
+    setTranslation({ messageId: lastMessage.id, target: targetLang });
     setTranslationForceRefresh(forceRefresh);
     setTranslationNonce((n) => n + 1);
 
@@ -222,39 +213,17 @@ export function FlowView() {
 
   const showOriginal = () => {
     subjectReqRef.current += 1;
-    setTranslationTarget(null);
+    setTranslation(null);
     setTranslationForceRefresh(false);
     setTrState({ status: "idle" });
     setTranslatedSubject(null);
   };
-  const showOriginalRef = useRef(showOriginal);
-  showOriginalRef.current = showOriginal;
-  const shownThreadRef = useRef<string | null>(null);
-  shownThreadRef.current = current?.id ?? null;
-
-  // Translating by hand keeps later foreign mail translated; asking for the original stops it.
-  const translateByHand = () => {
-    startTranslate(defaultTargetLang, false);
-    followTranslation(true);
-  };
-
-  const translateAlways = () => {
-    const threadId = current?.id;
-    if (!threadId) return;
-    startTranslate(defaultTargetLang, false);
-    void translateForeignMailAlways(() => {
-      if (shownThreadRef.current === threadId) showOriginalRef.current();
-    });
-  };
-
   toggleHandlerRef.current = () => {
     if (!current || !lastMessage) return;
     if (translationTarget) {
       showOriginal();
-      followTranslation(false);
-      setDismissedSuggest(true);
     } else {
-      translateByHand();
+      startTranslate(defaultTargetLang);
     }
   };
 
@@ -275,19 +244,13 @@ export function FlowView() {
       },
     });
     showOriginal();
-    // Do not retry on every following mail while the service is failing.
-    followTranslation(false);
   }, [trState.status, trState.error]);
 
   useEffect(() => {
-    if (!current || !lastMessage) return;
+    if (!current || !lastMessage || translationConfig?.autoTranslate !== "always" || current.isSpam) return;
     if (autoCheckedRef.current === current.id) return;
     autoCheckedRef.current = current.id;
 
-    const automatic =
-      translationConfig?.autoTranslate === "always" ||
-      useTranslationSession.getState().following;
-    if (!automatic || current.isSpam) return;
     const sample = `${current.subject}\n${lastMessage.textBody || lastMessage.snippet}`;
     if (detectNeedsTranslation(sample, defaultTargetLang)) {
       startTranslate(defaultTargetLang, false);
@@ -366,17 +329,6 @@ export function FlowView() {
   const ownEmail = accounts.find((a) => a.id === current.accountId)?.email || current.accountEmail;
   const earlierRisk = detail?.messages.some((m) =>
     m.id !== lastMessage?.id && m.securityAnalysis && m.securityAnalysis.riskLevel !== "safe");
-
-  const suggestTranslation =
-    translationConfig?.autoTranslate === "suggest" &&
-    !translationTarget &&
-    !dismissedSuggest &&
-    !current.isSpam &&
-    Boolean(lastMessage) &&
-    detectNeedsTranslation(
-      `${current.subject}\n${lastMessage?.textBody || lastMessage?.snippet || ""}`,
-      defaultTargetLang
-    );
 
   const displaySubject =
     translationTarget && translatedSubject ? translatedSubject : current.subject;
@@ -462,9 +414,12 @@ export function FlowView() {
                 </span>
               </div>
 
-              <h2 className="text-[20px] font-semibold tracking-[-0.022em] leading-[1.35] text-[var(--waftmail-ink)] waftmail-selectable">
-                {displaySubject || uiText("(无主题)")}
-              </h2>
+              <div>
+                <h2 className="text-[20px] font-semibold tracking-[-0.022em] leading-[1.35] text-[var(--waftmail-ink)] waftmail-selectable">
+                  {displaySubject || uiText("(无主题)")}
+                </h2>
+                {lastMessage && <MessageRecipients key={lastMessage.id} to={lastMessage.to} cc={lastMessage.cc} bcc={lastMessage.bcc} />}
+              </div>
 
               {lastMessage && (
                 <SecurityCard
@@ -482,49 +437,6 @@ export function FlowView() {
                   {uiText("查看会话中其他有风险提示的邮件")}
                 </button>
               )}
-              <AnimatePresence initial={false}>
-                {suggestTranslation && (
-                  <motion.div
-                    key="flow-translate-bar"
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: "auto" }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={TRANSITION_BASE}
-                    className="overflow-hidden"
-                  >
-                    <div className="rounded-lg border border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-wash)] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--waftmail-ink-2)]">
-                      <div className="flex items-center gap-2">
-                        <Languages className="w-3.5 h-3.5 text-[var(--waftmail-accent)] shrink-0" />
-                        <span>{uiText("检测到外语邮件内容")}</span>
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={translateByHand}
-                          className="font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
-                        >
-                          {uiText("翻译为{0}", languageLabel(defaultTargetLang))}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={translateAlways}
-                          className="text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-accent-text)] hover:underline cursor-default"
-                        >
-                          {uiText("总是翻译")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDismissedSuggest(true)}
-                          className="text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] cursor-default"
-                        >
-                          {uiText("忽略")}
-                        </button>
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
               {current.otpCode && (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="inline-flex items-center gap-2.5 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-wash)] px-3 py-1">

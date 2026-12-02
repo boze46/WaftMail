@@ -755,8 +755,8 @@ pub struct TranslationConfig {
     /// Empty (or "auto") follows the interface language until the user picks a target.
     #[serde(default)]
     pub target_language: String,
-    #[serde(default = "default_auto_translate")]
-    pub auto_translate: String, // "manual" | "suggest" | "always"
+    #[serde(default = "default_auto_translate", deserialize_with = "read_auto_translate")]
+    pub auto_translate: String, // "manual" | "always"
     #[serde(default)]
     pub deepl_endpoint: String,
     #[serde(default = "default_ms_region")]
@@ -772,10 +772,14 @@ fn default_ms_region() -> String {
     "global".to_string()
 }
 
-/// New installs offer a translation when the local check finds a foreign mail; nothing is
-/// sent anywhere until the user accepts.
 fn default_auto_translate() -> String {
-    "suggest".to_string()
+    "manual".to_string()
+}
+
+/// Older installations stored "suggest" for the retired translation banner.
+fn read_auto_translate<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let mode = String::deserialize(deserializer)?;
+    Ok(if mode == "suggest" { default_auto_translate() } else { mode })
 }
 
 /// The language mail is translated into: the chosen target, or else the interface language.
@@ -822,7 +826,7 @@ pub struct SaveTranslationConfigRequest {
     pub provider: String,
     #[serde(default)]
     pub target_language: String,
-    #[serde(default = "default_auto_translate")]
+    #[serde(default = "default_auto_translate", deserialize_with = "read_auto_translate")]
     pub auto_translate: String,
     #[serde(default)]
     pub deepl_endpoint: String,

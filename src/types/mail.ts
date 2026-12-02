@@ -505,7 +505,7 @@ export type TranslationProvider =
   | "microsoft"
   | "custom_llm";
 
-export type AutoTranslateMode = "manual" | "suggest" | "always";
+export type AutoTranslateMode = "manual" | "always";
 
 export interface TranslationConfig {
   provider: TranslationProvider | string;

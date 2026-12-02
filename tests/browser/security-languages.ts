@@ -72,8 +72,9 @@ export function inspect(language: UiLanguage) {
     );
     if (!details) throw new Error("Missing security details button");
     flushSync(() => details.click());
-    const text = host.textContent ?? "";
-    const summary = [...host.querySelectorAll("p")].find((paragraph) => {
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const text = dialog.textContent ?? "";
+    const summary = [...dialog.querySelectorAll("p")].find((paragraph) => {
       const firstTitle = translate(language, analysis.findings[0].title);
       return paragraph.textContent?.includes(firstTitle);
     })?.textContent ?? "";

@@ -1,7 +1,6 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { DEFAULT_UI_LANGUAGE, type UiLanguage } from "@/i18n/languages";
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -17,11 +16,11 @@ import { toast } from "sonner";
 import { api } from "@/lib/tauri";
 import { confirmMailAction } from "@/lib/mailConfirmation";
 import { securityFindingDetail, securitySummary } from "@/lib/securityText";
-import { DecisionPhishingHint } from "@/components/DecisionPhishingHint";
+import { ModalDialog } from "@/components/ModalDialog";
+import { useDecisionPhishingHints } from "@/hooks/useDecisionPhishingHints";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { useJsonStable } from "@/hooks/useJsonStable";
 import { PressButton } from "@/components/motion/PressButton";
-import { SPRING_GENTLE, TRANSITION_FAST } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { AiConfig, MessageDetail, SecurityAnalysis, SenderDomainAuth } from "@/types/mail";
 
@@ -133,6 +132,8 @@ export function SecurityCard({
   const [aiError, setAiError] = useState(false);
   const [moving, setMoving] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const decisionHints = useDecisionPhishingHints(messageId, !message.isDraft && (expanded || modalOpen));
+  const hasDecisionHints = decisionHints.length > 0;
   const authKey = JSON.stringify([messageId, message.bodyVersion, message.from.email, message.subject, message.rfcMessageId]);
   const [authCheck, setAuthCheck] = useState<{ key: string; result: SenderDomainAuth | "pending" } | null>(null);
   const request = useRef(0);
@@ -307,7 +308,7 @@ export function SecurityCard({
       ? uiText("已拦截{0}（{1}）", trackerLabel, vendorNames)
       : undefined;
 
-  if (!analysis && loading) {
+  if (!analysis && !hasDecisionHints && loading) {
     return (
       <div
         title={vendorTitle}
@@ -325,7 +326,7 @@ export function SecurityCard({
     );
   }
 
-  if (!analysis) {
+  if (!analysis && !hasDecisionHints) {
     if (blockedTrackers > 0) {
       return (
         <div
@@ -340,28 +341,30 @@ export function SecurityCard({
     return <span className="text-xs text-[var(--waftmail-ink-3)]">{uiText("本封邮件的风险检查暂不可用")}</span>;
   }
 
-  const isDanger = analysis.riskLevel === "danger";
-  const isCaution = analysis.riskLevel === "caution";
-  const isSafe = analysis.riskLevel === "safe";
-  const aiReview = (analysis.aiReview?.language ?? DEFAULT_UI_LANGUAGE) === language
-    ? analysis.aiReview
+  const isDanger = analysis?.riskLevel === "danger";
+  const isCaution = analysis?.riskLevel === "caution";
+  const isSafe = analysis?.riskLevel === "safe";
+  const showAdvisory = !analysis || (isSafe && (hasDecisionHints || auth === "providerDmarcFail"));
+  const aiReview = (analysis?.aiReview?.language ?? DEFAULT_UI_LANGUAGE) === language
+    ? analysis?.aiReview
     : undefined;
 
-  const mxState = healthStatusText(analysis.domainHealth.hasMx);
-  const spfState = healthStatusText(analysis.domainHealth.hasSpf, uiText("已设"), uiText("缺失"));
-  const dmarcState = analysis.domainHealth.dmarcPolicy
+  const domainHealth = analysis?.domainHealth;
+  const mxState = healthStatusText(domainHealth?.hasMx);
+  const spfState = healthStatusText(domainHealth?.hasSpf, uiText("已设"), uiText("缺失"));
+  const dmarcState = domainHealth?.dmarcPolicy
     ? {
-        text: analysis.domainHealth.dmarcPolicy === "reject" ? uiText("严格") : uiText("宽松"),
+        text: domainHealth.dmarcPolicy === "reject" ? uiText("严格") : uiText("宽松"),
         tone: "ok" as const,
       }
     : healthStatusText(
         // "缺失" only when the lookup succeeded and found no record; a failed lookup is unknown.
-        analysis.domainHealth.dmarcFound === false ? false : null,
+        domainHealth?.dmarcFound === false ? false : null,
         uiText("已设"),
         uiText("缺失")
       );
   // Plain internationalised domains are normal; only flag the punycode form on a homoglyph hit.
-  const hasHomoglyph = analysis.findings.some(
+  const hasHomoglyph = analysis?.findings.some(
     (f) => f.category === "homoglyph" && f.severity !== "info"
   );
   const aiStatus = aiLoading ? uiText("AI 复核中…") : aiError ? uiText("AI 复核暂不可用") : null;
@@ -375,19 +378,20 @@ export function SecurityCard({
 
   return (
     <>
-      {isSafe ? (
+      {!analysis || isSafe ? (
         /* Whisper-quiet single pill on normal safe emails */
         <button
           type="button"
           title={vendorTitle}
+          aria-haspopup="dialog"
           onClick={() => setModalOpen(true)}
           className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-wash)] hover:bg-[var(--waftmail-wash-strong)] px-2.5 py-1 text-[11px] font-medium text-[var(--waftmail-ink-2)] transition-colors press-scale cursor-default"
         >
-          {auth === "providerDmarcFail"
+          {auth === "providerDmarcFail" || hasDecisionHints
             ? <ShieldAlert className="w-3.5 h-3.5 text-[var(--waftmail-amber)] shrink-0" />
             : <ShieldCheck className="w-3.5 h-3.5 text-[var(--waftmail-green)] shrink-0" />}
           <span className="shrink-0">
-            {auth === "providerDmarcFail" ? uiText("发件域验证失败") : uiText("未发现明显风险")}
+            {auth === "providerDmarcFail" ? uiText("发件域验证失败") : hasDecisionHints ? uiText("模型提示需核实") : uiText("未发现明显风险")}
           </span>
           <span className="truncate text-[var(--waftmail-ink-3)]">· {auth === "providerDmarcFail" ? uiText("请核对发件地址") : authLabel}</span>
           {blockedTrackers > 0 && (
@@ -436,6 +440,7 @@ export function SecurityCard({
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             <button
               type="button"
+              aria-haspopup="dialog"
               onClick={() => setModalOpen(true)}
               className="rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-wash-strong)] transition-colors press-scale cursor-default"
             >
@@ -464,7 +469,6 @@ export function SecurityCard({
         </div>
       )}
       {aiStatus && <span className="ml-2 text-xs text-[var(--waftmail-ink-3)]" role="status">{aiStatus}</span>}
-      <DecisionPhishingHint messageId={messageId} hidden={!expanded || message.isDraft} />
       {message.isSpam && (
         <button type="button" disabled={moving} onClick={() => void handleSpam(false)}
           className="ml-2 text-xs underline text-[var(--waftmail-accent-text)]">
@@ -472,240 +476,240 @@ export function SecurityCard({
         </button>
       )}
 
-      {/* Clean Centered macOS Security Inspector Sheet */}
-      <AnimatePresence>
-        {modalOpen && (
-          <motion.div
-            key="sec-modal-backdrop"
-            data-ignore-keyboard
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={TRANSITION_FAST}
-            onClick={() => setModalOpen(false)}
-            className="fixed inset-0 z-[230] flex items-center justify-center bg-black/40 backdrop-blur-xs p-4"
-          >
-            <motion.div
-              key="sec-modal-sheet"
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 6 }}
-              transition={SPRING_GENTLE}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[468px] rounded-2xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] shadow-[var(--waftmail-modal-shadow)] overflow-hidden"
+      <ModalDialog
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        label={uiText("邮件安全详情")}
+        backdropClassName="z-[230] bg-black/40"
+        panelClassName="flex max-h-full w-full max-w-[468px] flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] shadow-[var(--waftmail-modal-shadow)]"
+      >
+        {/* Modal Header */}
+        <div className="shrink-0 px-5 pt-4 pb-3.5 border-b border-[var(--waftmail-border-subtle)] flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {isDanger ? (
+                <ShieldAlert className="w-4 h-4 text-[var(--waftmail-red)] shrink-0" />
+              ) : isCaution || showAdvisory ? (
+                <AlertTriangle className="w-4 h-4 text-[var(--waftmail-amber)] shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-[var(--waftmail-green)] shrink-0" />
+              )}
+              <span className="text-[14px] font-semibold text-[var(--waftmail-ink)]">
+                {isDanger
+                  ? uiText("高危钓鱼警报")
+                  : isCaution
+                  ? uiText("发件来源需谨慎核实")
+                  : showAdvisory ? uiText("邮件安全详情") : uiText("本封邮件未发现明显风险")}
+              </span>
+              {analysis && <span
+                className={cn(
+                  "shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium tabular-nums",
+                  isDanger
+                    ? "bg-[rgba(220,38,38,0.12)] text-[var(--waftmail-red)]"
+                    : isCaution
+                    ? "bg-[rgba(217,119,6,0.12)] text-[var(--waftmail-amber)]"
+                    : showAdvisory ? "bg-[var(--waftmail-wash)] text-[var(--waftmail-ink-2)]"
+                    : "bg-[rgba(22,163,74,0.12)] text-[var(--waftmail-green)]"
+                )}
+              >
+                {showAdvisory ? uiText("本地风险分 {0}/100", analysis.score) : uiText("风险分 {0}/100", analysis.score)}
+              </span>}
+            </div>
+            <p className="text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
+              {!analysis ? (loading ? uiText("安全核验中…") : uiText("本封邮件的风险检查暂不可用"))
+                : showAdvisory ? uiText("本地规则未发现明显风险") : securitySummary(language, analysis)}
+            </p>
+          </div>
+
+          <PressButton size="icon" aria-label={uiText("关闭")} onClick={() => setModalOpen(false)}>
+            <X className="w-4 h-4" />
+          </PressButton>
+        </div>
+
+        {/* Body */}
+        <div className="waftmail-scroll min-h-0 overflow-y-auto p-5 space-y-4">
+          {hasDecisionHints && (
+            <section className="space-y-1.5 text-xs">
+              <h3 className="flex items-center gap-1.5 font-semibold text-[var(--waftmail-ink)]">
+                <Sparkles aria-hidden className="size-3.5 text-[var(--waftmail-amber)]" />
+                {uiText("决策模型提示")}
+              </h3>
+              <ul className="waftmail-selectable list-disc space-y-1 pl-5 text-[var(--waftmail-ink-2)]">
+                {decisionHints.map((hint) => <li key={hint}>{uiText(hint)}</li>)}
+              </ul>
+              <p className="text-[11px] text-[var(--waftmail-ink-2)]">{uiText("仅供参考，风险等级仍由本地规则判断。")}</p>
+            </section>
+          )}
+          {/* Unified 4-cell Domain Health Segmented Strip */}
+          {domainHealth && <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[var(--waftmail-ink-3)]">
+              <span>
+                {uiText("发件域名探测 ·")} {domainHealth.domain || uiText("未知")}
+              </span>
+              {domainHealth.punycode && (
+                <span
+                  className={cn(
+                    "font-mono text-[10.5px]",
+                    hasHomoglyph
+                      ? "text-[var(--waftmail-red)]"
+                      : "text-[var(--waftmail-ink-3)]"
+                  )}
+                >
+                  {domainHealth.punycode}
+                </span>
+              )}
+            </div>
+            <div className="mb-3 space-y-1 text-xs text-[var(--waftmail-ink-2)]">
+              <p className={auth === "providerDmarcFail" ? "font-medium text-[var(--waftmail-amber)]" : "font-medium"}>{authLabel}</p>
+              <p>{auth === "providerDmarcPass" ? uiText("已验证收件服务商的签名，该签名记录本封邮件通过 DMARC。")
+                : auth === "providerDmarcFail" ? uiText("收件服务商签名记录为 DMARC 失败。转发可能影响认证，请独立核对敏感请求。")
+                : auth === "alignedDkimPass" ? uiText("已在本机验证覆盖原邮件的 DKIM 签名，签名域与发件域一致。")
+                : auth === "unknown" ? uiText("本封原件中暂无可核实的发件域认证结果。")
+                : uiText("本封邮件尚无可信的 SPF、DKIM 或 DMARC 认证结果。")}</p>
+              {canVerify && <>
+                <p>{uiText("从邮箱读取原件在本机验签，通过加密 DNS 查询签名公钥。")}</p>
+                <button type="button" disabled={auth === "pending"} onClick={() => void verifySender()}
+                  className="font-medium text-[var(--waftmail-accent-text)] underline">
+                  {auth === "pending" ? uiText("正在核验…") : uiText("核验这封邮件的发件域")}
+                </button>
+              </>}
+            </div>
+            <div className="grid grid-cols-3 divide-x divide-[var(--waftmail-border-subtle)] rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)]">
+              {[
+                { label: uiText("MX 记录"), state: mxState },
+                { label: uiText("SPF 域记录"), state: spfState },
+                { label: uiText("DMARC 策略"), state: dmarcState },
+              ].map((cell) => (
+                <div key={cell.label} className="px-2.5 py-2 text-center">
+                  <div className="text-[10.5px] text-[var(--waftmail-ink-3)]">
+                    {cell.label}
+                  </div>
+                  <div
+                    className={cn(
+                      "text-[11.5px] font-medium mt-0.5",
+                      cell.state.tone === "ok"
+                        ? "text-[var(--waftmail-green)]"
+                        : cell.state.tone === "bad"
+                        ? "text-[var(--waftmail-red)]"
+                        : "text-[var(--waftmail-ink-3)]"
+                    )}
+                  >
+                    {cell.state.text}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>}
+
+          {blockedTrackers > 0 && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] px-3.5 py-2 text-[11.5px]">
+              <div className="flex items-center gap-1.5 text-[var(--waftmail-ink)] font-medium shrink-0">
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--waftmail-green)]" />
+                <span>{uiText("隐私追踪拦截")}</span>
+              </div>
+              <div className="text-[var(--waftmail-ink-2)] truncate text-right">
+                {blockedLabel}
+                {vendorNames
+                  ? "（" + vendorNames + "）"
+                  : ""}
+              </div>
+            </div>
+          )}
+
+          {/* Flat Hairline-Divided Findings List */}
+          {analysis && analysis.findings.length > 0 && (
+            <div className="rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-paper)] divide-y divide-[var(--waftmail-border-subtle)]">
+              {analysis.findings.map((item) => (
+                <div key={item.id} className="px-3.5 py-2.5 flex gap-2.5">
+                  <span
+                    className={cn(
+                      "mt-1.5 w-1.5 h-1.5 rounded-full shrink-0",
+                      item.severity === "danger"
+                        ? "bg-[var(--waftmail-red)]"
+                        : item.severity === "warn"
+                        ? "bg-[var(--waftmail-amber)]"
+                        : "bg-[var(--waftmail-green)]"
+                    )}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-[var(--waftmail-ink)]">
+                      {uiDiagnostic(item.title)}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--waftmail-ink-2)] mt-0.5 leading-relaxed waftmail-selectable">
+                      {securityFindingDetail(language, item)}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {analysis?.recommendation && (
+            <div className="text-[11.5px] text-[var(--waftmail-ink-2)] bg-[var(--waftmail-wash)] rounded-lg px-3 py-2">
+              {uiText("建议：{0}", uiDiagnostic(analysis.recommendation))}
+            </div>
+          )}
+          {aiReview && (
+            <div className="rounded-lg border border-[var(--waftmail-border-subtle)] px-3 py-2 text-xs">
+              <div className="mb-1 font-medium text-[var(--waftmail-ink)]">{uiText("AI 辅助意见")}</div>
+              <p className="text-[var(--waftmail-ink-2)] waftmail-selectable">{aiReview.note}</p>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div className="shrink-0 px-5 py-3 border-t border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-list-bg)] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <PressButton
+              size="sm"
+              disabled={loading}
+              onClick={() => void lookupDomainRecords()}
             >
-              {/* Modal Header */}
-              <div className="px-5 pt-4 pb-3.5 border-b border-[var(--waftmail-border-subtle)] flex items-start justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    {isDanger ? (
-                      <ShieldAlert className="w-4 h-4 text-[var(--waftmail-red)] shrink-0" />
-                    ) : isCaution ? (
-                      <AlertTriangle className="w-4 h-4 text-[var(--waftmail-amber)] shrink-0" />
-                    ) : (
-                      <ShieldCheck className="w-4 h-4 text-[var(--waftmail-green)] shrink-0" />
-                    )}
-                    <span className="text-[14px] font-semibold text-[var(--waftmail-ink)]">
-                      {isDanger
-                        ? uiText("高危钓鱼警报")
-                        : isCaution
-                        ? uiText("发件来源需谨慎核实")
-                        : uiText("本封邮件未发现明显风险")}
-                    </span>
-                    <span
-                      className={cn(
-                        "rounded-full px-2 py-0.5 text-[10.5px] font-medium tabular-nums",
-                        isDanger
-                          ? "bg-[rgba(220,38,38,0.12)] text-[var(--waftmail-red)]"
-                          : isCaution
-                          ? "bg-[rgba(217,119,6,0.12)] text-[var(--waftmail-amber)]"
-                          : "bg-[rgba(22,163,74,0.12)] text-[var(--waftmail-green)]"
-                      )}
-                    >
-                      {uiText("风险分 {0}/100", analysis.score)}
-                    </span>
-                  </div>
-                  <p className="text-[12px] text-[var(--waftmail-ink-2)] leading-relaxed">
-                    {securitySummary(language, analysis)}
-                  </p>
-                </div>
+              <RefreshCw
+                className={cn("w-3 h-3", loading && "animate-spin")}
+              />
+              <span title={uiText("通过公共 DNS 解析器查询发件域名的 MX、SPF 和 DMARC 记录")}>{uiText("查询域名记录")}</span>
+            </PressButton>
 
-                <PressButton size="icon" onClick={() => setModalOpen(false)}>
-                  <X className="w-4 h-4" />
-                </PressButton>
-              </div>
+            {!aiConfig?.enabled && (
+              <PressButton
+                size="sm"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSettingsOpen(true, "ai");
+                }}
+              >
+                <Settings2 className="w-3 h-3" />
+                <span>{uiText("配置 AI")}</span>
+              </PressButton>
+            )}
+          </div>
 
-              {/* Body */}
-              <div className="p-5 space-y-4">
-                {/* Unified 4-cell Domain Health Segmented Strip */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-[var(--waftmail-ink-3)]">
-                    <span>
-                      {uiText("发件域名探测 ·")} {analysis.domainHealth.domain || uiText("未知")}
-                    </span>
-                    {analysis.domainHealth.punycode && (
-                      <span
-                        className={cn(
-                          "font-mono text-[10.5px]",
-                          hasHomoglyph
-                            ? "text-[var(--waftmail-red)]"
-                            : "text-[var(--waftmail-ink-3)]"
-                        )}
-                      >
-                        {analysis.domainHealth.punycode}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mb-3 space-y-1 text-xs text-[var(--waftmail-ink-2)]">
-                    <p className={auth === "providerDmarcFail" ? "font-medium text-[var(--waftmail-amber)]" : "font-medium"}>{authLabel}</p>
-                    <p>{auth === "providerDmarcPass" ? uiText("已验证收件服务商的签名，该签名记录本封邮件通过 DMARC。")
-                      : auth === "providerDmarcFail" ? uiText("收件服务商签名记录为 DMARC 失败。转发可能影响认证，请独立核对敏感请求。")
-                      : auth === "alignedDkimPass" ? uiText("已在本机验证覆盖原邮件的 DKIM 签名，签名域与发件域一致。")
-                      : auth === "unknown" ? uiText("本封原件中暂无可核实的发件域认证结果。")
-                      : uiText("本封邮件尚无可信的 SPF、DKIM 或 DMARC 认证结果。")}</p>
-                    {canVerify && <>
-                      <p>{uiText("从邮箱读取原件在本机验签，通过加密 DNS 查询签名公钥。")}</p>
-                      <button type="button" disabled={auth === "pending"} onClick={() => void verifySender()}
-                        className="font-medium text-[var(--waftmail-accent-text)] underline">
-                        {auth === "pending" ? uiText("正在核验…") : uiText("核验这封邮件的发件域")}
-                      </button>
-                    </>}
-                  </div>
-                  <div className="grid grid-cols-3 divide-x divide-[var(--waftmail-border-subtle)] rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)]">
-                    {[
-                      { label: uiText("MX 记录"), state: mxState },
-                      { label: uiText("SPF 域记录"), state: spfState },
-                      { label: uiText("DMARC 策略"), state: dmarcState },
-                    ].map((cell) => (
-                      <div key={cell.label} className="px-2.5 py-2 text-center">
-                        <div className="text-[10.5px] text-[var(--waftmail-ink-3)]">
-                          {cell.label}
-                        </div>
-                        <div
-                          className={cn(
-                            "text-[11.5px] font-medium mt-0.5",
-                            cell.state.tone === "ok"
-                              ? "text-[var(--waftmail-green)]"
-                              : cell.state.tone === "bad"
-                              ? "text-[var(--waftmail-red)]"
-                              : "text-[var(--waftmail-ink-3)]"
-                          )}
-                        >
-                          {cell.state.text}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+          <div className="flex items-center gap-1.5">
+            <PressButton
+              size="sm"
+              variant="subtle"
+              disabled={aiLoading}
+              onClick={() => void reviewWithAi()}
+            >
+              <Sparkles className="w-3 h-3 text-[var(--waftmail-accent)]" />
+              <span>{aiLoading ? uiText("AI 复核中…") : uiText("AI 深度复核")}</span>
+            </PressButton>
 
-                {blockedTrackers > 0 && (
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] px-3.5 py-2 text-[11.5px]">
-                    <div className="flex items-center gap-1.5 text-[var(--waftmail-ink)] font-medium shrink-0">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[var(--waftmail-green)]" />
-                      <span>{uiText("隐私追踪拦截")}</span>
-                    </div>
-                    <div className="text-[var(--waftmail-ink-2)] truncate text-right">
-                      {blockedLabel}
-                      {vendorNames
-                        ? "（" + vendorNames + "）"
-                        : ""}
-                    </div>
-                  </div>
-                )}
-
-                {/* Flat Hairline-Divided Findings List */}
-                <div className="max-h-[220px] overflow-y-auto waftmail-scroll rounded-xl border border-[var(--waftmail-border)] bg-[var(--waftmail-paper)] divide-y divide-[var(--waftmail-border-subtle)]">
-                  {analysis.findings.map((item) => (
-                    <div key={item.id} className="px-3.5 py-2.5 flex gap-2.5">
-                      <span
-                        className={cn(
-                          "mt-1.5 w-1.5 h-1.5 rounded-full shrink-0",
-                          item.severity === "danger"
-                            ? "bg-[var(--waftmail-red)]"
-                            : item.severity === "warn"
-                            ? "bg-[var(--waftmail-amber)]"
-                            : "bg-[var(--waftmail-green)]"
-                        )}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[12px] font-medium text-[var(--waftmail-ink)]">
-                          {uiDiagnostic(item.title)}
-                        </div>
-                        <div className="text-[11.5px] text-[var(--waftmail-ink-2)] mt-0.5 leading-relaxed waftmail-selectable">
-                          {securityFindingDetail(language, item)}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="text-[11.5px] text-[var(--waftmail-ink-2)] bg-[var(--waftmail-wash)] rounded-lg px-3 py-2">
-                  {uiText("建议：{0}", uiDiagnostic(analysis.recommendation))}
-                </div>
-                {aiReview && (
-                  <div className="rounded-lg border border-[var(--waftmail-border-subtle)] px-3 py-2 text-xs">
-                    <div className="mb-1 font-medium text-[var(--waftmail-ink)]">{uiText("AI 辅助意见")}</div>
-                    <p className="text-[var(--waftmail-ink-2)] waftmail-selectable">{aiReview.note}</p>
-                  </div>
-                )}
-              </div>
-
-              {/* Footer Actions */}
-              <div className="px-5 py-3 border-t border-[var(--waftmail-border-subtle)] bg-[var(--waftmail-list-bg)] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <PressButton
-                    size="sm"
-                    disabled={loading}
-                    onClick={() => void lookupDomainRecords()}
-                  >
-                    <RefreshCw
-                      className={cn("w-3 h-3", loading && "animate-spin")}
-                    />
-                    <span title={uiText("通过公共 DNS 解析器查询发件域名的 MX、SPF 和 DMARC 记录")}>{uiText("查询域名记录")}</span>
-                  </PressButton>
-
-                  {!aiConfig?.enabled && (
-                    <PressButton
-                      size="sm"
-                      onClick={() => {
-                        setModalOpen(false);
-                        setSettingsOpen(true, "ai");
-                      }}
-                    >
-                      <Settings2 className="w-3 h-3" />
-                      <span>{uiText("配置 AI")}</span>
-                    </PressButton>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <PressButton
-                    size="sm"
-                    variant="subtle"
-                    disabled={aiLoading}
-                    onClick={() => void reviewWithAi()}
-                  >
-                    <Sparkles className="w-3 h-3 text-[var(--waftmail-accent)]" />
-                    <span>{aiLoading ? uiText("AI 复核中…") : uiText("AI 深度复核")}</span>
-                  </PressButton>
-
-                  {!isSafe && !message.isSpam && !message.isDraft && (
-                    <PressButton
-                      size="sm"
-                      variant="danger"
-                      disabled={moving}
-                      onClick={() => void handleSpam(true)}
-                    >
-                      <Ban className="w-3 h-3" />
-                      <span>{uiText("将这封邮件移入垃圾邮件")}</span>
-                    </PressButton>
-                  )}
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            {(isDanger || isCaution) && !message.isSpam && !message.isDraft && (
+              <PressButton
+                size="sm"
+                variant="danger"
+                disabled={moving}
+                onClick={() => void handleSpam(true)}
+              >
+                <Ban className="w-3 h-3" />
+                <span>{uiText("将这封邮件移入垃圾邮件")}</span>
+              </PressButton>
+            )}
+          </div>
+        </div>
+      </ModalDialog>
     </>
   );
 }

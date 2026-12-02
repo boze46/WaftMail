@@ -1,5 +1,7 @@
 import { getUiLanguage, uiText } from "@/i18n";
 import type { UiLanguage } from "@/i18n/languages";
+import type { SaveTranslationConfigRequest, TranslationConfig } from "@/types/mail";
+
 export interface TranslationLanguageOption {
   code: string;
   label: string;
@@ -536,4 +538,22 @@ export function restoreDocumentTranslation(doc: Document): boolean {
   }
   translatedStateByDoc.delete(doc);
   return true;
+}
+
+/** A save request that keeps everything already configured, including the stored key. */
+export function translationConfigRequest(
+  config: TranslationConfig,
+  change: Partial<SaveTranslationConfigRequest> = {}
+): SaveTranslationConfigRequest {
+  return {
+    provider: config.provider,
+    targetLanguage: config.targetLanguage,
+    autoTranslate: config.autoTranslate,
+    deeplEndpoint: config.deeplEndpoint,
+    microsoftRegion: config.microsoftRegion || "global",
+    customBaseUrl: config.customBaseUrl,
+    customModel: config.customModel,
+    apiKey: null,
+    ...change,
+  };
 }
