@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 
 // This function runs inside both the local browser fixture and the installed WebView2.
-export function measureDraftHeader() {
-  const edit = document.querySelector("article header button:has(.lucide-square-pen)");
-  if (!edit) return null;
-  const header = edit.closest("header");
+export function measureMessageHeader(selector = "article header button:has(.lucide-square-pen)") {
+  const action = document.querySelector(selector);
+  if (!action) return null;
+  const header = action.closest("header");
   const area = header.getBoundingClientRect();
-  const pill = edit.getBoundingClientRect();
-  const label = edit.querySelector("span");
+  const pill = action.getBoundingClientRect();
+  const label = action.querySelector("span");
   const range = document.createRange();
   range.selectNodeContents(label);
   const text = [...range.getClientRects()].filter((r) => r.width && r.height);
@@ -28,17 +28,18 @@ export function measureDraftHeader() {
   return {
     label: label.textContent,
     width: Math.round(area.width),
+    readerWidth: Math.round(header.closest("[data-tour=reader]").getBoundingClientRect().width),
     oneLine: text.length > 0 && text.every((r) => Math.abs(r.top - text[0].top) < text[0].height / 2),
     fits: text.every((r) => r.left >= pill.left - 1 && r.right <= pill.right + 1)
-      && edit.querySelector("svg").getBoundingClientRect().width >= 10,
+      && action.querySelector("svg").getBoundingClientRect().width >= 10,
     outside: outside.map(({ name }) => name),
     overlaps,
   };
 }
 
-export function assertDraftHeader(result, context) {
-  assert.ok(result?.oneLine, context + " should keep the draft label on one line: " + JSON.stringify(result));
-  assert.ok(result.fits, context + " should show the whole label and pen icon");
+export function assertMessageHeader(result, context) {
+  assert.ok(result?.oneLine, context + " should keep the action label on one line: " + JSON.stringify(result));
+  assert.ok(result.fits, context + " should show the whole label and icon");
   assert.deepEqual(result.outside, [], context + " controls must fit inside the header");
   assert.deepEqual(result.overlaps, [], context + " controls must have separate click targets");
 }

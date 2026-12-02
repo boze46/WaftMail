@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { assertDraftHeader, measureDraftHeader } from "../../tests/browser/message-header-layout.mjs";
+import { assertMessageHeader, measureMessageHeader } from "../../tests/browser/message-header-layout.mjs";
 
 const [port, theme, widthArg, language, screenshot, database, scaleArg] = process.argv.slice(2);
 const width = Number(widthArg);
@@ -67,12 +67,38 @@ async function connectPage(page) {
 const page = await waitFor(() => appPage(), (target) => Boolean(target?.webSocketDebuggerUrl), "Find the installed Waft main WebView");
 const { socket, send, evaluate } = await connectPage(page);
 try {
+  const clickButton = async (selector) => {
+    const point = await evaluate(`(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+    }
+  };
 
+  // The first case starts with a clean installed profile.
+  if (language === "zh-CN") {
+    const welcome = ".waftmail-intro-enter[data-state=shown]";
+    await waitFor(() => evaluate("!!document.querySelector(" + JSON.stringify(welcome) + ")"), Boolean, "Show the first-run welcome");
+    await clickButton(welcome);
+    await waitFor(() => evaluate("!!document.querySelector('[data-tour-card]') && !document.querySelector('.waftmail-intro-enter')"), Boolean, "Welcome enters the tour");
+    for (const type of ["rawKeyDown", "keyUp"]) {
+      await send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    }
+    await waitFor(() => evaluate("!document.querySelector('[data-tour-card]') && window.__TAURI_INTERNALS__.invoke('list_accounts').then(a=>a.length === 0)"), Boolean, "Skipping retires the sample mailbox");
+    assert.equal(await evaluate("localStorage.getItem('waftmail.firstRun.tour')"), "1");
+  }
   // A completed tour removes its sample mail. Give the isolated installer profile
   // its own offline mailbox for the reading and shortcut checks.
   const db = new DatabaseSync(database, { timeout: 5000 });
   try {
     const accounts = db.prepare("SELECT id, provider FROM accounts").all();
+    if (language === "zh-CN") {
+      assert.deepEqual(accounts, []);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages").get().n, 0);
+      console.log("Skipping the installed tour removed all sample accounts and messages.");
+    }
     assert.ok(accounts.every((a) => a.id === "fixture-offline" || a.provider === "demo"));
     if (!accounts.some((a) => a.id === "fixture-offline")) {
       db.exec(readFileSync(new URL("../../tests/fixtures/offline-mailbox.sql", import.meta.url), "utf8"));
@@ -86,8 +112,6 @@ try {
     + "const settings = await window.__TAURI_INTERNALS__.invoke('get_settings');"
     + "await window.__TAURI_INTERNALS__.invoke('save_settings', {settings: {...settings, theme: " + JSON.stringify(theme)
     + ", language: " + JSON.stringify(language) + "}});"
-    + "localStorage.setItem('waftmail.firstRun.intro','1');"
-    + "localStorage.setItem('waftmail.firstRun.tour','1');"
     + "localStorage.setItem('waftmail.theme'," + JSON.stringify(theme) + ");"
     + "return true; })()"), Boolean, "Apply the saved " + theme + " theme");
   await send("Emulation.setDeviceMetricsOverride", {
@@ -101,20 +125,13 @@ try {
   Boolean, "Wait for the synthetic inbox in " + language);
   assert.deepEqual(await evaluate("window.__TAURI_INTERNALS__.invoke('list_accounts').then(accounts => accounts.map(a => a.id))"),
     ["fixture-offline"]);
+  assert.equal(await evaluate("!!document.querySelector('.waftmail-intro-enter, [data-tour-card]')"), false);
   await evaluate("document.fonts.ready.then(() => true)");
 
   const sidebarToggle = '[data-tour=sidebar] button:has(.lucide-panel-left)';
   const accountButton = '[data-tour=sidebar] button[aria-haspopup=dialog]';
   const menuOpen = () => evaluate("document.querySelector(" + JSON.stringify(accountButton) + ").getAttribute('aria-expanded') === 'true'");
-  const clickButton = async (selector) => {
-    const point = await evaluate(`(() => {
-      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-    }
-  };
+
   const sidebarLayout = () => evaluate(`(() => {
     const pane = document.querySelector('[data-tour=sidebar]').getBoundingClientRect();
     const toggle = document.querySelector(${JSON.stringify(sidebarToggle)}).getBoundingClientRect();
@@ -202,17 +219,21 @@ try {
   "Open the selected mail");
   assertAppearance(opened);
   assert.deepEqual(opened.schemes, [theme, theme]);
-  const capture = async (path) => {
-    const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  const capture = async (path, clip) => {
+    const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false, clip });
     writeFileSync(path, Buffer.from(result.data, "base64"));
   };
   await capture(screenshot);
   const edit = "article header button:has(.lucide-square-pen)";
   await evaluate("document.querySelector(" + JSON.stringify(edit) + ").scrollIntoView({block:'center'});true");
-  const metrics = await evaluate("(" + measureDraftHeader.toString() + ")()");
-  assertDraftHeader(metrics, [language, theme, width, scale].join(" "));
+  const metrics = await evaluate("(" + measureMessageHeader.toString() + ")()");
+  assertMessageHeader(metrics, [language, theme, width, scale].join(" "));
   console.log("Draft header: " + JSON.stringify({ language, theme, scale, ...metrics }));
-  await capture(screenshot.replace(/\.png$/, "-draft.png"));
+  const clip = await evaluate(`(() => {
+    const { x, y, width, height } = document.querySelector(${JSON.stringify(edit)}).closest("header").getBoundingClientRect();
+    return {x, y, width, height, scale: 1};
+  })()`);
+  await capture(screenshot.replace(/\.png$/, "-draft.png"), clip);
   if (language === "zh-CN") {
     await clickButton(edit);
     const compose = await waitFor(() => appPage(page.id), (target) => Boolean(target?.webSocketDebuggerUrl), "Open the draft's own compose window");

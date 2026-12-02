@@ -72,13 +72,14 @@ export function nextMail() {
   flushSync(() => useWaftmailStore.setState({ activeDetail: next, selectedThreadId: next.summary.id, flowIndex: 1 }));
 }
 
-export function openDraft(language: UiLanguage, single = false, localState: MessageDetail["localState"] = null) {
+export function openHeaderMessage(language: UiLanguage, single = false, localState: MessageDetail["localState"] = null, subscription = false) {
   open("reader", "manual", { conversation: !single });
   applyUiLanguage(language);
   const detail = example("layout", !single);
-  const draft = detail.messages[detail.messages.length - 1];
-  Object.assign(draft, {
-    id: "layout:draft:reply", isDraft: true, localState,
+  const message = detail.messages[detail.messages.length - 1];
+  Object.assign(message, {
+    id: subscription ? "layout:newsletter" : "layout:draft:reply", isDraft: !subscription, localState,
+    listUnsubscribe: subscription ? "<mailto:unsubscribe@example.invalid>" : undefined,
     from: { name: "Morgan Chen", email: "customer-relations-and-project-updates@example.invalid" },
   });
   flushSync(() => useWaftmailStore.setState({ activeDetail: detail, selectedThreadId: detail.summary.id }));

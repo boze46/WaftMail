@@ -47,6 +47,8 @@ pwsh -NoProfile -File .github/scripts/smoke-windows-installer.ps1 -BundleDirecto
 
 Windows CI 为脚本传入 `-VisualDirectory`，从已安装应用的原生标题栏截图取色，并与 WebView 工具栏底色比对。它在浅色、深色和窄窗口中检查工具栏布局、逐封处理的按键与操作文字对比度、邮件正文主题、Ctrl+K 搜索和返回列表，并上传合成邮箱的截图。
 
+Windows CI 还会在 Chromium 中逐一检查六种语言和 320 到 780 像素的阅读栏。安装后的 WebView2 会跳过首次引导并核对示例数据已清空，再打开含回复草稿的会话，测量按钮文字、图标与相邻操作的边界。点击草稿后，独立写信窗口必须恢复原主题和正文。每组邮件头截图保存在 `windows-x64-appearance`。
+
 在交互式测试中，检查语言下拉菜单列出应用支持的六种语言。分别选择简体中文和 English，确认欢迎页、路径页、完成页的文案、品牌图和控件显示完整。
 
 ## 发布候选验收
