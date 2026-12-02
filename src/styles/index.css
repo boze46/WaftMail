@@ -186,6 +186,7 @@ body,
   --waftmail-bg: var(--waftmail-window-surface);
   --waftmail-paper: var(--waftmail-window-surface);
   --waftmail-row-active-bg: #eaf0fc;
+  --waftmail-reader-action-size: 12px;
 }
 
 :root[data-window-platform="windows"].dark {

@@ -15,6 +15,7 @@ for (const engine of availableEngines()) {
     try {
       const page = await browser.openPage();
       await page.evaluate((await (bundle ??= buildTestBundle("reader-details.tsx", "fixture", true))) + "\n;void 0");
+      await page.evaluate("document.documentElement.dataset.windowPlatform=" + JSON.stringify(engine.name === "Chromium" ? "windows" : "macos"));
       for (const language of ["zh-CN", "zh-Hant", "en", "ja", "fr", "es"]) {
         for (const scenario of [{}, { state: "failed" }, { single: true, state: "uncertain" }, { subscription: true }]) {
           const { single = false, state = null, subscription = false } = scenario;

@@ -341,7 +341,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   e.stopPropagation();
                   onUnsubscribe(msg);
                 }}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--waftmail-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default disabled:opacity-60"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--waftmail-border)] px-2 py-0.5 text-[length:var(--waftmail-reader-action-size,10.5px)] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default disabled:opacity-60"
               >
                 {unsubscribing ? (
                   <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
@@ -358,7 +358,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   e.stopPropagation();
                   onEditDraft(msg);
                 }}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--waftmail-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-accent-text)] hover:brightness-105 press-scale cursor-default"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--waftmail-accent-soft)] px-2 py-0.5 text-[length:var(--waftmail-reader-action-size,10.5px)] font-medium text-[var(--waftmail-accent-text)] hover:brightness-105 press-scale cursor-default"
               >
                 <SquarePen className="size-3 shrink-0" />
                 <span>{uiText("继续编辑草稿")}</span>

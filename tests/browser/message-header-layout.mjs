@@ -27,6 +27,8 @@ export function measureMessageHeader(selector = "article header button:has(.luci
   });
   return {
     label: label.textContent,
+    platform: document.documentElement.dataset.windowPlatform,
+    fontSize: parseFloat(getComputedStyle(label).fontSize),
     width: Math.round(area.width),
     readerWidth: Math.round(header.closest("[data-tour=reader]").getBoundingClientRect().width),
     oneLine: text.length > 0 && text.every((r) => Math.abs(r.top - text[0].top) < text[0].height / 2),
@@ -40,6 +42,7 @@ export function measureMessageHeader(selector = "article header button:has(.luci
 export function assertMessageHeader(result, context) {
   assert.ok(result?.oneLine, context + " should keep the action label on one line: " + JSON.stringify(result));
   assert.ok(result.fits, context + " should show the whole label and icon");
+  if (result.platform === "windows") assert.ok(result.fontSize >= 12, context + " action text must be legible at 100% Windows scaling");
   assert.deepEqual(result.outside, [], context + " controls must fit inside the header");
   assert.deepEqual(result.overlaps, [], context + " controls must have separate click targets");
 }
