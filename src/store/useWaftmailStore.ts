@@ -1147,7 +1147,10 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
 
     if (!opts?.silent) {
       const undo = UNDO_ACTION[action];
-      toast.success(uiText(ACTION_LABELS[action] || "操作已完成"), {
+      const message = action === "snooze" && opts?.snoozeUntil
+        ? uiText("将于 {0} 回到收件箱", new Date(opts.snoozeUntil).toLocaleString(getUiLanguage(), { dateStyle: "medium", timeStyle: "short" }))
+        : uiText(ACTION_LABELS[action] || "操作已完成");
+      toast.success(message, {
         action: undo
           ? {
               label: uiText("撤销"),
@@ -1464,7 +1467,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     if (!current || flowActionPending) return;
     set({ flowActionPending: true });
     try {
-      if (await get().mutateThreads([current.id], action, { snoozeUntil, silent: true })) {
+      if (await get().mutateThreads([current.id], action, { snoozeUntil, silent: action !== "snooze" })) {
         set((s) => ({
           flowHandledToday: s.flowHandledToday + 1,
           flowIndex: Math.min(s.flowIndex, Math.max(0, s.threads.length - 1)),

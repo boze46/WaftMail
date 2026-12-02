@@ -36,6 +36,7 @@ import { MailListError } from "@/components/MailListError";
 import { TriageChips } from "@/components/TriageChips";
 import { effectiveTriageFilter } from "@/lib/triage";
 import { AccountPasswordForm } from "@/components/AccountPasswordForm";
+import { CustomSnoozeDialog } from "@/components/CustomSnoozeDialog";
 import { SNOOZE_ICONS, SnoozePopover } from "@/components/SnoozePopover";
 import { rememberSnoozeChoice, snoozeChoices } from "@/lib/snooze";
 import { dragJustEnded, startThreadDrag } from "@/lib/threadDrag";
@@ -433,7 +434,9 @@ const MENU_ITEM_KEYED =
   "flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[var(--waftmail-ink)] data-[highlighted]:bg-[var(--waftmail-wash)] outline-none cursor-default";
 
 /** Right-click menu. `ids` is the whole selection when the clicked row is part of it. */
-function ThreadMenuItems({ thread: t, ids }: { thread: ThreadSummary; ids: string[] }) {
+function ThreadMenuItems({ thread: t, ids, onCustomSnooze }: {
+  thread: ThreadSummary; ids: string[]; onCustomSnooze: (ids: string[]) => void;
+}) {
   useUiLanguage();
   const { mutateThreads, openReply, openMovePicker, threads } = useWaftmailStore.getState();
   const multi = ids.length > 1;
@@ -521,6 +524,10 @@ function ThreadMenuItems({ thread: t, ids }: { thread: ThreadSummary; ids: strin
                 </ContextMenu.Item>
               );
             })}
+            <ContextMenu.Item className={MENU_ITEM} onSelect={() => onCustomSnooze(ids)}>
+              <Clock className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
+              {uiText("自定义提醒时间")}
+            </ContextMenu.Item>
           </ContextMenu.SubContent>
         </ContextMenu.Portal>
       </ContextMenu.Sub>
@@ -632,6 +639,7 @@ export const MessageList = memo(function MessageList() {
   const [otpCopied, setOtpCopied] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   // One context menu serves the whole list: the row it was opened on, and what it acts on.
+  const [customSnoozeIds, setCustomSnoozeIds] = useState<string[] | null>(null);
   const [menuTarget, setMenuTarget] = useState<{ thread: ThreadSummary; ids: string[] } | null>(null);
   const now = useMinuteClock();
 
@@ -990,6 +998,7 @@ export const MessageList = memo(function MessageList() {
                     <Archive className="w-3.5 h-3.5" />
                   </PressButton>
                   <SnoozePopover
+                    key={selectedIds.join(",")}
                     scope="selection"
                     onSelect={(until) =>
                       void mutateThreads(selectedIds, "snooze", { snoozeUntil: until })
@@ -1250,12 +1259,16 @@ export const MessageList = memo(function MessageList() {
               className="waftmail-context-content z-[220] w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1 shadow-[var(--waftmail-modal-shadow)] text-[12.5px]"
             >
               {menuTarget && (
-                <ThreadMenuItems thread={menuTarget.thread} ids={menuTarget.ids} />
+                <ThreadMenuItems thread={menuTarget.thread} ids={menuTarget.ids} onCustomSnooze={setCustomSnoozeIds} />
               )}
             </ContextMenu.Content>
           </ContextMenu.Portal>
         </ContextMenu.Root>
       )}
+
+      {customSnoozeIds && <CustomSnoozeDialog
+        onSelect={(until) => void mutateThreads(customSnoozeIds, "snooze", { snoozeUntil: until })}
+        onClose={() => setCustomSnoozeIds(null)} />}
 
       {/* Calm Height-Animated Live Sync / Error Strip */}
       <AnimatePresence initial={false}>

@@ -32,6 +32,8 @@ import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
 import { SEND_SHORTCUT } from "@/components/KeyCap";
 import { AccountIcon } from "@/components/ProviderIcon";
+import { RecipientField } from "@/components/RecipientField";
+import { incompleteAddress, withPendingAddresses } from "@/lib/recipientAddresses";
 import { MailConfirmation } from "@/components/MailConfirmation";
 import { EASE_APPLE, TRANSITION_FAST } from "@/lib/motion";
 import { confirmMailAction } from "@/lib/mailConfirmation";
@@ -44,7 +46,6 @@ import type {
   ComposeAttachment,
   ComposeDraft,
   ComposeRequest,
-  ContactSuggestion,
 } from "@/types/mail";
 import { cn } from "@/lib/cn";
 
@@ -59,16 +60,6 @@ const AI_POLISH_ACTIONS = [
   { id: "translate_en", label: "译英文" },
   { id: "translate_zh", label: "译中文" },
 ] as const;
-
-function withPendingAddresses(list: string[], input: string) {
-  const result = [...list];
-  const seen = new Set(list.map((address) => address.toLowerCase()));
-  for (const part of input.split(/[,;，；\s]+/).filter(Boolean)) {
-    const key = part.toLowerCase();
-    if (!seen.has(key)) { result.push(part); seen.add(key); }
-  }
-  return result;
-}
 
 function readAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -158,7 +149,6 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   const [attachments, setAttachments] = useState<ComposeAttachment[]>(
     compose.attachments
   );
-  const [suggestions, setSuggestions] = useState<ContactSuggestion[]>([]);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
@@ -385,33 +375,6 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
     toast.success(mode === "replace" ? uiText("已应用 AI 优化结果") : uiText("已追加到正文末尾"));
   };
 
-  useEffect(() => {
-    if (!toInput.trim()) {
-      setSuggestions([]);
-      return;
-    }
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.suggestContacts(toInput.trim());
-        setSuggestions(res);
-      } catch {
-        setSuggestions([]);
-      }
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [toInput]);
-
-  const commitRecipient = (
-    raw: string,
-    list: string[],
-    setter: (v: string[]) => void,
-    clear: () => void
-  ) => {
-    setter(withPendingAddresses(list, raw));
-    clear();
-    setSuggestions([]);
-  };
-
   const handleAttachFile = async (files: FileList | null) => {
     if (!files) return;
     for (const file of Array.from(files)) {
@@ -445,7 +408,12 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   };
 
   const handleSend = async () => {
-    if (submitting.current || readingFiles) return;
+    if (submitting.current || checkingDraft.current || readingFiles) return;
+    const incomplete = [...request.to, ...request.cc, ...request.bcc].find(incompleteAddress);
+    if (incomplete) {
+      toast.error(uiText("请核对收件地址「{0}」", incomplete));
+      return;
+    }
     if (request.to.length + request.cc.length + request.bcc.length === 0) {
       toast.error(uiText("请至少填写一位收件人"));
       return;
@@ -483,11 +451,14 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
     // within moments or not at all, and no answer never holds the message back.
     const alreadyWarned = warnings.some((w) => w.kind === "missingAttachment");
     if (attachments.length === 0 && !alreadyWarned && textBody.trim()) {
-      if (checkingDraft.current) return;
       checkingDraft.current = true;
       const probability = await api.decisionCheckDraft(subject, textBody).catch(() => null);
       checkingDraft.current = false;
       if (submitting.current) return;
+      if (latest.current !== request && draftFingerprint(latest.current) !== draftFingerprint(request)) {
+        toast.info(uiText("草稿已更改，请核对后重新发送。"));
+        return;
+      }
       if (modelFlagsMissingAttachment(probability, attachments.length, alreadyWarned)) {
         warnings.push({ kind: "missingAttachment" });
       }
@@ -495,14 +466,12 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
 
     if (warnings.length) {
       const recipients = concernsRecipients(warnings);
-      const rows = recipients
-        ? [
-            { label: uiText("发件账号"), value: accountEmail(request.accountId) },
-            { label: uiText("收件人"), value: request.to.join("\n") },
-            { label: uiText("抄送"), value: request.cc.join("\n") },
-            { label: uiText("密送"), value: request.bcc.join("\n") },
-          ].filter((row) => row.value)
-        : [];
+      const rows = [
+        { label: uiText("发件账号"), value: accountEmail(request.accountId) },
+        { label: uiText("收件人"), value: request.to.join("\n") },
+        { label: uiText("抄送"), value: request.cc.join("\n") },
+        { label: uiText("密送"), value: request.bcc.join("\n") },
+      ].filter((row) => row.value);
       const reason = warnings
         .map((w) =>
           w.kind === "replyNotice"
@@ -515,7 +484,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
             ? uiText("正文提到了附件，但还没有添加文件。")
             : uiText("邮件主题是空的。")
         )
-        .join(" ");
+        .join("\n");
       const accepted = await confirmMailAction({
         title: recipients ? uiText("确认回复收件人") : uiText("确认发送这封邮件？"),
         reason,
@@ -572,7 +541,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   return (
     <div
       onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
           e.preventDefault();
           void handleSend();
         }
@@ -594,7 +563,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
 
       {compose.replyNotice && <p className="px-4 pt-2 text-xs text-[var(--waftmail-amber)]">{compose.replyNotice}</p>}
       {/* Addressing Rows */}
-      <div className="px-4 py-1.5 divide-y divide-[var(--waftmail-border-subtle)] border-b border-[var(--waftmail-border-subtle)] text-[12.5px]">
+      <div className="max-h-[48vh] shrink-0 overflow-y-auto waftmail-scroll px-4 py-1.5 divide-y divide-[var(--waftmail-border-subtle)] border-b border-[var(--waftmail-border-subtle)] text-[12.5px]">
         <div className="flex items-center gap-2 py-1.5">
           <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("发件人")}</span>
           <Popover.Root open={fromPickerOpen} onOpenChange={setFromPickerOpen}>
@@ -651,56 +620,8 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
           </Popover.Root>
         </div>
 
-        <div className="relative flex items-center gap-2 py-1.5">
-          <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("收件人")}</span>
-          <div className="flex-1 flex flex-wrap items-center gap-1">
-            <AnimatePresence initial={false}>
-              {toList.map((email) => (
-                <motion.span
-                  key={email}
-                  initial={{ scale: 0.85, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.8, opacity: 0 }}
-                  transition={TRANSITION_FAST}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)] px-2 py-0.5 text-[11.5px]"
-                >
-                  {email}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setToList((prev) => prev.filter((x) => x !== email))
-                    }
-                  >
-                    ×
-                  </button>
-                </motion.span>
-              ))}
-            </AnimatePresence>
-            <input
-              value={toInput}
-              onChange={(e) => setToInput(e.target.value)}
-              onBlur={() => {
-                if (toInput.trim()) {
-                  commitRecipient(toInput, toList, setToList, () =>
-                    setToInput("")
-                  );
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === ",") {
-                  e.preventDefault();
-                  commitRecipient(toInput, toList, setToList, () =>
-                    setToInput("")
-                  );
-                }
-              }}
-              autoFocus={compose.to.length === 0}
-              aria-label={uiText("收件人")}
-              placeholder={uiText("邮箱地址")}
-              title={uiText("输入邮箱并回车…")}
-              className="flex-1 min-w-[140px] bg-transparent text-[var(--waftmail-ink)] outline-none"
-            />
-          </div>
+        <RecipientField label={uiText("收件人")} addresses={toList} input={toInput}
+          setAddresses={setToList} setInput={setToInput} autoFocus={compose.to.length === 0}>
           <div className="flex items-center gap-2 shrink-0">
             {!showCc && (
               <button
@@ -721,154 +642,11 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
               </button>
             )}
           </div>
-
-          <AnimatePresence>
-            {suggestions.length > 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -3, scale: 0.98 }}
-                transition={TRANSITION_FAST}
-                className="absolute left-14 top-8 z-30 w-72 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1 shadow-[var(--waftmail-modal-shadow)]"
-              >
-                {suggestions.map((s) => (
-                  <button
-                    key={s.email}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() =>
-                      commitRecipient(s.email, toList, setToList, () =>
-                        setToInput("")
-                      )
-                    }
-                    className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] hover:bg-[var(--waftmail-wash)]"
-                  >
-                    <span className="font-medium text-[var(--waftmail-ink)] truncate">
-                      {s.name || s.email}
-                    </span>
-                    <span className="text-[11px] text-[var(--waftmail-ink-3)] truncate ml-2">
-                      {s.email}
-                    </span>
-                  </button>
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        <AnimatePresence initial={false}>
-          {showCc && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.15, ease: EASE_APPLE }}
-              className="overflow-hidden"
-            >
-              <div className="flex items-center gap-2 py-1.5">
-                <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("抄送")}</span>
-                <div className="flex-1 flex flex-wrap items-center gap-1">
-                  {ccList.map((email) => (
-                    <span
-                      key={email}
-                      className="inline-flex items-center gap-1 rounded-full bg-[var(--waftmail-wash)] px-2 py-0.5 text-[11.5px]"
-                    >
-                      {email}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCcList((prev) =>
-                            prev.filter((x) => x !== email)
-                          )
-                        }
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  <input
-                    value={ccInput}
-                    onChange={(e) => setCcInput(e.target.value)}
-                    onBlur={() => {
-                      if (ccInput.trim()) {
-                        commitRecipient(ccInput, ccList, setCcList, () =>
-                          setCcInput("")
-                        );
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === ",") {
-                        e.preventDefault();
-                        commitRecipient(ccInput, ccList, setCcList, () =>
-                          setCcInput("")
-                        );
-                      }
-                    }}
-                    placeholder={uiText("抄送地址…")}
-                    className="flex-1 bg-transparent text-[var(--waftmail-ink)] outline-none"
-                  />
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence initial={false}>
-          {showBcc && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.15, ease: EASE_APPLE }}
-              className="overflow-hidden"
-            >
-              <div className="flex items-center gap-2 py-1.5">
-                <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("密送")}</span>
-                <div className="flex-1 flex flex-wrap items-center gap-1">
-                  {bccList.map((email) => (
-                    <span
-                      key={email}
-                      className="inline-flex items-center gap-1 rounded-full bg-[var(--waftmail-wash)] px-2 py-0.5 text-[11.5px]"
-                    >
-                      {email}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setBccList((prev) =>
-                            prev.filter((x) => x !== email)
-                          )
-                        }
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  <input
-                    value={bccInput}
-                    onChange={(e) => setBccInput(e.target.value)}
-                    onBlur={() => {
-                      if (bccInput.trim()) {
-                        commitRecipient(bccInput, bccList, setBccList, () =>
-                          setBccInput("")
-                        );
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === ",") {
-                        e.preventDefault();
-                        commitRecipient(bccInput, bccList, setBccList, () =>
-                          setBccInput("")
-                        );
-                      }
-                    }}
-                    placeholder={uiText("密送地址…")}
-                    className="flex-1 bg-transparent text-[var(--waftmail-ink)] outline-none"
-                  />
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        </RecipientField>
+        {showCc && <RecipientField label={uiText("抄送")} addresses={ccList} input={ccInput}
+          setAddresses={setCcList} setInput={setCcInput} autoFocus={compose.cc.length === 0} />}
+        {showBcc && <RecipientField label={uiText("密送")} addresses={bccList} input={bccInput}
+          setAddresses={setBccList} setInput={setBccInput} autoFocus={compose.bcc.length === 0} />}
 
         <div className="flex items-center gap-2 py-1.5">
           <span className="w-12 text-[var(--waftmail-ink-3)]">{uiText("主题")}</span>

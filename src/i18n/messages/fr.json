@@ -989,5 +989,16 @@
   "这个链接直接指向公网 IP 地址。": "Ce lien pointe directement vers une adresse IP publique.",
   "这个附件是可包含交互内容的网页。": "Cette pièce jointe est une page web qui peut contenir des éléments interactifs.",
   "链接文字显示的网站与实际打开的网站不同。": "Le site affiché dans le texte du lien diffère du site qui s’ouvre.",
-  "链接显示的邮箱与实际收件地址不同。": "L’adresse affichée dans le lien diffère de l’adresse du destinataire réel."
+  "链接显示的邮箱与实际收件地址不同。": "L’adresse affichée dans le lien diffère de l’adresse du destinataire réel.",
+  "移除地址 {0}": "Retirer {0}",
+  "请补全收件地址，或从候选联系人中选择。": "Complétez l’adresse e-mail ou choisissez un contact proposé.",
+  "请核对收件地址「{0}」": "Vérifiez l’adresse du destinataire « {0} ».",
+  "草稿已更改，请核对后重新发送。": "Le brouillon a changé. Vérifiez-le avant de le renvoyer.",
+  "请输入 1 到 65535 之间的整数。": "Saisissez un entier compris entre 1 et 65535.",
+  "请输入完整的邮箱地址。": "Saisissez une adresse e-mail complète.",
+  "请展开服务器设置并检查端口。": "Ouvrez les réglages du serveur et vérifiez les ports.",
+  "自定义提醒时间": "Rappel personnalisé",
+  "请选择将来的本地日期和时间。": "Choisissez une date et une heure futures dans votre fuseau horaire.",
+  "设置提醒": "Programmer le rappel",
+  "将于 {0} 回到收件箱": "De retour dans la boîte de réception le {0}"
 }

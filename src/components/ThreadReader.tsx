@@ -1154,6 +1154,7 @@ export const ThreadReader = memo(function ThreadReader({
             </PressButton>
             <span className="waftmail-liquid-divider" />
             <SnoozePopover
+              key={summary.id}
               onSelect={(until) =>
                 void mutateThreads([summary.id], "snooze", { snoozeUntil: until })
               }

@@ -536,7 +536,7 @@ export function FlowView() {
             <KeyCap onAccent>E</KeyCap>
           </PressButton>
 
-          <SnoozePopover onSelect={(until) => handleStep("snooze", until)}>
+          <SnoozePopover key={current.id} onSelect={(until) => handleStep("snooze", until)}>
             <PressButton variant="ghost" size="md" tooltip={uiText("稍后")} disabled={flowActionPending} className="rounded-full pr-2">
               <Clock className="w-4 h-4 text-[var(--waftmail-amber)]" />
               <span className="@max-[560px]:hidden">{uiText("稍后")}</span>

@@ -1,4 +1,5 @@
 import { uiText, useUiLanguage } from "@/i18n";
+import { CustomSnoozeDialog } from "@/components/CustomSnoozeDialog";
 import * as Popover from "@radix-ui/react-popover";
 import { Clock, Sun, Sunset, Calendar, CalendarDays, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -33,6 +34,7 @@ export const SNOOZE_ICONS: Record<SnoozeChoiceId, LucideIcon> = {
 export function SnoozePopover({ children, onSelect, scope = "thread" }: SnoozePopoverProps) {
   useUiLanguage();
   const [open, setOpen] = useState(false);
+  const [custom, setCustom] = useState(false);
   const [choices, setChoices] = useState<SnoozeChoice[]>([]);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -76,6 +78,7 @@ export function SnoozePopover({ children, onSelect, scope = "thread" }: SnoozePo
   );
 
   return (
+    <>
     <Popover.Root
       open={open}
       onOpenChange={(next) => (next ? show(false) : setOpen(false))}
@@ -160,8 +163,16 @@ export function SnoozePopover({ children, onSelect, scope = "thread" }: SnoozePo
               </button>
             );
           })}
+          <button type="button" ref={(el) => { optionRefs.current[choices.length] = el; }}
+            onClick={() => { setOpen(false); setCustom(true); }}
+            className="mt-1 w-full flex items-center gap-2 rounded-lg border-t border-[var(--waftmail-border)] px-2.5 py-1.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none hover:bg-[var(--waftmail-wash)] focus:bg-[var(--waftmail-wash)]">
+            <CalendarDays className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
+            {uiText("自定义提醒时间")}
+          </button>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+    {custom && <CustomSnoozeDialog onSelect={onSelect} onClose={() => { setCustom(false); triggerRef.current?.focus(); }} />}
+    </>
   );
 }

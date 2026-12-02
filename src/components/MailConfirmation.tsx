@@ -24,7 +24,7 @@ export function MailConfirmation() {
       onCancel={(e) => { e.preventDefault(); current.finish(false); }}
       className="m-auto w-[min(420px,92vw)] max-h-[80vh] overflow-auto rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-surface-elevated)] p-5 text-[var(--waftmail-ink)] shadow-xl backdrop:bg-black/35">
       <h2 id="mail-confirm-title" className="text-base font-semibold">{current.title}</h2>
-      <p id="mail-confirm-reason" className="mt-2 text-sm text-[var(--waftmail-ink-2)]">{displayText(uiDiagnostic(current.reason))}</p>
+      <p id="mail-confirm-reason" className="mt-2 whitespace-pre-line text-sm text-[var(--waftmail-ink-2)]">{displayText(uiDiagnostic(current.reason))}</p>
       <dl className="my-4 space-y-2 rounded-lg bg-[var(--waftmail-wash)] p-3 text-sm">
         {current.rows.map(({ label, value }) => (
           <div key={label}>

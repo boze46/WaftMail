@@ -90,6 +90,27 @@ const stepVariants: Variants = {
   }),
 };
 
+function validPort(value: string) {
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function PortField({ id, label, value, onChange }: {
+  id: string; label: string; value: string; onChange: (value: string) => void;
+}) {
+  const invalid = !validPort(value);
+  return (
+    <div>
+      <label htmlFor={id} className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">{label}</label>
+      <input id={id} type="number" min={1} max={65535} step={1} value={value}
+        aria-invalid={invalid} aria-describedby={invalid ? id + "-error" : undefined}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] aria-invalid:border-[var(--waftmail-red)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none focus:border-[var(--waftmail-accent)]" />
+      {invalid && <p id={id + "-error"} role="status" className="mt-1 text-xs text-[var(--waftmail-red)]">{uiText("请输入 1 到 65535 之间的整数。")}</p>}
+    </div>
+  );
+}
+
 export function AddAccountModal() {
   useUiLanguage();
   const { addAccountOpen, setAddAccountOpen, presets, refreshAll } = useWaftmailSelect(
@@ -104,14 +125,15 @@ export function AddAccountModal() {
   );
   const [stepDir, setStepDir] = useState<1 | -1>(1);
   const [email, setEmail] = useState("");
+  const [emailTouched, setEmailTouched] = useState(false);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [zohoServer, setZohoServer] = useState("standard");
   const [imapHost, setImapHost] = useState("");
-  const [imapPort, setImapPort] = useState(993);
+  const [imapPort, setImapPort] = useState("993");
   const [imapTls, setImapTls] = useState(true);
   const [smtpHost, setSmtpHost] = useState("");
-  const [smtpPort, setSmtpPort] = useState(465);
+  const [smtpPort, setSmtpPort] = useState("465");
   const [smtpTls, setSmtpTls] = useState("tls");
   const [needsImapId, setNeedsImapId] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -165,28 +187,32 @@ export function AddAccountModal() {
   const connectionPassword = isGmail ? password.replace(/\s/g, "") : password.trim();
   const passwordServerConfig = {
     imapHost: isGmail ? selectedPreset.imapHost : imapHost.trim(),
-    imapPort: isGmail ? selectedPreset.imapPort : imapPort,
+    imapPort: isGmail ? selectedPreset.imapPort : Number(imapPort),
     imapTls: isGmail ? selectedPreset.imapTls : imapTls,
     smtpHost: isGmail ? selectedPreset.smtpHost : smtpHost.trim(),
-    smtpPort: isGmail ? selectedPreset.smtpPort : smtpPort,
+    smtpPort: isGmail ? selectedPreset.smtpPort : Number(smtpPort),
     smtpTls: isGmail ? selectedPreset.smtpTls : smtpTls,
     needsImapId: isGmail ? selectedPreset.needsImapId : needsImapId,
     oauthClientId: null,
   };
-  const canAddPassword = !submitting && !testing && email.trim() && connectionPassword
+  const validEmail = /^[^\s@<>]+@[^\s@<>]+$/.test(email.trim());
+  const emailError = emailTouched && !!email.trim() && !validEmail;
+  const portsValid = isGmail || (validPort(imapPort) && validPort(smtpPort));
+  const canAddPassword = !submitting && !testing && validEmail && portsValid && connectionPassword
     && passwordServerConfig.imapHost && passwordServerConfig.smtpHost;
 
   const choosePreset = (p: ProviderPreset) => {
     setStepDir(1);
     setSelectedPreset(p);
+    setEmailTouched(false);
     setPassword("");
     setShowPassword(false);
     setZohoServer("standard");
     setImapHost(p.imapHost);
-    setImapPort(p.imapPort);
+    setImapPort(String(p.imapPort));
     setImapTls(p.imapTls);
     setSmtpHost(p.smtpHost);
-    setSmtpPort(p.smtpPort);
+    setSmtpPort(String(p.smtpPort));
     setSmtpTls(p.smtpTls);
     setNeedsImapId(p.needsImapId);
     setShowAdvanced(p.id === "customImap");
@@ -199,8 +225,8 @@ export function AddAccountModal() {
     setZohoServer(server);
     setImapHost(server === "custom" ? "" : server === "organization" ? "imappro.zoho.com" : "imap.zoho.com");
     setSmtpHost(server === "custom" ? "" : server === "organization" ? "smtppro.zoho.com" : "smtp.zoho.com");
-    setImapPort(993);
-    setSmtpPort(465);
+    setImapPort("993");
+    setSmtpPort("465");
     setImapTls(true);
     setSmtpTls("tls");
     setShowAdvanced(server === "custom");
@@ -214,7 +240,7 @@ export function AddAccountModal() {
 
   const handleAutoconfig = async () => {
     const address = email.trim();
-    if (!mailDomain(address) || detecting) return;
+    if (!validEmail || !mailDomain(address) || detecting) return;
     setDetecting(true);
     setTestResult(null);
     // The website icon loads alongside detection and appears in the header when ready.
@@ -222,10 +248,10 @@ export function AddAccountModal() {
     try {
       const res = await api.discoverAutoconfig(address);
       setImapHost(res.imapHost);
-      setImapPort(res.imapPort);
+      setImapPort(String(res.imapPort));
       setImapTls(res.imapTls);
       setSmtpHost(res.smtpHost);
-      setSmtpPort(res.smtpPort);
+      setSmtpPort(String(res.smtpPort));
       setSmtpTls(res.smtpTls);
       setNeedsImapId(res.needsImapId);
       setDetection({ email: address, result: res });
@@ -242,9 +268,9 @@ export function AddAccountModal() {
     detection &&
     detection.email === email.trim() &&
     detection.result.imapHost === imapHost &&
-    detection.result.imapPort === imapPort &&
+    detection.result.imapPort === Number(imapPort) &&
     detection.result.smtpHost === smtpHost &&
-    detection.result.smtpPort === smtpPort
+    detection.result.smtpPort === Number(smtpPort)
       ? detection.result
       : null;
   const detectionNotice = (() => {
@@ -326,12 +352,13 @@ export function AddAccountModal() {
       : null;
 
   const handleTest = async () => {
+    if (!canAddPassword || isOutlook) return;
     setTesting(true);
     setTestResult(null);
     try {
       const res = await api.testImapConnection(
         passwordServerConfig,
-        email,
+        email.trim(),
         connectionPassword
       );
       setTestResult({ ok: res.ok, message: res.message });
@@ -605,9 +632,11 @@ export function AddAccountModal() {
                           <div className="flex gap-1.5">
                             <input
                               id="waft-account-email"
+                              type="email" aria-invalid={emailError} aria-describedby={emailError ? "waft-email-error" : undefined}
                               value={email}
                               onChange={(e) => setEmail(e.target.value)}
                               onBlur={() => {
+                                setEmailTouched(true);
                                 if (
                                   selectedPreset.id === "customImap" &&
                                   email.includes("@") &&
@@ -623,7 +652,7 @@ export function AddAccountModal() {
                               <PressButton
                                 variant="subtle"
                                 size="md"
-                                disabled={detecting || !mailDomain(email)}
+                                disabled={detecting || !validEmail || !mailDomain(email)}
                                 onClick={() => void handleAutoconfig()}
                               >
                                 {detecting ? (
@@ -635,6 +664,7 @@ export function AddAccountModal() {
                               </PressButton>
                             )}
                           </div>
+                          {emailError && <p id="waft-email-error" role="status" className="mt-1 text-xs text-[var(--waftmail-red)]">{uiText("请输入完整的邮箱地址。")}</p>}
                           {selectedPreset.id === "customImap" && detectionNotice && (
                             <p
                               role="status"
@@ -712,6 +742,7 @@ export function AddAccountModal() {
                         <div className={cn("pt-1", isGmail && "hidden")}>
                           <button
                             type="button"
+                            aria-expanded={showAdvanced}
                             onClick={() => setShowAdvanced((v) => !v)}
                             className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)] cursor-default"
                           >
@@ -729,6 +760,7 @@ export function AddAccountModal() {
                             </span>
                           </button>
 
+                          {!showAdvanced && !portsValid && <p role="status" className="mt-1 text-xs text-[var(--waftmail-red)]">{uiText("请展开服务器设置并检查端口。")}</p>}
                           <AnimatePresence initial={false}>
                             {showAdvanced && (
                               <motion.div
@@ -749,19 +781,7 @@ export function AddAccountModal() {
                                       className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none"
                                     />
                                   </div>
-                                  <div>
-                                    <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      {uiText("IMAP 端口")}
-                                    </label>
-                                    <input
-                                      type="number"
-                                      value={imapPort}
-                                      onChange={(e) =>
-                                        setImapPort(Number(e.target.value))
-                                      }
-                                      className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none"
-                                    />
-                                  </div>
+                                  <PortField id="waft-imap-port" label={uiText("IMAP 端口")} value={imapPort} onChange={setImapPort} />
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
                                       {uiText("IMAP 加密")}
@@ -787,19 +807,7 @@ export function AddAccountModal() {
                                       className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none"
                                     />
                                   </div>
-                                  <div>
-                                    <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      {uiText("SMTP 端口")}
-                                    </label>
-                                    <input
-                                      type="number"
-                                      value={smtpPort}
-                                      onChange={(e) =>
-                                        setSmtpPort(Number(e.target.value))
-                                      }
-                                      className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none"
-                                    />
-                                  </div>
+                                  <PortField id="waft-smtp-port" label={uiText("SMTP 端口")} value={smtpPort} onChange={setSmtpPort} />
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
                                       {uiText("SMTP 加密")}
@@ -852,7 +860,7 @@ export function AddAccountModal() {
                           <PressButton
                             variant="subtle"
                             size="md"
-                            disabled={testing || submitting || !email.trim() || !connectionPassword}
+                            disabled={!canAddPassword}
                             onClick={() => void handleTest()}
                             className="rounded-full"
                           >
