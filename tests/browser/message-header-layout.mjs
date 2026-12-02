@@ -11,7 +11,8 @@ export function measureMessageHeader(selector = "article header button:has(.luci
   const range = document.createRange();
   range.selectNodeContents(label);
   const text = [...range.getClientRects()].filter((r) => r.width && r.height);
-  const controls = [...header.querySelectorAll("button, time")].map((element) => ({
+  const elements = [header.firstElementChild, header.querySelector("span[title]"), ...header.querySelectorAll("button, time")];
+  const controls = elements.map((element) => ({
     name: element.getAttribute("aria-label") || element.textContent.trim(),
     rect: element.getBoundingClientRect(),
   })).filter(({ rect }) => rect.width > 0 && rect.height > 0);
@@ -44,5 +45,5 @@ export function assertMessageHeader(result, context) {
   assert.ok(result.fits, context + " should show the whole label and icon");
   if (result.platform === "windows") assert.ok(result.fontSize >= 12, context + " action text must be legible at 100% Windows scaling");
   assert.deepEqual(result.outside, [], context + " controls must fit inside the header");
-  assert.deepEqual(result.overlaps, [], context + " controls must have separate click targets");
+  assert.deepEqual(result.overlaps, [], context + " sender, avatar and controls must not overlap");
 }
