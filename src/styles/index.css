@@ -213,6 +213,27 @@ body,
   user-select: text;
 }
 
+/* In a narrow card only the sender shares a row with the avatar. */
+@container reader (width < 25rem) {
+  .waftmail-action-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0.25rem;
+  }
+  .waftmail-action-header :is(.waftmail-sender-details, .waftmail-sender-row) {
+    display: contents;
+  }
+  .waftmail-action-header :is(.waftmail-sender-details, .waftmail-sender-row) > :not(:first-child) {
+    grid-column: 1 / -1;
+  }
+  .waftmail-action-header .waftmail-sender-row > :first-child {
+    align-self: center;
+  }
+  .waftmail-action-header .waftmail-sender-row > button {
+    justify-self: start;
+  }
+}
+
 html:lang(zh-Hant) :is(body, #root) {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC",
     "Microsoft JhengHei", "Noto Sans CJK TC", "Segoe UI", sans-serif;

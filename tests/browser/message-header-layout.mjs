@@ -16,13 +16,16 @@ export function measureMessageHeader(selector = "article header button:has(.luci
     name: element.getAttribute("aria-label") || element.textContent.trim(),
     rect: element.getBoundingClientRect(),
   })).filter(({ rect }) => rect.width > 0 && rect.height > 0);
+  const bounds = ({ name, rect }) => ({
+    name, x: rect.x - area.x, y: rect.y - area.y, width: rect.width, height: rect.height,
+  });
   const outside = controls.filter(({ rect }) => rect.left < area.left - 1 || rect.right > area.right + 1);
   const overlaps = [];
   controls.forEach((a, i) => {
     for (const b of controls.slice(i + 1)) {
       if (Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left) > 1
         && Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > 1) {
-        overlaps.push([a.name, b.name]);
+        overlaps.push([bounds(a), bounds(b)]);
       }
     }
   });
@@ -35,7 +38,7 @@ export function measureMessageHeader(selector = "article header button:has(.luci
     oneLine: text.length > 0 && text.every((r) => Math.abs(r.top - text[0].top) < text[0].height / 2),
     fits: text.every((r) => r.left >= pill.left - 1 && r.right <= pill.right + 1)
       && action.querySelector("svg").getBoundingClientRect().width >= 10,
-    outside: outside.map(({ name }) => name),
+    outside: outside.map(bounds),
     overlaps,
   };
 }

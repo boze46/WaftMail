@@ -289,7 +289,8 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
       <header
         onClick={() => !isFlat && setExpanded((v) => !v)}
         className={cn(
-          "relative flex items-start cursor-default",
+          "flex items-start cursor-default",
+          hasHeaderAction && "waftmail-action-header",
           isFlat
             ? "gap-3.5 pt-1 pb-3.5 border-b border-[var(--waftmail-border)] mb-3.5"
             : "gap-3 px-4 py-3"
@@ -298,21 +299,17 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
         <div
           className={cn(
             "shrink-0 rounded-full flex items-center justify-center font-semibold shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.08)]",
-            isFlat ? "mt-0.5 w-9 h-9 text-[13.5px]" : "mt-0.5 w-7 h-7 text-[11.5px]",
-            hasHeaderAction && "@max-[25rem]/reader:absolute"
+            isFlat ? "mt-0.5 w-9 h-9 text-[13.5px]" : "mt-0.5 w-7 h-7 text-[11.5px]"
           )}
           style={avatarStyle}
         >
           {(msg.from.name || msg.from.email).slice(0, 1).toUpperCase()}
         </div>
 
-        <div className="@container/sender min-w-0 flex-1">
-          <div className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 @min-[28rem]/sender:flex-nowrap">
+        <div className="waftmail-sender-details @container/sender min-w-0 flex-1">
+          <div className="waftmail-sender-row flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 @min-[28rem]/sender:flex-nowrap">
             <div className={cn("flex min-w-0 items-center gap-2",
-              hasHeaderAction ? "w-full @min-[28rem]/sender:w-auto" : "flex-[1_1_6rem]",
-              hasHeaderAction && (isFlat
-                ? "@max-[25rem]/reader:min-h-10 @max-[25rem]/reader:ps-[3.125rem]"
-                : "@max-[25rem]/reader:min-h-8 @max-[25rem]/reader:ps-10")
+              hasHeaderAction ? "w-full @min-[28rem]/sender:w-auto" : "flex-[1_1_6rem]"
             )}>
               <span
                 title={msg.from.name || msg.from.email}
