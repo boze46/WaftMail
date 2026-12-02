@@ -165,44 +165,27 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
       transition={SPRING_GENTLE}
       className="shrink-0 h-full flex flex-col border-r border-[var(--waftmail-border)] bg-[var(--waftmail-sidebar)] overflow-hidden select-none"
     >
-      {/* Top 52px macOS Traffic Lights Clearance + Liquid Glass Collapse Button */}
-      <div
+      <header
         data-tauri-drag-region
-        className={cn(
-          "h-[52px] shrink-0 flex items-center justify-end px-2.5",
-          !sidebarCollapsed && "pl-[80px]"
-        )}
+        data-collapsed={sidebarCollapsed}
+        className="waftmail-sidebar-header grid shrink-0 px-2.5 pb-2"
       >
-        {!sidebarCollapsed && (
-          <PressButton
-            size="icon"
-            tooltip={uiText("收起侧栏")}
-            onClick={toggleSidebar}
-            className="waftmail-liquid-pill w-8 h-8 p-0 justify-center text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)]"
-          >
-            <PanelLeft className="w-[15px] h-[15px]" />
-          </PressButton>
-        )}
-      </div>
-
-      {/* Borderless Native-Style Account Switcher */}
-      <div className="px-2.5 pb-2 flex flex-col gap-1">
-        {sidebarCollapsed && (
-          <PressButton
-            size="icon"
-            tooltip={uiText("展开侧栏")}
-            onClick={toggleSidebar}
-            className="waftmail-liquid-pill mx-auto mb-1 w-8 h-8 p-0 justify-center text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)] hover:bg-[var(--waftmail-liquid-hover)]"
-          >
-            <PanelLeft className="w-[15px] h-[15px]" />
-          </PressButton>
-        )}
+        <PressButton
+          size="icon"
+          tooltip={sidebarCollapsed ? uiText("展开侧栏") : uiText("收起侧栏")}
+          aria-expanded={!sidebarCollapsed}
+          onClick={toggleSidebar}
+          className="waftmail-liquid-pill [grid-area:toggle] place-self-center w-8 h-8 p-0 hover:bg-[var(--waftmail-liquid-hover)]"
+        >
+          <PanelLeft className="w-[15px] h-[15px]" />
+        </PressButton>
         <Popover.Root open={accountMenuOpen} onOpenChange={setAccountMenuOpen}>
           <Popover.Trigger asChild>
             <button
               type="button"
+              aria-label={sidebarCollapsed ? currentAccount?.displayName || currentAccount?.email || uiText("全部邮箱") : undefined}
               className={cn(
-                "w-full min-w-0 flex items-center gap-2 rounded-[8px] py-1.5 text-left transition-colors duration-120 hover:bg-[var(--waftmail-wash)] press-scale cursor-default",
+                "[grid-area:account] self-center w-full min-w-0 flex items-center gap-2 rounded-[8px] py-1.5 text-left transition-colors duration-120 hover:bg-[var(--waftmail-wash)] press-scale cursor-default",
                 sidebarCollapsed ? "justify-center px-0" : "px-2"
               )}
             >
@@ -326,7 +309,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
-      </div>
+      </header>
 
       {/* Primary Navigation: System Folders on Fixed Left Axis */}
       <nav className="flex-1 overflow-y-auto waftmail-scroll px-2.5 pb-3 space-y-0.5">

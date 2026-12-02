@@ -157,6 +157,27 @@ body,
   user-select: none;
 }
 
+/* The macOS window buttons sit over the first row. Windows has a native title bar above it. */
+.waftmail-sidebar-header {
+  grid-template: ". toggle" 52px "account account" auto / minmax(0, 1fr) auto;
+}
+
+.waftmail-sidebar-header[data-collapsed="true"] {
+  grid-template: "." 52px "toggle" 32px "." 8px "account" auto / minmax(0, 1fr);
+}
+
+:root[data-window-platform="windows"] .waftmail-sidebar-header {
+  grid-template: "account toggle" 52px / minmax(0, 1fr) auto;
+  reading-flow: grid-rows;
+  column-gap: 4px;
+  padding-bottom: 0;
+}
+
+:root[data-window-platform="windows"] .waftmail-sidebar-header[data-collapsed="true"] {
+  grid-template: "toggle" 52px "account" auto / minmax(0, 1fr);
+  padding-bottom: 8px;
+}
+
 :root[data-window-platform="windows"] {
   color-scheme: light;
   --waftmail-window-surface: var(--waftmail-windows-light);

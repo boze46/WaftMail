@@ -132,6 +132,7 @@ public static class WaftWindowFrame {
         }
         $palette = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../src/lib/windowsPalette.json') | ConvertFrom-Json
         $cases = @(
+            @{ Theme = 'light'; Width = 1280; Language = 'zh-CN' },
             @{ Theme = 'light'; Width = 1280; Language = 'en' },
             @{ Theme = 'dark'; Width = 1280; Language = 'en' },
             @{ Theme = 'light'; Width = 964; Language = 'es' },

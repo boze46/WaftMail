@@ -80,6 +80,46 @@ try {
   Boolean, "Wait for the synthetic inbox in " + language);
   await evaluate("document.fonts.ready.then(() => true)");
 
+  const sidebarToggle = '[data-tour=sidebar] button:has(.lucide-panel-left)';
+  const accountButton = '[data-tour=sidebar] button[aria-haspopup=dialog]';
+  const menuOpen = () => evaluate("document.querySelector(" + JSON.stringify(accountButton) + ").getAttribute('aria-expanded') === 'true'");
+  const clickButton = async (selector) => {
+    const point = await evaluate(`(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+    }
+  };
+  const sidebarLayout = () => evaluate(`(() => {
+    const pane = document.querySelector('[data-tour=sidebar]').getBoundingClientRect();
+    const toggle = document.querySelector(${JSON.stringify(sidebarToggle)}).getBoundingClientRect();
+    const account = document.querySelector(${JSON.stringify(accountButton)}).getBoundingClientRect();
+    const center = (rect) => rect.top + rect.height / 2;
+    return {
+      width: Math.round(pane.width),
+      toggleY: center(toggle) - pane.top,
+      accountY: center(account) - pane.top,
+      beside: account.right <= toggle.left && Math.abs(center(toggle) - center(account)) <= 1,
+      below: account.top >= toggle.bottom && account.top - toggle.bottom <= 12,
+    };
+  })()`);
+  const initialHeader = await waitFor(sidebarLayout, (s) => s.width === 64 || s.width === 220, "Settle the sidebar");
+  const checkHeader = (s) => {
+    assert.ok(s.toggleY > 0 && s.toggleY <= 32, "Keep the sidebar toggle in the first toolbar row: " + JSON.stringify(s));
+    assert.ok(s.width === 64 ? s.below : s.beside, "Place the account beside the toggle, or immediately below it in the rail: " + JSON.stringify(s));
+  };
+  checkHeader(initialHeader);
+  for (const targetWidth of [initialHeader.width === 64 ? 220 : 64, initialHeader.width]) {
+    await clickButton(sidebarToggle);
+    checkHeader(await waitFor(sidebarLayout, (s) => s.width === targetWidth, "Toggle the sidebar"));
+    await clickButton(accountButton);
+    await waitFor(menuOpen, Boolean, "Open the account menu");
+    await clickButton(accountButton);
+    await waitFor(menuOpen, (open) => !open, "Close the account menu");
+  }
+
   const inspect = String.raw`(() => {
     const pane = (name) => document.querySelector("[data-tour=" + name + "]");
     const background = (element) => {
