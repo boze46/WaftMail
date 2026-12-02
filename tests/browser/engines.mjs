@@ -337,10 +337,10 @@ export function availableEngines() {
  * The test code and the application modules it exercises, as one script for the page. It
  * defines the global `globalName`.
  */
-export async function buildTestBundle(entry = "entry.ts", globalName = "__waftBrowserTests") {
+export async function buildTestBundle(entry = "entry.ts", globalName = "__waftBrowserTests", withStyles = false) {
   const { build } = await import("vite");
   const result = await build({
-    configFile: false,
+    configFile: withStyles ? path.join(repoRoot, "vite.config.ts") : false,
     root: repoRoot,
     logLevel: "silent",
     resolve: { alias: { "@": path.join(repoRoot, "src") } },
@@ -355,5 +355,10 @@ export async function buildTestBundle(entry = "entry.ts", globalName = "__waftBr
   const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) => item.output);
   const chunk = outputs.find((item) => item.type === "chunk");
   if (!chunk) throw new Error("the test bundle is empty");
+  if (withStyles) {
+    const css = outputs.find((item) => item.type === "asset" && item.fileName.endsWith(".css"));
+    if (!css) throw new Error("the layout fixture needs the application stylesheet");
+    return "document.head.appendChild(document.createElement('style')).textContent = " + JSON.stringify(css.source) + ";\n" + chunk.code;
+  }
   return chunk.code;
 }

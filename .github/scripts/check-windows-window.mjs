@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertDraftHeader, measureDraftHeader } from "../../tests/browser/message-header-layout.mjs";
 
-const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
+const [port, theme, widthArg, language, screenshot, database, scaleArg] = process.argv.slice(2);
 const width = Number(widthArg);
+const scale = Number(scaleArg);
 const palette = JSON.parse(readFileSync(new URL("../../src/lib/windowsPalette.json", import.meta.url), "utf8"));
 const surface = "rgb(" + palette[theme].surface.join(", ") + ")";
 
@@ -24,20 +26,19 @@ async function waitFor(read, accept, description) {
 }
 
 // The installer smoke test starts only the synthetic app with a loopback debug port.
-const page = await waitFor(async () => {
+async function appPage(excludeId) {
   const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
   return targets.find((target) =>
-    target.type === "page" && /^(?:https?:\/\/tauri\.localhost(?:\/|$)|tauri:)/.test(target.url));
-}, (target) => Boolean(target?.webSocketDebuggerUrl), "Find the installed Waft main WebView");
-
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-let serial = 0;
-const pending = new Map();
+    target.id !== excludeId && target.type === "page" && /^(?:https?:\/\/tauri\.localhost(?:\/|$)|tauri:)/.test(target.url));
+}
 const watchdog = setTimeout(() => {
   console.error("The installed WebView stopped responding.");
   process.exit(1);
 }, 60_000);
-try {
+async function connectPage(page) {
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  let serial = 0;
+  const pending = new Map();
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", () => reject(new Error("Cannot connect to the Waft WebView")), { once: true });
@@ -60,6 +61,12 @@ try {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   };
+  return { socket, send, evaluate };
+}
+
+const page = await waitFor(() => appPage(), (target) => Boolean(target?.webSocketDebuggerUrl), "Find the installed Waft main WebView");
+const { socket, send, evaluate } = await connectPage(page);
+try {
 
   // A completed tour removes its sample mail. Give the isolated installer profile
   // its own offline mailbox for the reading and shortcut checks.
@@ -84,7 +91,7 @@ try {
     + "localStorage.setItem('waftmail.theme'," + JSON.stringify(theme) + ");"
     + "return true; })()"), Boolean, "Apply the saved " + theme + " theme");
   await send("Emulation.setDeviceMetricsOverride", {
-    width, height: width < 1280 ? 560 : 820, deviceScaleFactor: 1, mobile: false,
+    width, height: width < 1280 ? 560 : 820, deviceScaleFactor: scale, mobile: false,
   });
   await send("Page.reload");
 
@@ -200,6 +207,29 @@ try {
     writeFileSync(path, Buffer.from(result.data, "base64"));
   };
   await capture(screenshot);
+  const edit = "article header button:has(.lucide-square-pen)";
+  await evaluate("document.querySelector(" + JSON.stringify(edit) + ").scrollIntoView({block:'center'});true");
+  const metrics = await evaluate("(" + measureDraftHeader.toString() + ")()");
+  assertDraftHeader(metrics, [language, theme, width, scale].join(" "));
+  console.log("Draft header: " + JSON.stringify({ language, theme, scale, ...metrics }));
+  await capture(screenshot.replace(/\.png$/, "-draft.png"));
+  if (language === "zh-CN") {
+    await clickButton(edit);
+    const compose = await waitFor(() => appPage(page.id), (target) => Boolean(target?.webSocketDebuggerUrl), "Open the draft's own compose window");
+    const editor = await connectPage(compose);
+    try {
+      const state = await waitFor(() => editor.evaluate(`({
+        label: window.__TAURI_INTERNALS__.metadata.currentWindow.label,
+        hasSubject: [...document.querySelectorAll("input")].some(input => input.value === "Re: Project update"),
+        body: document.querySelector("[contenteditable=true].tiptap")?.innerText.trim(),
+      })`), (value) => value.hasSubject && value.body === "Notes for the next review.", "Restore the saved draft in the editor");
+      assert.match(state.label, /^compose-\d+$/);
+      await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:window|destroy',{label:" + JSON.stringify(state.label) + "})");
+      console.log("Opened the saved draft in its native compose window, with matching subject and body.");
+    } finally {
+      editor.socket.close();
+    }
+  }
   if (narrow) {
     const shortcut = { key: "k", code: "KeyK", windowsVirtualKeyCode: 75, modifiers: 2 };
     await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...shortcut });

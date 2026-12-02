@@ -132,15 +132,17 @@ public static class WaftWindowFrame {
         }
         $palette = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../src/lib/windowsPalette.json') | ConvertFrom-Json
         $cases = @(
-            @{ Theme = 'light'; Width = 1280; Language = 'zh-CN' },
-            @{ Theme = 'light'; Width = 1280; Language = 'en' },
-            @{ Theme = 'dark'; Width = 1280; Language = 'en' },
-            @{ Theme = 'light'; Width = 964; Language = 'es' },
-            @{ Theme = 'dark'; Width = 740; Language = 'fr' }
+            @{ Theme = 'light'; Width = 1280; Language = 'zh-CN'; Scale = 1 },
+            @{ Theme = 'light'; Width = 1280; Language = 'en'; Scale = 1 },
+            @{ Theme = 'dark'; Width = 1280; Language = 'en'; Scale = 1.25 },
+            @{ Theme = 'light'; Width = 964; Language = 'es'; Scale = 1.25 },
+            @{ Theme = 'dark'; Width = 740; Language = 'fr'; Scale = 1.5 },
+            @{ Theme = 'dark'; Width = 1100; Language = 'zh-Hant'; Scale = 1.5 },
+            @{ Theme = 'light'; Width = 1112; Language = 'ja'; Scale = 2 }
         )
         foreach ($case in $cases) {
             $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width)-$($case.Language).png"
-            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image $database
+            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image $database $case.Scale
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."
             }

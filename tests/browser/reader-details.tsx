@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { FlowView } from "@/components/FlowView";
 import { ThreadReader } from "@/components/ThreadReader";
 import { applyUiLanguage } from "@/i18n";
+import type { UiLanguage } from "@/i18n/languages";
+import "@/styles/index.css";
 import { api } from "@/lib/tauri";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { MessageDetail, ThreadDetail, ThreadSummary } from "@/types/mail";
@@ -69,3 +71,20 @@ export function open(view = "reader", mode = "suggest", { conversation = false, 
 export function nextMail() {
   flushSync(() => useWaftmailStore.setState({ activeDetail: next, selectedThreadId: next.summary.id, flowIndex: 1 }));
 }
+
+export function openDraft(language: UiLanguage, single = false, localState: MessageDetail["localState"] = null) {
+  open("reader", "manual", { conversation: !single });
+  applyUiLanguage(language);
+  const detail = example("layout", !single);
+  const draft = detail.messages[detail.messages.length - 1];
+  Object.assign(draft, {
+    id: "layout:draft:reply", isDraft: true, localState,
+    from: { name: "Morgan Chen", email: "customer-relations-and-project-updates@example.invalid" },
+  });
+  flushSync(() => useWaftmailStore.setState({ activeDetail: detail, selectedThreadId: detail.summary.id }));
+  api.editLocalDraft = async () => null;
+  api.openComposeWindow = async (draft) => { openedDraft = draft.draftId; };
+  openedDraft = null;
+}
+let openedDraft: string | null | undefined;
+export const editing = () => openedDraft;

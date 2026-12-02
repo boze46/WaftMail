@@ -259,7 +259,8 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
     [onTranslationUpdate, messageId]
   );
 
-  const formattedDate = new Date(msg.date).toLocaleString(locale, {
+  const date = new Date(msg.date);
+  const formattedDate = date.toLocaleString(locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -269,6 +270,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
 
   const nonInlineAttachments = (rendered?.attachments ?? msg.attachments).filter((a) => !a.isInline);
   const avatarStyle = getAvatarStyle(msg.from.email || msg.from.name, isDark);
+  const showUnsubscribe = onUnsubscribe && (expanded || isFlat) && offersUnsubscribe(msg);
 
   return (
     <article
@@ -302,11 +304,13 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
           {(msg.from.name || msg.from.email).slice(0, 1).toUpperCase()}
         </div>
 
-        <div className="min-w-0 flex-1">
-          {/* Line 1: Sender + Email + Timestamp */}
-          <div className="flex items-center justify-between gap-2 min-h-[20px]">
-            <div className="flex items-center gap-2 min-w-0">
+        <div className="@container/sender min-w-0 flex-1">
+          <div className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 @min-[28rem]/sender:flex-nowrap">
+            <div className={cn("flex min-w-0 items-center gap-2",
+              msg.isDraft || showUnsubscribe ? "w-full @min-[28rem]/sender:w-auto" : "flex-[1_1_6rem]"
+            )}>
               <span
+                title={msg.from.name || msg.from.email}
                 className={cn(
                   "max-w-[60%] shrink-0 font-semibold text-[var(--waftmail-ink)] truncate",
                   isFlat ? "text-[14px]" : "text-[13.5px]"
@@ -328,52 +332,39 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   &lt;{msg.from.email}&gt;
                 </button>
               )}
-              {onUnsubscribe && (expanded || isFlat) && offersUnsubscribe(msg) && (
-                <button
-                  type="button"
-                  disabled={unsubscribing}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onUnsubscribe(msg);
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--waftmail-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default disabled:opacity-60"
-                >
-                  {unsubscribing ? (
-                    <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
-                  ) : (
-                    <BellOff className="w-3 h-3" />
-                  )}
-                  <span>{unsubscribing ? uiText("正在退订…") : uiText("退订")}</span>
-                </button>
-              )}
-              {msg.isDraft && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEditDraft(msg);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--waftmail-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-accent-text)] hover:brightness-105 press-scale cursor-default"
-                >
-                  <SquarePen className="w-3 h-3" />
-                  <span>{uiText("继续编辑草稿")}</span>
-                </button>
-              )}
-              {(msg.localState === "queued" || msg.localState === "failed") && (
-                <span className="text-xs text-[var(--waftmail-amber)]">
-                  {msg.localState === "queued"
-                    ? uiText("等待投递")
-                    : uiText("投递失败，草稿已保留")}
-                </span>
-              )}
-              {msg.localState === "uncertain" && (
-                <span className="rounded bg-[rgba(245,158,11,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--waftmail-amber)]">
-                  {uiText("投递结果待确认")}
-                </span>
-              )}
             </div>
-
-            <div className="flex items-center gap-1.5 shrink-0 text-[12px] text-[var(--waftmail-ink-3)] tabular-nums">
+            {showUnsubscribe && (
+              <button
+                type="button"
+                disabled={unsubscribing}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnsubscribe(msg);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--waftmail-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default disabled:opacity-60"
+              >
+                {unsubscribing ? (
+                  <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
+                ) : (
+                  <BellOff className="w-3 h-3" />
+                )}
+                <span>{unsubscribing ? uiText("正在退订…") : uiText("退订")}</span>
+              </button>
+            )}
+            {msg.isDraft && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditDraft(msg);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--waftmail-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-accent-text)] hover:brightness-105 press-scale cursor-default"
+              >
+                <SquarePen className="size-3 shrink-0" />
+                <span>{uiText("继续编辑草稿")}</span>
+              </button>
+            )}
+            <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1 whitespace-nowrap text-[12px] text-[var(--waftmail-ink-3)] tabular-nums">
               {!isFlat && ([
                 { mode: "reply", title: uiText("回复这封邮件"), Icon: Reply },
                 { mode: "replyAll", title: uiText("全部回复这封邮件"), Icon: ReplyAll },
@@ -388,7 +379,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   <Icon className="w-3.5 h-3.5" />
                 </button>
               ))}
-              <span>{formattedDate}</span>
+              <time dateTime={Number.isFinite(date.getTime()) ? date.toISOString() : undefined}>{formattedDate}</time>
               {!isFlat && (
                 <PressButton
                   size="icon"
@@ -411,6 +402,17 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
               )}
             </div>
           </div>
+
+          {(msg.localState === "queued" || msg.localState === "failed") && (
+            <div className="mt-1 text-xs text-[var(--waftmail-amber)]">
+              {msg.localState === "queued" ? uiText("等待投递") : uiText("投递失败，草稿已保留")}
+            </div>
+          )}
+          {msg.localState === "uncertain" && (
+            <span className="mt-1 inline-block rounded bg-[rgba(245,158,11,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--waftmail-amber)]">
+              {uiText("投递结果待确认")}
+            </span>
+          )}
 
           {/* Line 2 (isFlat): Subject + Account/Labels */}
           {isFlat && (
@@ -1487,7 +1489,7 @@ export const ThreadReader = memo(function ThreadReader({
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.14, ease: EASE_APPLE }}
-          className="max-w-[780px] mx-auto px-8 pt-4 pb-10 space-y-4"
+          className="max-w-[780px] mx-auto px-4 @min-[25rem]/reader:px-8 pt-4 pb-10 space-y-4"
         >
             {/* Multi-Message Thread Header */}
             {!isSingleMessage && (
