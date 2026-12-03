@@ -1,4 +1,4 @@
-import { uiText, useUiLanguage } from "@/i18n";
+import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { Fragment, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Trash2,
   ChevronDown,
+  ChevronRight,
   Plus,
   Layers,
   Tag,
@@ -23,6 +24,9 @@ import {
   Moon,
   Monitor,
   SquarePen,
+  Pencil,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { SIDEBAR_WIDTH, useWaftmailSelect } from "@/store/useWaftmailStore";
 import { AccountIcon } from "@/components/ProviderIcon";
@@ -30,11 +34,14 @@ import { PressButton } from "@/components/motion/PressButton";
 import { PRIMARY_MODIFIER } from "@/components/KeyCap";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { DesktopUpdateCard } from "@/components/DesktopUpdateCard";
+import { ModalDialog } from "@/components/ModalDialog";
 import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { EASE_APPLE, SPRING_GENTLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { loadDomainIcon } from "@/lib/domainIcon";
 import { cn } from "@/lib/cn";
+import { confirmMailAction } from "@/lib/mailConfirmation";
+import type { Account, Folder } from "@/types/mail";
 import { toast } from "sonner";
 
 // Two groups: what still needs you above the line, where mail is kept below it. Only the
@@ -63,6 +70,15 @@ const LABEL_COLORS = [
   "#E5484D",
   "#0D9488",
 ];
+
+const LABEL_MENU_ITEM =
+  "flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12.5px] outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-wash)] data-[disabled]:opacity-50";
+
+function usesGmailLabels(account: Account) {
+  const host = account.serverConfig.imapHost.trim().toLowerCase().replace(/\.+$/, "");
+  return (account.provider === "gmail" && account.authMethod === "oauth") ||
+    host === "imap.gmail.com" || host === "imap.googlemail.com";
+}
 
 export function Sidebar({ updater }: { updater: DesktopUpdater }) {
   useUiLanguage();
@@ -103,6 +119,10 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
   );
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [editingLabel, setEditingLabel] = useState<Folder | null>(null);
+  const [labelName, setLabelName] = useState("");
+  const [labelError, setLabelError] = useState("");
+  const [labelBusy, setLabelBusy] = useState(false);
 
   // Load website icons for custom-domain accounts up front, so the account menu opens
   // with them already in place.
@@ -134,11 +154,73 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
     accounts.find((a) => a.id === activeAccountId) ??
     (accounts.length === 1 ? accounts[0] : undefined);
 
-  const customFolders = folders.filter(
+  const labelFolders = folders.filter(
     (f) =>
       f.role === "label" &&
       (!activeAccountId || f.accountId === activeAccountId)
   );
+  const visibleLabels = labelFolders.filter((folder) => !folder.isHidden);
+  const hiddenLabels = labelFolders.filter((folder) => folder.isHidden);
+
+  const startRenameLabel = (folder: Folder, account: Account) => {
+    setLabelError("");
+    setLabelName(account.provider === "gmail" && account.authMethod === "oauth"
+      ? folder.name.slice(folder.name.lastIndexOf("/") + 1)
+      : folder.name);
+    setEditingLabel(folder);
+  };
+
+  const renameLabel = async () => {
+    if (!editingLabel || labelBusy || !labelName.trim()) return;
+    setLabelBusy(true);
+    setLabelError("");
+    try {
+      await api.renameFolder(editingLabel.id, labelName.trim());
+      setEditingLabel(null);
+      await refreshAll().catch(() => {});
+    } catch (error) {
+      setLabelError(uiDiagnostic(error));
+    } finally {
+      setLabelBusy(false);
+    }
+  };
+
+  const deleteLabel = async (folder: Folder, account: Account) => {
+    if (labelBusy) return;
+    const gmail = usesGmailLabels(account);
+    setLabelBusy(true);
+    try {
+      const confirmed = await confirmMailAction({
+        title: uiText(gmail ? "删除标签？" : "删除文件夹？"),
+        reason: uiText(gmail
+          ? "此标签会从 Gmail 邮件上移除，邮件会保留。"
+          : "删除会同步到邮箱服务器。里面的邮件可能永久删除，子文件夹也可能受影响。"),
+        rows: [
+          { label: uiText(gmail ? "标签" : "文件夹"), value: folder.name },
+          { label: uiText("邮箱"), value: account.email },
+        ],
+        cancel: uiText("取消"),
+        accept: uiText("删除"),
+      });
+      if (confirmed) {
+        await api.deleteFolder(folder.id);
+        await refreshAll().catch(() => {});
+      }
+    } catch (error) {
+      toast.error(uiDiagnostic(error));
+    } finally {
+      setLabelBusy(false);
+    }
+  };
+
+  const setLabelHidden = async (folder: Folder, hidden: boolean) => {
+    try {
+      await api.setFolderHidden(folder.id, hidden);
+      await refreshAll().catch(() => {});
+    } catch (error) {
+      toast.error(uiDiagnostic(error));
+    }
+  };
 
   const handleSetFolderColor = async (folderId: string, color: string) => {
     await api.updateFolderMeta(folderId, color, null);
@@ -380,14 +462,17 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
           );
         })}
 
-        {customFolders.length > 0 && !sidebarCollapsed && (
+        {labelFolders.length > 0 && !sidebarCollapsed && (
           <div className="pt-3.5">
             <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
               {uiText("文件夹 / 标签")}
             </div>
             <div className="space-y-0.5">
-              {customFolders.map((folder) => {
+              {visibleLabels.map((folder) => {
                 const active = activeFolderId === folder.id;
+                const account = accounts.find((item) => item.id === folder.accountId);
+                const editable = !folder.isSystem && account &&
+                  account.provider !== "demo" && !account.serverConfig.pop3;
                 return (
                   <ContextMenu.Root key={folder.id}>
                     <ContextMenu.Trigger asChild>
@@ -447,12 +532,52 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                             />
                           ))}
                         </div>
+                        {(folder.isSystem || editable) && (
+                          <ContextMenu.Separator className="my-1 h-px bg-[var(--waftmail-border)]" />
+                        )}
+                        {folder.isSystem && (
+                          <ContextMenu.Item className={LABEL_MENU_ITEM} onSelect={() => void setLabelHidden(folder, true)}>
+                            <EyeOff className="h-3.5 w-3.5" />
+                            {uiText("隐藏标签")}
+                          </ContextMenu.Item>
+                        )}
+                        {editable && (
+                          <>
+                            <ContextMenu.Item className={LABEL_MENU_ITEM} disabled={labelBusy}
+                              onSelect={() => startRenameLabel(folder, account)}>
+                              <Pencil className="h-3.5 w-3.5" />
+                              {uiText("重命名")}
+                            </ContextMenu.Item>
+                            <ContextMenu.Item className={cn(LABEL_MENU_ITEM, "text-[var(--waftmail-red)]")}
+                              disabled={labelBusy} onSelect={() => void deleteLabel(folder, account)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {uiText(usesGmailLabels(account) ? "删除标签" : "删除文件夹")}
+                            </ContextMenu.Item>
+                          </>
+                        )}
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
                 );
               })}
             </div>
+            {hiddenLabels.length > 0 && (
+              <details className="group mt-1">
+                <summary className="flex list-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="h-3 w-3 group-open:rotate-90" />
+                  {uiText("已隐藏的标签")}
+                </summary>
+                {hiddenLabels.map((folder) => (
+                  <button key={folder.id} type="button" onClick={() => void setLabelHidden(folder, false)}
+                    aria-label={uiText("恢复显示 {0}", folder.name)}
+                    title={accounts.find((account) => account.id === folder.accountId)?.email}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)]">
+                    <Eye className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{folder.name}</span>
+                  </button>
+                ))}
+              </details>
+            )}
           </div>
         )}
       </nav>
@@ -516,6 +641,38 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
           </div>
         )}
       </div>
+      <ModalDialog
+        open={editingLabel !== null}
+        onOpenChange={(open) => { if (!open && !labelBusy) setEditingLabel(null); }}
+        label={uiText("重命名")}
+        backdropClassName="z-[210] bg-black/30"
+        panelClassName="w-full max-w-[380px] rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-surface-elevated)] p-5 shadow-[var(--waftmail-modal-shadow)]"
+      >
+        <form onSubmit={(event) => { event.preventDefault(); void renameLabel(); }}>
+          <h2 className="text-base font-semibold">{uiText("重命名")}</h2>
+          <label className="mb-1 mt-3 block text-xs text-[var(--waftmail-ink-2)]" htmlFor="label-rename-input">
+            {uiText("新名称")}
+          </label>
+          <input id="label-rename-input" value={labelName} readOnly={labelBusy}
+            onChange={(event) => setLabelName(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            aria-invalid={Boolean(labelError)}
+            aria-describedby={labelError ? "label-rename-error" : undefined}
+            className="h-9 w-full rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-3 text-sm outline-none focus:border-[var(--waftmail-accent)]"
+          />
+          {labelError && <p id="label-rename-error" role="alert" className="mt-2 text-xs text-[var(--waftmail-red)]">{labelError}</p>}
+          <div className="mt-4 flex justify-end gap-2 text-sm">
+            <button type="button" onClick={() => setEditingLabel(null)} disabled={labelBusy}
+              className="rounded-lg border border-[var(--waftmail-border)] px-3 py-1.5 disabled:opacity-50">
+              {uiText("取消")}
+            </button>
+            <button type="submit" disabled={labelBusy || !labelName.trim()}
+              className="rounded-lg bg-[var(--waftmail-wash)] px-3 py-1.5 font-medium disabled:opacity-50">
+              {uiText(labelBusy ? "保存中…" : "保存")}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
     </motion.aside>
   );
 }

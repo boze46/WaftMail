@@ -1,6 +1,9 @@
 pub mod schema;
+mod folders;
 pub mod seed;
 pub mod triage;
+#[cfg(target_os = "macos")]
+mod agent;
 
 use crate::credentials::{load_ai_api_key, load_translation_api_key, local_ai};
 use crate::models::{
@@ -154,6 +157,13 @@ pub struct Database {
     quick: Arc<Mutex<Connection>>,
     // Only the clone used by one sync records its committed changes.
     sync_changes: Option<Arc<Mutex<SyncDataChange>>>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum DraftWrite<'a> {
+    Upsert,
+    Create,
+    Update(&'a str),
 }
 
 impl Database {
@@ -405,8 +415,8 @@ impl Database {
                 conn.execute(
                     r#"
                     INSERT OR IGNORE INTO folders (
-                        id, account_id, name, remote_name, role, is_pinned, sort_order
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        id, account_id, name, remote_name, role, is_pinned, sort_order, is_system
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
                     "#,
                     params![fid, account_id, name, remote, role, pinned, order],
                 )
@@ -425,6 +435,19 @@ impl Database {
         color: Option<&str>,
         sort_order: i64,
     ) -> Result<String, String> {
+        self.upsert_catalog_folder(account_id, name, remote_name, role, color, sort_order, Some(role != "label"))
+    }
+
+    pub(crate) fn upsert_catalog_folder(
+        &self,
+        account_id: &str,
+        name: &str,
+        remote_name: &str,
+        role: &str,
+        color: Option<&str>,
+        sort_order: i64,
+        is_system: Option<bool>,
+    ) -> Result<String, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let existing: Option<String> = conn
             .query_row(
@@ -437,9 +460,11 @@ impl Database {
 
         if let Some(id) = existing {
             let updated = conn.execute(
-                "UPDATE folders SET name = ?1, role = ?2, color = COALESCE(?3, color) WHERE id = ?4
-                 AND (name IS NOT ?1 OR role IS NOT ?2 OR (?3 IS NOT NULL AND color IS NOT ?3))",
-                params![name, role, color, id],
+                "UPDATE folders SET name=?1, role=?2, color=COALESCE(?3,color), is_system=COALESCE(?5,is_system),
+                 is_hidden=CASE WHEN ?5=0 THEN 0 ELSE is_hidden END, is_present=1 WHERE id=?4
+                 AND (name IS NOT ?1 OR role IS NOT ?2 OR (?3 IS NOT NULL AND color IS NOT ?3)
+                   OR (?5 IS NOT NULL AND is_system IS NOT ?5) OR is_present=0)",
+                params![name, role, color, id, is_system],
             )
             .map_err(|e| e.to_string())?;
             if updated > 0 {
@@ -459,10 +484,10 @@ impl Database {
         };
         conn.execute(
             r#"
-            INSERT INTO folders (id, account_id, name, remote_name, role, color, is_pinned, sort_order)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            INSERT INTO folders (id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9,0))
             "#,
-            params![id, account_id, name, remote_name, role, color, is_pinned, sort_order],
+            params![id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system],
         )
         .map_err(|e| e.to_string())?;
         self.record_sync_change(|changes| changes.folders_changed = true);
@@ -510,6 +535,24 @@ impl Database {
                     params![account, format!("graph_delta:{remote}")],
                 )
                 .map_err(|e| e.to_string())?;
+            } else if provider == ProviderKind::Gmail {
+                let mut stmt = tx.prepare(
+                    "UPDATE threads SET labels_json=(SELECT json_group_array(value)
+                       FROM json_each(threads.labels_json) WHERE value<>?2)
+                     WHERE account_id=?1 AND id IN (
+                       SELECT m.thread_id FROM message_labels l JOIN messages m ON m.id=l.message_id
+                       WHERE l.label=?2 AND m.account_id=?1)
+                     RETURNING id",
+                ).map_err(|e| e.to_string())?;
+                let threads = stmt.query_map(params![account, remote], |row| row.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                affected_threads.extend(threads.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?);
+                tx.execute(
+                    "DELETE FROM message_labels WHERE label=?2 AND message_id IN (
+                       SELECT m.id FROM message_labels l JOIN messages m ON m.id=l.message_id
+                       WHERE l.label=?2 AND m.account_id=?1)",
+                    params![account, remote],
+                ).map_err(|e| e.to_string())?;
             }
             tx.execute(
                 "DELETE FROM folders WHERE account_id=?1 AND id=?2",
@@ -684,7 +727,7 @@ impl Database {
     pub fn remote_folder(&self, account: &str, id: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT remote_name FROM folders WHERE account_id=?1 AND id=?2",
+            "SELECT remote_name FROM folders WHERE account_id=?1 AND id=?2 AND is_present=1",
             params![account, id],
             |r| r.get(0),
         )
@@ -821,11 +864,11 @@ impl Database {
     pub fn list_folders(&self, account_id: Option<&str>) -> Result<Vec<Folder>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let sql = if account_id.is_some() {
-            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order
-             FROM folders WHERE account_id = ?1 ORDER BY sort_order ASC, name ASC"
+            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, is_hidden
+             FROM folders WHERE account_id = ?1 AND is_present=1 ORDER BY sort_order ASC, name ASC"
         } else {
-            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order
-             FROM folders ORDER BY sort_order ASC, name ASC"
+            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, is_hidden
+             FROM folders WHERE is_present=1 ORDER BY sort_order ASC, name ASC"
         };
 
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -841,6 +884,8 @@ impl Database {
                 total_count: 0,
                 is_pinned: row.get::<_, i64>(6)? != 0,
                 sort_order: row.get(7)?,
+                is_system: row.get::<_, bool>(8)?,
+                is_hidden: row.get(9)?,
             })
         };
 
@@ -1433,9 +1478,39 @@ impl Database {
         request: &ComposeRequest,
         send_at: Option<i64>,
     ) -> Result<(), String> {
+        self.save_local_draft_checked(input, request, send_at, DraftWrite::Upsert)
+    }
+
+    pub(crate) fn save_local_draft_checked(
+        &self,
+        input: UpsertMessageInput,
+        request: &ComposeRequest,
+        send_at: Option<i64>,
+        write: DraftWrite<'_>,
+    ) -> Result<(), String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         let id = input.id.clone();
+        let valid = match write {
+            DraftWrite::Upsert => true,
+            DraftWrite::Create => !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
+                [&id],
+                |row| row.get::<_, bool>(0),
+            ).map_err(|e| e.to_string())?,
+            DraftWrite::Update(expected) => tx.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM draft_payloads d JOIN messages m ON m.id=d.message_id
+                    WHERE m.id=?1 AND m.account_id=?2 AND m.is_draft=1 AND m.is_trash=0
+                      AND d.state='draft' AND d.request=?3
+                 )",
+                params![id, input.account_id, expected],
+                |row| row.get::<_, bool>(0),
+            ).map_err(|e| e.to_string())?,
+        };
+        if !valid {
+            return Err("草稿已变更，请刷新后重试".into());
+        }
         let state = if !input.is_draft {
             "sent"
         } else if send_at.is_some() {
@@ -3531,7 +3606,9 @@ fn enqueue_mutation(
     spam: Option<bool>,
 ) -> Result<PendingOp, String> {
     let mut stmt = conn.prepare(
-        "SELECT COALESCE(f.remote_name, 'INBOX'), m.remote_uid, m.provider_msg_id, m.uid_validity
+        "SELECT COALESCE(f.remote_name, 'INBOX'),
+           CASE WHEN f.is_present IS NOT 0 THEN m.remote_uid END, m.provider_msg_id,
+           CASE WHEN f.is_present IS NOT 0 THEN m.uid_validity END
          FROM messages m LEFT JOIN folders f ON f.id=m.folder_id
          WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.is_spam=?3)",
     ).map_err(|e| e.to_string())?;

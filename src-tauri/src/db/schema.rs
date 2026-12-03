@@ -367,7 +367,35 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         tx.commit()?;
     }
     upgrade_to_v8(conn)?;
+    upgrade_to_v9(conn)?;
     revalidate_cached_otp(conn)
+}
+
+fn upgrade_to_v9(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 9 {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 9 {
+        for (column, default) in [("is_system", 0), ("is_hidden", 0), ("is_present", 1)] {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('folders') WHERE name=?1)",
+                [column], |row| row.get(0),
+            )?;
+            if !exists {
+                tx.execute_batch(&format!("ALTER TABLE folders ADD COLUMN {column} INTEGER NOT NULL DEFAULT {default};"))?;
+            }
+        }
+        tx.execute_batch(
+            "UPDATE folders SET is_system=1 WHERE role!='label'
+               OR (account_id IN (SELECT id FROM accounts WHERE provider='gmail')
+                 AND (lower(remote_name) GLOB '[[]gmail]/*'
+                   OR lower(remote_name) GLOB '[[]googlemail]/*'
+                   OR lower(remote_name) GLOB '[[]google mail]/*'));
+             PRAGMA user_version=9;",
+        )?;
+    }
+    tx.commit()
 }
 
 fn upgrade_to_v8(conn: &Connection) -> rusqlite::Result<()> {

@@ -145,7 +145,7 @@ public static class WaftWindowFrame {
                 python (Join-Path $PSScriptRoot 'seed-wide-reader.py') $database
                 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the wide demo message.' }
             }
-            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image
+            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image $database
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."
             }

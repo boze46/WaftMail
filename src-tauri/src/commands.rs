@@ -410,6 +410,53 @@ pub fn update_folder_meta(
         .update_folder_meta(&folder_id, color.as_deref(), is_pinned)
 }
 
+#[tauri::command]
+pub async fn rename_folder(
+    app: AppHandle, state: State<'_, AppState>, folder_id: String, name: String,
+) -> Result<(), String> {
+    edit_folder(&app, &state.db, &folder_id, Some(&name)).await
+}
+
+#[tauri::command]
+pub async fn delete_folder(
+    app: AppHandle, state: State<'_, AppState>, folder_id: String,
+) -> Result<(), String> {
+    edit_folder(&app, &state.db, &folder_id, None).await
+}
+
+async fn edit_folder(
+    app: &AppHandle, db: &Database, folder_id: &str, name: Option<&str>,
+) -> Result<(), String> {
+    let _activity = crate::desktop_update::begin_activity()?;
+    let account = db.label_target(folder_id)?.account_id;
+    let _lock = sync::account_lock(&account).await;
+    let tracked = db.track_sync_changes(&account);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        crate::mail::folders::edit_label(&tracked, folder_id, name),
+    ).await.unwrap_or_else(|_| Err("邮箱服务器响应超时，请刷新后确认标签状态".into()));
+    sync::emit_data_changes(app, &tracked);
+    if result.is_ok() {
+        let app = app.clone();
+        let db = db.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = sync::sync_account_now(&app, &db, &account).await;
+        });
+    }
+    result
+}
+
+#[tauri::command(async)]
+pub fn set_folder_hidden(
+    app: AppHandle, state: State<'_, AppState>, folder_id: String, hidden: bool,
+) -> Result<(), String> {
+    let account = state.db.label_target(&folder_id)?.account_id;
+    let tracked = state.db.track_sync_changes(&account);
+    tracked.set_folder_hidden(&folder_id, hidden)?;
+    sync::emit_data_changes(&app, &tracked);
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn list_threads(
     state: State<'_, AppState>,
@@ -1198,8 +1245,17 @@ pub async fn edit_local_draft(
 
 pub(crate) fn persist_draft(
     db: &Database,
+    req: ComposeRequest,
+    send_at: Option<i64>,
+) -> Result<String, String> {
+    persist_draft_checked(db, req, send_at, crate::db::DraftWrite::Upsert)
+}
+
+pub(crate) fn persist_draft_checked(
+    db: &Database,
     mut req: ComposeRequest,
     send_at: Option<i64>,
+    write: crate::db::DraftWrite<'_>,
 ) -> Result<String, String> {
     let account = db.get_account(&req.account_id)?.ok_or("找不到发送账号")?;
     if send_at.is_some() && account.provider == ProviderKind::Outlook && account.auth_method == AuthMethod::Oauth {
@@ -1248,7 +1304,7 @@ pub(crate) fn persist_draft(
         .collect();
     let snippet: String = req.text_body.trim().chars().take(140).collect();
 
-    db.save_local_draft(
+    db.save_local_draft_checked(
         UpsertMessageInput {
             id: draft_id.clone(),
             account_id: account.id.clone(),
@@ -1296,6 +1352,7 @@ pub(crate) fn persist_draft(
         },
         &saved,
         send_at,
+        write,
     )?;
     Ok(draft_id)
 }

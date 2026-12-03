@@ -195,6 +195,8 @@ pub struct Folder {
     pub total_count: i64,
     pub is_pinned: bool,
     pub sort_order: i64,
+    pub is_system: bool,
+    pub is_hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

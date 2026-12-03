@@ -53,8 +53,22 @@ export interface StartupIssue {
   databasePath?: string | null;
 }
 
+export interface AgentAccess {
+  enabled: boolean;
+  accountId: string | null;
+  allowDrafts: boolean;
+}
+
+export interface AgentAccessStatus extends AgentAccess {
+  listening: boolean;
+  command: string;
+}
+
 export const api = {
   getStartupIssue: () => invoke<StartupIssue | null>("get_startup_issue"),
+  getAgentAccess: () => invoke<AgentAccessStatus>("get_agent_access"),
+  saveAgentAccess: (access: AgentAccess) =>
+    invoke<AgentAccessStatus>("save_agent_access", { access }),
   listProviderPresets: () => invoke<ProviderPreset[]>("list_provider_presets"),
   discoverAutoconfig: (email: string) =>
     invoke<AutoconfigResult>("discover_email_autoconfig", { email }),
@@ -126,6 +140,12 @@ export const api = {
       color: color ?? null,
       isPinned: isPinned ?? null,
     }),
+  renameFolder: (folderId: string, name: string) =>
+    invoke<void>("rename_folder", { folderId, name }),
+  deleteFolder: (folderId: string) =>
+    invoke<void>("delete_folder", { folderId }),
+  setFolderHidden: (folderId: string, hidden: boolean) =>
+    invoke<void>("set_folder_hidden", { folderId, hidden }),
   listThreads: (params: {
     accountId?: string | null;
     folderRole: string;

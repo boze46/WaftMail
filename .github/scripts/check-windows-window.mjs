@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
+import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 
-const [port, theme, widthArg, language, screenshot] = process.argv.slice(2);
+const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
 const width = Number(widthArg);
 const palette = JSON.parse(readFileSync(new URL("../../src/lib/windowsPalette.json", import.meta.url), "utf8"));
 const surface = "rgb(" + palette[theme].surface.join(", ") + ")";
@@ -237,6 +238,12 @@ try {
     }
   }
   await capture(screenshot.replace(/\.png$/, "-shortcuts.png"));
+  if (database) {
+    await checkInstalledLabels({
+      evaluate, waitFor, database, reload: () => send("Page.reload"),
+      capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
+    });
+  }
   console.log("Installed WebView: " + language + ", " + theme + " at " + width + "px, matching surfaces and readable, separated toolbars.");
 } finally {
   clearTimeout(watchdog);

@@ -1,4 +1,6 @@
 pub mod ai;
+#[cfg(target_os = "macos")]
+mod agent;
 pub mod commands;
 mod compose_window;
 pub mod credentials;
@@ -114,6 +116,12 @@ pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    if let Some(code) = agent::cli::run_if_requested(&context.config().identifier) {
+        std::process::exit(code);
+    }
+
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     tracing_subscriber::fmt()
@@ -151,7 +159,6 @@ pub fn run() {
         _ => {}
     });
 
-    let context = tauri::generate_context!();
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let context = {
         let mut context = context;
@@ -292,10 +299,21 @@ pub fn run() {
             });
 
             app.manage(AppState { db });
+            #[cfg(target_os = "macos")]
+            {
+                app.manage(agent::Bridge::default());
+                if let Err(error) = app.state::<agent::Bridge>().restore(app.handle(), &app.state::<AppState>().db) {
+                    tracing::warn!(%error, "Could not restore Agent access");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_startup_issue,
+            #[cfg(target_os = "macos")]
+            agent::get_agent_access,
+            #[cfg(target_os = "macos")]
+            agent::save_agent_access,
             compose_window::open_compose_window,
             compose_window::compose_window_draft,
             desktop_update::desktop_update_target,
@@ -324,6 +342,9 @@ pub fn run() {
             commands::remove_account,
             commands::list_folders,
             commands::update_folder_meta,
+            commands::rename_folder,
+            commands::delete_folder,
+            commands::set_folder_hidden,
             commands::list_threads,
             commands::get_thread_detail,
             commands::get_message_body,
@@ -374,8 +395,14 @@ pub fn run() {
         .run(|app, event| {
             // macOS: clicking the Dock icon while the window is hidden brings it back.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
-                tray::show_main(app);
+            match event {
+                tauri::RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(app),
+                tauri::RunEvent::Exit => {
+                    if let Some(bridge) = app.try_state::<agent::Bridge>() {
+                        bridge.stop();
+                    }
+                }
+                _ => {}
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);

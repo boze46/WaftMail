@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
+import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 
 const [binary, directory] = process.argv.slice(2);
 assert.ok(binary && directory && process.env.XDG_DATA_HOME, "Provide a binary, screenshot directory and isolated profile.");
@@ -151,6 +152,12 @@ try {
       await waitFor(() => evaluate(inspectWideMail), wideMailIsReadable, "Read the last column and dark text of a wide message");
       await capture(prefix + "-last-column.png");
     }
+    await checkInstalledLabels({
+      evaluate, waitFor,
+      database: join(process.env.XDG_DATA_HOME, "app.waftmail.desktop", "waftmail.sqlite"),
+      reload: () => command("POST", "/refresh", {}),
+      capture: (stage) => capture(prefix + "-" + stage + ".png"),
+    });
     console.log(`Installed WebKitGTK layout passed in ${language}, ${theme}, ${width}px.`);
   }
 } catch (error) {

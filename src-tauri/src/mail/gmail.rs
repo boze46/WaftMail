@@ -85,15 +85,47 @@ pub async fn sync_gmail_account(
         db,
         account_id,
         access_token,
-        "https://gmail.googleapis.com/gmail/v1/users/me",
+        GMAIL_BASE,
     )
     .await
 }
 
+const GMAIL_BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const BASELINE_SCOPE: &str = "gmail_baseline";
 /// The download range the last complete listing covered (see `super::RangeFloor`).
 const FLOOR_SCOPE: &str = "gmail_range_floor";
 const GMAIL_PARALLEL_DOWNLOADS: usize = 6;
+
+pub(crate) async fn edit_label(token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
+    edit_label_at(token, id, name, GMAIL_BASE).await
+}
+
+pub(crate) async fn edit_label_at(
+    token: &str, id: &str, name: Option<&str>, base: &str,
+) -> Result<Option<String>, String> {
+    let client = crate::http::mail_api()?;
+    let url = super::folders::resource_url(base, &["labels", id])?;
+    let current: serde_json::Value = client.get(url.clone()).bearer_auth(token).send().await
+        .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    if current["type"] != "user" {
+        return Err("系统标签只能隐藏".into());
+    }
+    if let Some(name) = name {
+        super::folders::check_leaf_name(name, Some("/"))?;
+        let current_name = current["name"].as_str().ok_or("Gmail 标签缺少名称")?;
+        let name = super::folders::replace_leaf(current_name, name, Some("/"));
+        let updated: serde_json::Value = client.patch(url).bearer_auth(token)
+            .json(&serde_json::json!({ "name": name })).send().await
+            .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
+            .json().await.map_err(|e| e.to_string())?;
+        Ok(Some(updated["name"].as_str().ok_or("Gmail 标签缺少名称")?.to_owned()))
+    } else {
+        client.delete(url).bearer_auth(token).send().await
+            .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?;
+        Ok(None)
+    }
+}
 
 pub(crate) async fn sync_gmail_at(
     db: &Database,

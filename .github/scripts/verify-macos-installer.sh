@@ -42,3 +42,10 @@ if [[ ! -s "$mount_dir/.DS_Store" ]] ||
 fi
 
 echo 'Verified Waft.app, the Applications link, and the branded Finder layout and artwork.'
+
+cli_help=$("$app/Contents/MacOS/Waft" agent --help)
+if [[ $cli_help != *'Usage: Waft agent'* || $cli_help != *'draft reply'* ]]; then
+  echo '::error::The Waft app in the disk image must include the Agent CLI.'
+  exit 1
+fi
+echo 'Verified the Agent CLI in the Waft app executable.'

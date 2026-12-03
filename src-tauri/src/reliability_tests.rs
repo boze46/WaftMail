@@ -289,6 +289,76 @@ fn a_version_seven_mailbox_keeps_older_sent_rows_and_forwarded_attachments() {
 }
 
 #[test]
+fn upgrading_folders_preserves_mail_and_hidden_labels_survive_restart() {
+    let dir = scratch();
+    let path = dir.join("folder-upgrade.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = account(&db);
+    let system = db.upsert_folder(&account, "重要", "[Gmail]/Important", "label", None, 10).unwrap();
+    let label = db.upsert_folder(&account, "Old", "Old", "label", None, 10).unwrap();
+    let message = source(&account, &label, 7, "cached-message");
+    let message_id = message.id.clone();
+    db.upsert_message(message).unwrap();
+    drop(db);
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "ALTER TABLE folders DROP COLUMN is_system;
+         ALTER TABLE folders DROP COLUMN is_hidden;
+         ALTER TABLE folders DROP COLUMN is_present;
+         UPDATE accounts SET provider='gmail' WHERE id='test-account';
+         PRAGMA user_version=8;
+         CREATE TRIGGER interrupt_folder_upgrade BEFORE UPDATE ON folders
+         BEGIN SELECT RAISE(ABORT, 'interrupted folder upgrade'); END;",
+    ).unwrap();
+    assert!(Database::open(&path).is_err());
+    let version = raw.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(version, 8);
+    raw.execute("DROP TRIGGER interrupt_folder_upgrade", []).unwrap();
+    drop(raw);
+
+    let db = Database::open(&path).unwrap();
+    assert!(db.label_target(&system).unwrap().is_system);
+    assert!(db.set_folder_hidden(&label, true).is_err());
+    db.set_folder_hidden(&system, true).unwrap();
+    db.reconcile_imap_folders(&account, &["INBOX", "[Gmail]/Important"]).unwrap();
+    drop(db);
+
+    let db = Database::open(&path).unwrap();
+    let labels = db.list_folders(Some(&account)).unwrap();
+    assert!(labels.iter().any(|folder| folder.id == system && folder.is_hidden));
+    assert!(!labels.iter().any(|folder| folder.id == label));
+    assert!(db.remote_folder(&account, &label).unwrap().is_none());
+    assert!(db.get_message_for_security(&message_id).unwrap().is_some());
+    assert_eq!(db.upsert_folder(&account, "Old", "Old", "label", None, 10).unwrap(), label);
+    assert_eq!(db.remote_folder(&account, &label).unwrap().as_deref(), Some("Old"));
+    db.set_folder_hidden(&system, false).unwrap();
+    assert!(db.list_folders(Some(&account)).unwrap().iter().any(|folder| folder.id == system && !folder.is_hidden));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn renamed_imap_folder_keeps_the_mail_and_queued_flag_change() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let folder = db.upsert_folder(&account, "Old", "Projects/Old", "label", None, 10).unwrap();
+    let mail = source(&account, &folder, 17, "queued");
+    let mail_id = mail.id.clone();
+    let thread = db.upsert_message(mail).unwrap();
+    let op = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![thread], action: "read".into(), target_folder_id: None, snooze_until: None,
+    }).unwrap().remove(0);
+    db.rename_imap_folders(&account, &[("Projects/Old".into(), "Projects/New".into(), "New".into())]).unwrap();
+    assert_eq!(db.imap_location(&mail_id).unwrap(), ("Projects/New".into(), 17, 7));
+    let queued = db.list_due_pending_ops(&account).unwrap().remove(0);
+    assert_eq!(queued.op_id, op.op_id);
+    let payload: crate::db::MutationOpPayload = serde_json::from_str(&queued.payload_json).unwrap();
+    assert_eq!(payload.remote_uids, [("Projects/New".into(), 7)]);
+    assert_eq!(payload.uid_validities, [("Projects/New".into(), 17)].into());
+}
+
+#[test]
 fn sync_changes_are_drained_once_and_include_folder_and_uid_removals() {
     let db = Database::open_in_memory().unwrap();
     let account = account(&db);
@@ -572,6 +642,12 @@ fn recipient_encodings_and_download_collision() {
 async fn server(
     handler: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
+    provider_server(move |_, path, _, base| handler(path, base)).await
+}
+
+async fn provider_server(
+    handler: impl Fn(&str, &str, &[u8], &str) -> (u16, Value) + Send + Sync + 'static,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let root = base.clone();
@@ -595,7 +671,9 @@ async fn server(
                     header.extend_from_slice(&buf[..n]);
                 };
                 let request = std::str::from_utf8(&header[..header_end]).unwrap();
-                let path = request.split_whitespace().nth(1).unwrap();
+                let mut command = request.split_whitespace();
+                let method = command.next().unwrap();
+                let path = command.next().unwrap();
                 assert!(request
                     .to_lowercase()
                     .contains("authorization: bearer fixture-token"));
@@ -603,21 +681,102 @@ async fn server(
                     .lines()
                     .filter_map(|line| line.split_once(':'))
                     .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                    .map(|(_, value)| value.trim().parse::<u64>().unwrap())
+                    .map(|(_, value)| value.trim().parse::<usize>().unwrap())
                     .unwrap_or(0);
-                let remaining = content_length.saturating_sub((header.len() - header_end) as u64);
                 // Closing a socket with an unread request body can reset the response on Windows.
-                let drained = tokio::io::copy(&mut (&mut c).take(remaining), &mut tokio::io::sink())
-                    .await
-                    .unwrap();
-                assert_eq!(drained, remaining);
-                let (status, data) = h(path, &root);
+                let mut body = header[header_end..].to_vec();
+                let buffered = body.len();
+                if content_length > buffered {
+                    body.resize(content_length, 0);
+                    c.read_exact(&mut body[buffered..]).await.unwrap();
+                }
+                let (status, data) = h(method, path, &body[..content_length], &root);
                 let body = data.to_string();
                 c.write_all(format!("HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             });
         }
     });
     (base, task)
+}
+
+#[tokio::test]
+async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail() {
+    let listed = Arc::new(Mutex::new(Some("Parent/Old".to_owned())));
+    let remote = listed.clone();
+    let (base, task) = provider_server(move |method, path, body, _| match (method, path) {
+        ("GET", "/labels") => {
+            let labels = remote.lock().unwrap().iter().map(|name| json!({
+                "id": "Label_child", "type": "user", "name": name,
+            })).collect::<Vec<_>>();
+            (200, json!({ "labels": labels }))
+        }
+        ("GET", "/labels/INBOX") => (200, json!({"id":"INBOX", "type":"system", "name":"INBOX"})),
+        ("GET", "/labels/Label_child") => (200, json!({"type":"user", "name":*remote.lock().unwrap()})),
+        ("PATCH", "/labels/Label_child") => {
+            let data: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(data, json!({"name":"Parent/New"}));
+            *remote.lock().unwrap() = Some("Parent/New".to_owned());
+            (200, data)
+        }
+        ("DELETE", "/labels/Label_child") => {
+            assert!(body.is_empty());
+            *remote.lock().unwrap() = None;
+            (200, json!({}))
+        }
+        ("GET", path) if path.starts_with("/history") => (200, json!({"historyId":"101"})),
+        _ => panic!("unexpected request {method} {path}"),
+    }).await;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    db.set_sync_cursor(&a, "gmail_history", "100").unwrap();
+    let sync = || gmail::sync_gmail_at(&db, &a, "fixture-token", &base);
+    sync().await.unwrap();
+    let labels = || db.list_folders(Some(&a)).unwrap().into_iter().filter(|f| f.role == "label").collect::<Vec<_>>();
+    let original = labels().pop().unwrap();
+    let mut mail = source(&a, &format!("{a}:inbox"), 7, "labelled-mail");
+    mail.id = format!("{a}:gmail:fixture-mail");
+    let message_id = mail.id.clone();
+    mail.labels = vec!["Label_child".into()];
+    let thread = db.upsert_message(mail).unwrap();
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().summary.labels, ["Label_child"]);
+    assert!(gmail::edit_label_at("fixture-token", "INBOX", None, &base).await.is_err());
+    assert_eq!(
+        gmail::edit_label_at("fixture-token", "Label_child", Some("New"), &base).await.unwrap(),
+        Some("Parent/New".into()),
+    );
+    sync().await.unwrap();
+    assert_eq!((labels()[0].id.as_str(), labels()[0].name.as_str()), (original.id.as_str(), "Parent/New"));
+    *listed.lock().unwrap() = Some("Parent/Web".into());
+    sync().await.unwrap();
+    assert_eq!(labels()[0].name, "Parent/Web");
+    assert!(gmail::edit_label_at("fixture-token", "Label_child", None, &base).await.unwrap().is_none());
+    sync().await.unwrap();
+    assert!(labels().is_empty());
+    assert!(db.get_message_for_security(&message_id).unwrap().is_some());
+    assert!(db.get_thread_detail(&thread).unwrap().unwrap().summary.labels.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn graph_folder_edits_check_the_server_ids_of_system_folders() {
+    let (base, task) = provider_server(|method, path, body, _| match (method, path) {
+        ("GET", "/me/mailFolders/outbox?$select=id") => (200, json!({"id":"protected"})),
+        ("GET", path) if path.ends_with("?$select=id") => (404, json!({})),
+        ("PATCH", "/me/mailFolders/custom") => {
+            let data: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(data, json!({"displayName":"Project"}));
+            (200, data)
+        }
+        ("DELETE", "/me/mailFolders/custom") => (200, json!({})),
+        _ => panic!("unexpected request {method} {path}"),
+    }).await;
+    assert!(graph::edit_folder_at("fixture-token", "protected", None, &base).await.is_err());
+    assert_eq!(
+        graph::edit_folder_at("fixture-token", "custom", Some("Project"), &base).await.unwrap(),
+        Some("Project".into()),
+    );
+    assert!(graph::edit_folder_at("fixture-token", "custom", None, &base).await.unwrap().is_none());
+    task.abort();
 }
 
 #[tokio::test]
@@ -2925,6 +3084,45 @@ fn saving_a_new_password_resumes_sync_only_once_it_is_stored() {
         Ok(())
     });
     assert!(gone.is_err() && !saved);
+}
+
+#[tokio::test]
+async fn imap_login_distinguishes_transient_refusals_from_rejected_credentials() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    for (reply, rejected) in [
+        ("NO [AUTHENTICATIONFAILED] Invalid credentials", true),
+        ("NO [ALERT] Application-specific password required", true),
+        ("NO [EXPIRED] App password expired", true),
+        ("NO Incorrect password", true),
+        ("NO [UNAVAILABLE] Service temporarily busy", false),
+        ("NO [LIMIT] Invalid credentials check is temporarily unavailable", false),
+        ("NO Server temporarily busy, try again later", false),
+        ("NO [ALERT] Too many simultaneous connections (Failure)", false),
+        ("NO LOGIN failed", false),
+    ] {
+        let (client, server) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            let (tag, command) = line.split_once(' ').unwrap();
+            assert!(command.starts_with("LOGIN "));
+            server
+                .get_mut()
+                .write_all(format!("{tag} {reply}\r\n").as_bytes())
+                .await
+                .unwrap();
+        });
+        let error = async_imap::Client::new(client)
+            .login("reader@example.invalid", "fixture")
+            .await
+            .err()
+            .expect("the test server refused the login")
+            .0;
+        server.await.unwrap();
+        assert_eq!(crate::mail::imap::credentials_rejected(&error), rejected, "{reply}");
+    }
 }
 
 #[test]

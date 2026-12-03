@@ -679,7 +679,7 @@ fn a_mailbox_from_the_previous_version_gains_the_triage_tables_and_keeps_its_mai
     };
     let db = Database::open(&path).unwrap();
     let raw = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
+    assert_eq!(raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 9);
     assert_eq!(raw.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
     assert_eq!(listed(&db, &before.0, None), before.1);
     assert_eq!(db.triage_candidates(10, None).unwrap().len(), 5);

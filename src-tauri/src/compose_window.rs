@@ -26,6 +26,13 @@ pub struct ComposeWindows {
     next: AtomicU64,
 }
 
+#[cfg(target_os = "macos")]
+impl ComposeWindows {
+    pub(crate) fn is_editing(&self, id: &str) -> bool {
+        self.drafts.lock().map_or(true, |drafts| window_for_draft(&drafts, id).is_some())
+    }
+}
+
 fn draft_id(draft: &Value) -> Option<&str> {
     draft.get("draftId").and_then(Value::as_str).filter(|id| !id.is_empty())
 }

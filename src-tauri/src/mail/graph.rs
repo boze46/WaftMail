@@ -82,36 +82,7 @@ pub(crate) async fn sync_graph_folders_at(
     base: &str,
 ) -> Result<usize, String> {
     let client = crate::http::mail_api()?;
-    let mut roles = std::collections::HashMap::new();
-    for (remote, role) in [
-        ("inbox", "inbox"),
-        ("sentitems", "sent"),
-        ("drafts", "drafts"),
-        ("archive", "archive"),
-        ("deleteditems", "trash"),
-        ("junkemail", "spam"),
-    ] {
-        let resp = client
-            .get(format!("{base}/me/mailFolders/{remote}?$select=id"))
-            .bearer_auth(access_token)
-            .timeout(std::time::Duration::from_secs(90))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if resp.status() == 404 {
-            continue;
-        }
-        let data: serde_json::Value = resp
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
-        roles.insert(
-            data["id"].as_str().ok_or("邮箱目录缺少编号")?.to_owned(),
-            role,
-        );
-    }
+    let roles = graph_system_folders(client, base, access_token, false).await?;
     // The folders are listed first and read afterwards, so the inbox can go first: its mail
     // used to wait behind every folder Outlook happened to list before it. Each folder keeps
     // the position the listing gave it, and a listing that fails partway still reads the
@@ -197,13 +168,15 @@ async fn list_graph_folders(
             let id = folder["id"].as_str().ok_or("文件夹缺少编号")?;
             let role = roles.get(id).copied().unwrap_or("label");
             let local = if role == "label" {
-                db.upsert_folder(
+                db.upsert_catalog_folder(
                     account_id,
                     folder["displayName"].as_str().unwrap_or(id),
                     id,
                     role,
                     None,
                     order,
+                    // A failed optional lookup must not reset a user's hidden system folder.
+                    roles.get(id).map(|_| true),
                 )?
             } else {
                 format!("{account_id}:{role}")
@@ -219,6 +192,72 @@ async fn list_graph_folders(
 }
 
 const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+
+async fn graph_system_folders(
+    client: &Client, base: &str, token: &str, for_edit: bool,
+) -> Result<std::collections::HashMap<String, &'static str>, String> {
+    let candidates = [
+        ("inbox", "inbox"), ("sentitems", "sent"), ("drafts", "drafts"),
+        ("archive", "archive"), ("deleteditems", "trash"), ("junkemail", "spam"),
+        ("clutter", "label"), ("conflicts", "label"), ("conversationhistory", "label"),
+        ("localfailures", "label"), ("msgfolderroot", "label"), ("outbox", "label"),
+        ("recoverableitemsdeletions", "label"), ("scheduled", "label"), ("searchfolders", "label"),
+        ("serverfailures", "label"), ("syncissues", "label"),
+    ];
+    let requests = candidates.map(|(alias, role)| {
+        let request = client.get(format!("{base}/me/mailFolders/{alias}?$select=id"))
+            .bearer_auth(token).timeout(std::time::Duration::from_secs(30));
+        async move {
+            let result = async {
+                let response = request.send().await.map_err(|e| e.to_string())?;
+                if response.status() == 404 {
+                    return Ok(None);
+                }
+                let response: serde_json::Value = response.error_for_status().map_err(|e| e.to_string())?
+                    .json().await.map_err(|e| e.to_string())?;
+                Ok::<_, String>(Some(response["id"].as_str().ok_or("邮箱目录缺少编号")?.to_owned()))
+            }.await;
+            (role, result)
+        }
+    });
+    let mut lookup = futures::stream::iter(requests).buffered(3);
+    let mut roles = std::collections::HashMap::new();
+    while let Some((role, result)) = lookup.next().await {
+        match result {
+            Ok(Some(id)) => { roles.entry(id).or_insert(role); }
+            Ok(None) => {}
+            Err(_) if role == "label" && !for_edit => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(roles)
+}
+
+pub(crate) async fn edit_folder(token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
+    edit_folder_at(token, id, name, GRAPH_BASE).await
+}
+
+pub(crate) async fn edit_folder_at(
+    token: &str, id: &str, name: Option<&str>, base: &str,
+) -> Result<Option<String>, String> {
+    let client = crate::http::mail_api()?;
+    if graph_system_folders(client, base, token, true).await?.contains_key(id) {
+        return Err("系统标签只能隐藏".into());
+    }
+    let url = super::folders::resource_url(base, &["me", "mailFolders", id])?;
+    if let Some(name) = name {
+        let response: serde_json::Value = client.patch(url).bearer_auth(token)
+            .json(&serde_json::json!({ "displayName": name })).send().await
+            .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
+            .json().await.map_err(|e| e.to_string())?;
+        Ok(Some(response["displayName"].as_str().ok_or("Outlook 文件夹缺少名称")?.to_owned()))
+    } else {
+        client.delete(url).bearer_auth(token).send().await
+            .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?;
+        Ok(None)
+    }
+}
+
 /// Outlook allows four requests at a time per mailbox; three leaves room for an action the
 /// user takes while a page is being read.
 const GRAPH_PARALLEL_LOOKUPS: usize = 3;

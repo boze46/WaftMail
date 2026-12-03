@@ -498,6 +498,10 @@ async function refreshFolders(accountId: string | null) {
   const folders = await api.listFolders(accountId);
   if (version === foldersVersion && accountId === useWaftmailStore.getState().activeAccountId) {
     useWaftmailStore.setState((s) => ({ folders: shareList(s.folders, folders) }));
+    const { activeFolderId, selectFolder } = useWaftmailStore.getState();
+    if (activeFolderId && !folders.some((folder) => folder.id === activeFolderId && !folder.isHidden)) {
+      await selectFolder("inbox");
+    }
   }
 }
 

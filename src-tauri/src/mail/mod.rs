@@ -1,5 +1,6 @@
 pub(crate) mod authentication;
 pub(crate) mod files;
+pub(crate) mod folders;
 pub mod gmail;
 pub mod graph;
 pub mod imap;

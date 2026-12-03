@@ -91,6 +91,8 @@ export interface Folder {
   totalCount: number;
   isPinned: boolean;
   sortOrder: number;
+  isSystem: boolean;
+  isHidden: boolean;
 }
 
 export interface Participant {

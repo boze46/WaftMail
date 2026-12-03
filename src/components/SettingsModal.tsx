@@ -9,11 +9,13 @@ import {
   type FocusEvent,
   type KeyboardEvent,
 } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
 import { ModalDialog } from "@/components/ModalDialog";
 import {
   X,
   Sliders,
+  Terminal,
   User,
   Eye,
   PenLine,
@@ -29,6 +31,7 @@ import {
   Pencil,
   Plus,
 } from "lucide-react";
+import { AgentAccessSettings } from "./AgentAccessSettings";
 import { toast } from "sonner";
 import { type SettingsTab, useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
@@ -74,6 +77,7 @@ type NavId =
   | "ai"
   | "translation"
   | "shortcuts"
+  | "agent"
   | "about";
 
 const AI_PRESETS = [
@@ -921,6 +925,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     { id: "ai", label: uiText("AI 与安全"), icon: Sparkles },
     { id: "translation", label: uiText("翻译"), icon: Languages },
     { id: "shortcuts", label: uiText("快捷键"), icon: Keyboard },
+    ...(USES_DOCK && isTauri()
+      ? [{ id: "agent" as const, label: uiText("Agent 访问"), icon: Terminal }]
+      : []),
     { id: "about", label: uiText("关于"), icon: Info },
   ];
 
@@ -1126,6 +1133,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                         </SettingsCard>
                       </>
                     )}
+
+                    {tab === "agent" && <AgentAccessSettings accounts={accounts} />}
 
                     {tab === "reading" && (
                       <>

@@ -131,7 +131,7 @@ fn emit_problem(
     detail
 }
 
-fn emit_data_changes(app: &AppHandle, db: &Database) {
+pub(crate) fn emit_data_changes(app: &AppHandle, db: &Database) {
     if let Some(changes) = db.take_sync_changes() {
         let _ = app.emit("waftmail://data-changed", changes);
     }
