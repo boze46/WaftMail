@@ -1,30 +1,33 @@
-name: Desktop memory QA
+name: Desktop upgrade QA
 
 on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
-  memory:
+  upgrade:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 12
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
         runner: [windows-2025, ubuntu-22.04]
-    env:
-      WAFT_WORK_DIR: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - run: pnpm install --frozen-lockfile
-      - name: Stress the release source in the runner's Chromium engine
-        run: node tests/browser/reader-memory.mjs --long
+      - name: Obtain the old and new official installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/qa-upgrade-download.sh
+      - name: Install and migrate the Linux demo mailbox
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/qa-upgrade-linux.sh
+      - name: Install and migrate the Windows demo mailbox
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/qa-upgrade-windows.ps1
