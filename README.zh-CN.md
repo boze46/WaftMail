@@ -31,7 +31,7 @@
 
 - **Gmail**。在 Waft 里选择「添加邮箱 → Gmail」。先[开启 Google 两步验证](https://myaccount.google.com/signinoptions/two-step-verification)，再[创建应用专用密码](https://myaccount.google.com/apppasswords)，应用名称填 `Waft`。回到 Waft，填入邮箱地址和生成的 16 位密码。部分工作或学校账号，以及启用了高级保护的账号，可能无法创建应用专用密码。 [Google 应用专用密码帮助](https://support.google.com/accounts/answer/185833?hl=zh-Hans)
 - **Outlook**。选择「Outlook → 继续使用 Microsoft 登录」，在浏览器完成授权。工作或学校账号可能需要管理员批准。
-- **其他邮箱**。按照邮箱服务商的要求填写 IMAP/SMTP 配置和应用专用密码。
+- **其他邮箱**。用 IMAP 或 POP3 收信，用 SMTP 发信。按服务商要求填写服务器配置和应用专用密码。
 
 Linux 登录需要桌面会话提供可用的 Secret Service，例如 GNOME Keyring。
 

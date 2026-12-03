@@ -31,7 +31,7 @@ Installers will be available on [GitHub Releases](https://github.com/peng2132/Wa
 
 - **Gmail**. In Waft, choose **Add account → Gmail**. [Turn on Google 2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification), then [create an app password](https://myaccount.google.com/apppasswords) named `Waft`. Enter your Gmail address and the generated 16-character password. Some work or school accounts and accounts with Advanced Protection may not offer app passwords. [Google app password help](https://support.google.com/accounts/answer/185833)
 - **Outlook**. Choose **Outlook → Continue with Microsoft** to authorize Waft in your browser. Work or school accounts may require administrator approval.
-- **Other providers**. Use the provider’s IMAP and SMTP settings and an app password if required.
+- **Other providers**. Use IMAP or POP3 for incoming mail and SMTP for outgoing mail. Enter an app password if your provider requires one.
 
 Signing in on Linux requires a desktop Secret Service such as GNOME Keyring.
 
