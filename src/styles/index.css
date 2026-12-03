@@ -22,6 +22,8 @@
   --waftmail-border: rgba(15, 18, 28, 0.068);
   --waftmail-border-subtle: rgba(15, 18, 28, 0.04);
   --waftmail-border-strong: rgba(15, 18, 28, 0.12);
+  --waftmail-scroll-thumb: rgba(15, 18, 28, 0.2);
+  --waftmail-scroll-thumb-hover: rgba(15, 18, 28, 0.36);
 
   /* Tactile floating selection card */
   --waftmail-row-active-bg: #ffffff;
@@ -91,6 +93,8 @@
   --waftmail-border: rgba(255, 255, 255, 0.065);
   --waftmail-border-subtle: rgba(255, 255, 255, 0.038);
   --waftmail-border-strong: rgba(255, 255, 255, 0.12);
+  --waftmail-scroll-thumb: rgba(255, 255, 255, 0.2);
+  --waftmail-scroll-thumb-hover: rgba(255, 255, 255, 0.34);
 
   --waftmail-row-active-bg: #22242c;
   --waftmail-row-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065),
@@ -312,22 +316,33 @@ body.waftmail-resizing iframe {
   animation: waftmail-pop-out 110ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* The thumb is always drawn. Showing it only while the pointer was over the pane relied on
+   the web view repainting the scrollbar when the pane's hover state changed, which WebView2
+   and WebKit do only once the scrollbar itself is touched or scrolled. The whole 10px strip
+   is the grab area; a transparent border keeps the visible thumb slim, and it widens while
+   the pointer is on the strip. */
 .waftmail-scroll::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 10px;
+  height: 10px;
 }
 
-.waftmail-scroll::-webkit-scrollbar-track {
+.waftmail-scroll::-webkit-scrollbar-track,
+.waftmail-scroll::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 .waftmail-scroll::-webkit-scrollbar-thumb {
-  background: transparent;
+  min-height: 32px;
+  border: 3px solid transparent;
   border-radius: 999px;
+  background-clip: padding-box;
+  background-color: var(--waftmail-scroll-thumb);
 }
 
-.waftmail-scroll:hover::-webkit-scrollbar-thumb {
-  background: var(--waftmail-border-strong);
+.waftmail-scroll::-webkit-scrollbar-thumb:hover,
+.waftmail-scroll::-webkit-scrollbar-thumb:active {
+  border-width: 2px;
+  background-color: var(--waftmail-scroll-thumb-hover);
 }
 
 .press-scale {

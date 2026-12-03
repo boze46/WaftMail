@@ -48,6 +48,7 @@ import { AccountPasswordForm } from "@/components/AccountPasswordForm";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
+import { syncRangeDays, syncRangeOptions, syncRangeValue } from "@/lib/syncRange";
 import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { formatBytes } from "@/lib/emailSanitizer";
 import {
@@ -113,6 +114,9 @@ const AI_PRESETS = [
     model: "",
   },
 ] as const;
+
+/** macOS keeps a running app in the Dock; elsewhere a closed window goes to the tray. */
+const USES_DOCK = typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform);
 
 function normalizeTab(t: SettingsTab): NavId {
   if (t === "privacy") return "reading";
@@ -755,6 +759,11 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   );
 
   const [tab, setTab] = useState<NavId>(() => normalizeTab(settingsTab));
+  // A longer range has older mail to fetch: sync now rather than at the next round.
+  const changeSyncRange = async (days: number | null) => {
+    await updateSettings({ syncWindowDays: days });
+    void api.syncAccount(null).catch(() => undefined);
+  };
   const [allowedSenders, setAllowedSenders] = useState<string[]>([]);
   const [cacheStats, setCacheStats] = useState<[number, number]>([0, 0]);
   const [removal, setRemoval] = useState<{
@@ -1100,6 +1109,19 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             onChange={(v) =>
                               void updateSettings({ confirmBeforeTrash: v })
                             }
+                          />
+                        </SettingsCard>
+
+                        <SettingsCard>
+                          <SettingsToggleRow
+                            title={uiText("关闭窗口后继续在后台收信")}
+                            description={
+                              USES_DOCK
+                                ? uiText("点击关闭按钮只隐藏窗口，点程序坞中的 Waft 图标即可重新打开")
+                                : uiText("点击关闭按钮时缩到系统托盘，在托盘图标上可重新打开或退出")
+                            }
+                            checked={settings.closeToTray}
+                            onChange={(v) => void updateSettings({ closeToTray: v })}
                           />
                         </SettingsCard>
                       </>
@@ -1825,6 +1847,16 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             <span>{uiText("添加邮箱账号")}</span>
                           </PressButton>
                         </div>
+
+                        <SettingsCard>
+                          <SettingsSelectRow
+                            title={uiText("同步邮件范围")}
+                            description={uiText("只下载这段时间内收到的邮件，已下载的邮件会保留")}
+                            value={syncRangeValue(settings.syncWindowDays)}
+                            onChange={(value) => void changeSyncRange(syncRangeDays(value))}
+                            options={syncRangeOptions(settings.syncWindowDays)}
+                          />
+                        </SettingsCard>
                       </>
                     )}
 

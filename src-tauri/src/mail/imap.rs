@@ -264,6 +264,7 @@ where
         _ => 10,
     });
     let settled = db.count_pending_ops(Some(account_id))? == 0;
+    let window = db.sync_window()?;
     let mut session = Some(session);
     let mut total = 0;
     let mut first_error = None;
@@ -283,7 +284,8 @@ where
         )?;
         let result = sync_folder(
             session.as_mut().expect("IMAP session connected"), db, account_id, email, attachments_dir,
-            &folder, &folder_id, &display, settled, gmail_ids, &mut sent_name, &mut fallback_name, &mut progress,
+            &folder, &folder_id, &display, settled, gmail_ids, window, &mut sent_name, &mut fallback_name,
+            &mut progress,
         ).await;
         match result {
             Ok((stored, missing)) => {
@@ -324,6 +326,7 @@ async fn sync_folder(
     display: &str,
     settled: bool,
     gmail_ids: bool,
+    window: Option<crate::db::SyncWindow>,
     sent_name: &mut Option<String>,
     fallback_name: &mut Option<String>,
     progress: &mut impl FnMut(crate::models::SyncProgress),
@@ -336,21 +339,29 @@ async fn sync_folder(
     let known = db.imap_flags(folder_id, epoch)?;
 
     // A versioned fingerprint takes one fresh metadata pass for pre-existing Gmail caches.
+    // With a download range, mail outside it is not stored, so the snapshot also records the
+    // range and how many messages were stored when it was taken. Changing the range takes
+    // one fresh pass, which downloads whatever a longer range now includes.
     let snapshot_key = format!("imap_snapshot:{folder_id}");
     let fingerprint = mailbox.highest_modseq.filter(|modseq| *modseq > 0).zip(mailbox.uid_next)
         .map(|(modseq, next)| {
             let suffix = if gmail_ids { ":gmail-ids" } else { "" };
-            format!("{epoch}:{next}:{}:{modseq}{suffix}", mailbox.exists)
+            let range = window.map(|window| format!(":last-{}-days", window.days)).unwrap_or_default();
+            format!("{epoch}:{next}:{}:{modseq}{suffix}{range}", mailbox.exists)
         });
     if let Some(current) = fingerprint.as_deref() {
-        if settled && previous_next != 0 && known.len() == mailbox.exists as usize
-            && db.get_sync_cursor(account_id, &snapshot_key)?.as_deref() == Some(current)
-        {
+        let saved = db.get_sync_cursor(account_id, &snapshot_key)?;
+        let unchanged = match window {
+            None => known.len() == mailbox.exists as usize && saved.as_deref() == Some(current),
+            Some(_) => saved.as_deref().and_then(|saved| saved.rsplit_once('|'))
+                .is_some_and(|(saved, stored)| saved == current && stored == known.len().to_string()),
+        };
+        if settled && previous_next != 0 && unchanged {
             return Ok((0, 0));
         }
     }
 
-    if known.is_empty() && mailbox.exists > 0 {
+    if known.is_empty() && mailbox.exists > 0 && window.is_none() {
         progress(crate::models::SyncProgress {
             folder: display.to_owned(),
             completed: 0,
@@ -363,8 +374,15 @@ async fn sync_folder(
     let mut identities = Vec::new();
     let mut present = std::collections::BTreeSet::new();
     let mut changes = Vec::new();
+    // Messages outside the download range, by the arrival time the server recorded.
+    let mut outside = std::collections::HashSet::new();
     if mailbox.exists > 0 {
-        let query = if gmail_ids { "(UID FLAGS X-GM-MSGID)" } else { "(UID FLAGS)" };
+        let query = match (gmail_ids, window.is_some()) {
+            (false, false) => "(UID FLAGS)",
+            (true, false) => "(UID FLAGS X-GM-MSGID)",
+            (false, true) => "(UID FLAGS INTERNALDATE)",
+            (true, true) => "(UID FLAGS INTERNALDATE X-GM-MSGID)",
+        };
         let mut flags = tokio::time::timeout(
             std::time::Duration::from_secs(60), session.uid_fetch("1:*", query),
         ).await.map_err(|_| "IMAP 标记读取超时")?.map_err(|e| e.to_string())?;
@@ -379,6 +397,9 @@ async fn sync_folder(
                 folder.role == "drafts" || row.flags().any(|f| f == Flag::Draft),
             );
             present.insert(uid);
+            if window.is_some_and(|window| !window.includes(row.internal_date().map(|date| date.timestamp_millis()))) {
+                outside.insert(uid);
+            }
             if known.get(&uid).is_some_and(|value| value != &status) {
                 changes.push((uid, status));
             }
@@ -394,13 +415,13 @@ async fn sync_folder(
         }
     }
     let missing: Vec<u32> = present.iter().rev().copied()
-        .filter(|id| legacy.contains(id) || !known.contains_key(id)).collect();
+        .filter(|id| legacy.contains(id) || (!known.contains_key(id) && !outside.contains(id))).collect();
     let mut stored = 0;
-    let already_available = present.len() - missing.len();
+    let already_available = present.iter().filter(|id| known.contains_key(id) && !legacy.contains(id)).count();
     let mut announce = |stored| progress(crate::models::SyncProgress {
         folder: display.to_owned(),
         completed: already_available + stored,
-        total: present.len(),
+        total: already_available + missing.len(),
     });
     if !missing.is_empty() {
         announce(0);
@@ -422,7 +443,11 @@ async fn sync_folder(
     }
     if unreadable == 0 {
         if let Some(current) = fingerprint {
-            db.set_sync_cursor(account_id, &snapshot_key, &current)?;
+            let snapshot = match window {
+                None => current,
+                Some(_) => format!("{current}|{}", db.imap_flags(folder_id, epoch)?.len()),
+            };
+            db.set_sync_cursor(account_id, &snapshot_key, &snapshot)?;
         }
     }
     Ok((stored, unreadable))
@@ -1310,5 +1335,120 @@ mod tests {
     #[test]
     fn builds_tls_connector_without_panicking() {
         build_tls_connector().expect("TLS connector with explicit ring CryptoProvider");
+    }
+
+    /// A one-folder IMAP server: UIDs 1 to 3 arrived in 2020, 4 to 6 yesterday. Each
+    /// command it receives is added to `log`.
+    async fn range_session(log: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> ImapSession {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (client, server) = tokio::io::duplex(256 * 1024);
+        let recent = (chrono::Utc::now() - chrono::Duration::days(1))
+            .format("%d-%b-%Y %H:%M:%S +0000")
+            .to_string();
+        tokio::spawn(async move {
+            let (rx, mut tx) = tokio::io::split(server);
+            let mut rx = BufReader::new(rx);
+            loop {
+                let mut line = String::new();
+                if rx.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let (tag, command) = line.trim().split_once(' ').unwrap();
+                log.lock().unwrap().push(command.to_owned());
+                let arrived = |uid: u32| if uid > 3 { recent.clone() } else { "01-Jan-2020 10:00:00 +0000".to_owned() };
+                let mut response = String::new();
+                if command.starts_with("LIST ") {
+                    response += "* LIST () \"/\" \"INBOX\"\r\n";
+                } else if command.starts_with("EXAMINE ") {
+                    response += "* 6 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 7] next\r\n* OK [HIGHESTMODSEQ 9] modseq\r\n";
+                } else if command.starts_with("UID FETCH") && command.contains("BODY.PEEK") {
+                    for uid in command.split_whitespace().nth(2).unwrap().split(',') {
+                        let uid: u32 = uid.parse().unwrap();
+                        let body = format!("From: Sender <sender@example.invalid>\r\nTo: self@example.invalid\r\nSubject: Mail {uid}\r\nMessage-ID: <range-{uid}@example.invalid>\r\n\r\nBody {uid}\r\n");
+                        response += &format!(
+                            "* {uid} FETCH (UID {uid} FLAGS () INTERNALDATE \"{}\" BODY[] {{{}}}\r\n{body})\r\n",
+                            arrived(uid),
+                            body.len()
+                        );
+                    }
+                } else if command.starts_with("UID FETCH") {
+                    for uid in 1..=6 {
+                        let date = if command.contains("INTERNALDATE") {
+                            format!(" INTERNALDATE \"{}\"", arrived(uid))
+                        } else {
+                            String::new()
+                        };
+                        response += &format!("* {uid} FETCH (UID {uid} FLAGS (){date})\r\n");
+                    }
+                } else if command.starts_with("LOGOUT") {
+                    response += "* BYE logging out\r\n";
+                } else {
+                    assert!(command.starts_with("LOGIN"), "unexpected command {command}");
+                }
+                response += &format!("{tag} OK complete\r\n");
+                tx.write_all(response.as_bytes()).await.unwrap();
+                if command.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+        });
+        async_imap::Client::new(Box::new(client) as BoxedStream)
+            .login("self", "fixture")
+            .await
+            .map_err(|(e, _)| e)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn download_range_skips_older_mail_and_a_longer_range_fetches_it() {
+        let db = Database::open_in_memory().unwrap();
+        db.seed_demo_if_empty().unwrap();
+        let a = db.list_accounts().unwrap().remove(0);
+        let set_window = |days: Option<u32>| {
+            let mut settings = db.get_settings().unwrap();
+            settings.sync_window_days = days;
+            db.save_settings(&settings).unwrap();
+        };
+        let sync = || async {
+            let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let session = range_session(log.clone()).await;
+            let stored = sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."), false,
+                || async { Err("unexpected reconnect".into()) }, |_| {})
+                .await
+                .unwrap();
+            let log = log.lock().unwrap().clone();
+            let bodies: Vec<String> = log.iter()
+                .filter(|command| command.contains("BODY.PEEK"))
+                .map(|command| command.split_whitespace().nth(2).unwrap().to_owned())
+                .collect();
+            let listings = log.iter().filter(|command| command.starts_with("UID FETCH 1:*")).count();
+            (stored, bodies, listings, log)
+        };
+
+        set_window(Some(30));
+        let (stored, bodies, listings, log) = sync().await;
+        assert_eq!(stored, 3);
+        assert_eq!(bodies, ["6,5,4"]);
+        assert_eq!(listings, 1);
+        assert!(log.iter().any(|command| command == "UID FETCH 1:* (UID FLAGS INTERNALDATE)"), "{log:?}");
+
+        // Nothing changed on the server: the snapshot holds and nothing is listed again.
+        let (stored, bodies, listings, _) = sync().await;
+        assert_eq!((stored, bodies.len(), listings), (0, 0, 0));
+
+        // All mail: the older three are fetched, and the next sync is quiet again.
+        set_window(None);
+        let (stored, bodies, _, _) = sync().await;
+        assert_eq!(stored, 3);
+        assert_eq!(bodies, ["3,2,1"]);
+        let (stored, bodies, listings, _) = sync().await;
+        assert_eq!((stored, bodies.len(), listings), (0, 0, 0));
+
+        // A shorter range keeps what is already here.
+        set_window(Some(30));
+        let (stored, bodies, _, _) = sync().await;
+        assert_eq!((stored, bodies.len()), (0, 0));
+        let inbox = db.list_folders(Some(&a.id)).unwrap().into_iter().find(|f| f.remote_name == "INBOX").unwrap();
+        assert_eq!(db.imap_flags(&inbox.id, 7).unwrap().len(), 6);
     }
 }

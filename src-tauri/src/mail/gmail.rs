@@ -91,6 +91,8 @@ pub async fn sync_gmail_account(
 }
 
 const BASELINE_SCOPE: &str = "gmail_baseline";
+/// The download range the last complete listing covered (see `super::RangeFloor`).
+const FLOOR_SCOPE: &str = "gmail_range_floor";
 const GMAIL_PARALLEL_DOWNLOADS: usize = 6;
 
 pub(crate) async fn sync_gmail_at(
@@ -134,7 +136,14 @@ pub(crate) async fn sync_gmail_at(
         &visible_labels,
         crate::models::ProviderKind::Gmail,
     )?;
+    let window = db.sync_window()?;
+    let floor = super::RangeFloor::read(db, account_id, FLOOR_SCOPE)?;
     let mut cursor = db.get_sync_cursor(account_id, "gmail_history")?;
+    // A longer download range than the last listing covered: list again, so the older mail
+    // it now includes is downloaded. Following the history alone would never reach it.
+    if cursor.is_some() && floor.needs_relisting(window) {
+        cursor = None;
+    }
     let mut seen_pages = std::collections::HashSet::new();
     let mut page = None::<String>;
     let mut synced = 0;
@@ -234,11 +243,15 @@ pub(crate) async fn sync_gmail_at(
                 };
                 fresh = db.remote_ids_stored_after(account_id, "gmail", mark)?;
                 baseline = Some(history_id);
-                stale = db.remote_ids(account_id, None, "gmail")?;
+                // Mail older than the range is not listed; it stays as it is.
+                stale = db.remote_ids_since(account_id, None, "gmail", window.map(|w| w.since_ms))?;
             }
             let mut req = client
                 .get(format!("{base}/messages"))
                 .query(&[("maxResults", "100"), ("includeSpamTrash", "true")]);
+            if let Some(window) = window {
+                req = req.query(&[("q", format!("after:{}", window.since_ms.div_euclid(1000)))]);
+            }
             if let Some(p) = &page {
                 req = req.query(&[("pageToken", p)]);
             }
@@ -315,6 +328,9 @@ pub(crate) async fn sync_gmail_at(
         }
         for id in stale {
             db.remove_remote_message(account_id, &id, None)?;
+        }
+        if baseline.is_some() {
+            super::RangeFloor::covered(window).save(db, account_id, FLOOR_SCOPE)?;
         }
         db.set_sync_cursor(
             account_id,

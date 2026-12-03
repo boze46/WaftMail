@@ -22,5 +22,8 @@ export function formatListTimePlainly(
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (d.toDateString() === yesterday.toDateString()) return uiText("昨天");
+  if (d.getFullYear() !== now.getFullYear()) {
+    return d.toLocaleDateString(locale, { year: "numeric", month: "numeric", day: "numeric" });
+  }
   return d.toLocaleDateString(locale, { month: "numeric", day: "numeric" });
 }

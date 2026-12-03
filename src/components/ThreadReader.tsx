@@ -86,6 +86,7 @@ import {
 import { api } from "@/lib/tauri";
 import { moveOptions, recentMoveTargets, recentRank } from "@/lib/moveTargets";
 import { cn } from "@/lib/cn";
+import { withYearWhenOlder } from "@/lib/listTime";
 import type { AttachmentInfo, MessageDetail } from "@/types/mail";
 
 /** A mailing list the user can leave from the message header. */
@@ -254,13 +255,13 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
     [onTranslationUpdate, messageId]
   );
 
-  const formattedDate = new Date(msg.date).toLocaleString(locale, {
+  const formattedDate = new Date(msg.date).toLocaleString(locale, withYearWhenOlder(msg.date, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  });
+  }));
 
   const visibleAttachments = (rendered?.attachments ?? msg.attachments).filter((attachment) =>
     !attachment.isInline || (!!inlineImages && !attachment.previewDataUrl && /^image\//i.test(attachment.mimeType)

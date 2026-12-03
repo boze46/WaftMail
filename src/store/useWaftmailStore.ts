@@ -196,6 +196,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   archiveAfterReply: false,
   confirmBeforeTrash: false,
   textZoom: 1.0,
+  syncWindowDays: null,
+  // As on the Rust side: off on Linux, where not every desktop shows tray icons.
+  closeToTray: typeof navigator === "undefined" || !/^Linux/i.test(navigator.platform),
 };
 
 function resolveThemeMode(theme: AppSettings["theme"]): "light" | "dark" {

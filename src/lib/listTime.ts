@@ -3,10 +3,12 @@
 
 const CLOCK = { hour: "2-digit", minute: "2-digit", hour12: false } as const;
 const MONTH_DAY = { month: "numeric", day: "numeric" } as const;
+const FULL_DATE = { year: "numeric", month: "numeric", day: "numeric" } as const;
 
 const relativeFormats = new Map<string, Intl.RelativeTimeFormat>();
 const clockFormats = new Map<string, Intl.DateTimeFormat>();
 const monthDayFormats = new Map<string, Intl.DateTimeFormat>();
+const fullDateFormats = new Map<string, Intl.DateTimeFormat>();
 
 function kept<F>(formats: Map<string, F>, locale: string, build: () => F): F {
   let format = formats.get(locale);
@@ -32,8 +34,9 @@ function wallClockAsUtc(date: Date): Date | null {
 
 /**
  * The time shown on a row of the mail list: "just now", minutes ago, the time of day for
- * today, "yesterday", or the date. `uiText` supplies the two fixed words in the interface
- * language `locale`.
+ * today, "yesterday", the month and day within the current year, or the full date with
+ * the year for mail from any other year. `uiText` supplies the two fixed words in the
+ * interface language `locale`.
  */
 export function formatListTime(
   ms: number,
@@ -52,6 +55,7 @@ export function formatListTime(
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (d.toDateString() === yesterday.toDateString()) return uiText("昨天");
+  if (d.getFullYear() !== now.getFullYear()) return formatFullDate(locale, d);
   return formatMonthDay(locale, d);
 }
 
@@ -84,4 +88,29 @@ export function formatMonthDay(locale: string, date: Date): string {
     locale,
     () => new Intl.DateTimeFormat(locale, { ...MONTH_DAY, timeZone: "UTC" })
   ).format(shifted);
+}
+
+/** `date.toLocaleDateString(locale, { year: "numeric", month: "numeric", day: "numeric" })`. */
+export function formatFullDate(locale: string, date: Date): string {
+  const shifted = wallClockAsUtc(date);
+  if (!shifted) return date.toLocaleDateString(locale, FULL_DATE);
+  return kept(
+    fullDateFormats,
+    locale,
+    () => new Intl.DateTimeFormat(locale, { ...FULL_DATE, timeZone: "UTC" })
+  ).format(shifted);
+}
+
+/**
+ * `options` for showing `ms` as a date, with the year added when the date is not in the
+ * year of `nowMs`: a month and day alone do not say which year an old message is from.
+ */
+export function withYearWhenOlder(
+  ms: number,
+  options: Intl.DateTimeFormatOptions,
+  nowMs: number = Date.now()
+): Intl.DateTimeFormatOptions {
+  return new Date(ms).getFullYear() === new Date(nowMs).getFullYear()
+    ? options
+    : { year: "numeric", ...options };
 }

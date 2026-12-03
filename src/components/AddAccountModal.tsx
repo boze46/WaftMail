@@ -28,6 +28,7 @@ import { loadDomainIcon, mailDomain, useDomainIcon } from "@/lib/domainIcon";
 import { PROVIDER_HELP_URLS } from "@/lib/passwordHelp";
 import type { AutoconfigResult, Pop3Config, ProviderKind, ProviderPreset } from "@/types/mail";
 import { cn } from "@/lib/cn";
+import { syncRangeDays, syncRangeOptions, syncRangeValue } from "@/lib/syncRange";
 
 const SHORT_LABELS: Partial<Record<ProviderKind, { title: string; sub?: string }>> = {
   gmail: { title: "Gmail", sub: "应用专用密码" },
@@ -107,6 +108,28 @@ function PortField({ id, label, value, onChange }: {
         onChange={(event) => onChange(event.target.value)}
         className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] aria-invalid:border-[var(--waftmail-red)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none focus:border-[var(--waftmail-accent)]" />
       {invalid && <p id={id + "-error"} role="status" className="mt-1 text-xs text-[var(--waftmail-red)]">{uiText("请输入 1 到 65535 之间的整数。")}</p>}
+    </div>
+  );
+}
+
+/** How much mail the first sync downloads; the same setting as in Settings → Accounts. */
+function SyncRangeField() {
+  const { settings, updateSettings } = useWaftmailSelect("settings", "updateSettings");
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <label htmlFor="waft-sync-range" className="text-[11.5px] text-[var(--waftmail-ink-2)]">
+        {uiText("同步邮件范围")}
+      </label>
+      <select
+        id="waft-sync-range"
+        className="h-8 max-w-full rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2 text-[12.5px]"
+        value={syncRangeValue(settings.syncWindowDays)}
+        onChange={(event) => void updateSettings({ syncWindowDays: syncRangeDays(event.target.value) })}
+      >
+        {syncRangeOptions(settings.syncWindowDays).map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -647,6 +670,7 @@ export function AddAccountModal() {
                             {uiText("当前版本未启用 Microsoft 登录。")}
                           </p>
                         )}
+                        <SyncRangeField />
                         <div className="flex flex-wrap items-center justify-end gap-2">
                           <PressButton
                             variant="primary"
@@ -955,6 +979,8 @@ export function AddAccountModal() {
                             </motion.div>
                           )}
                         </AnimatePresence>
+
+                        <SyncRangeField />
 
                         <div className="flex items-center justify-end gap-2 pt-2">
                           <PressButton

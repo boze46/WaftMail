@@ -8,9 +8,11 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
   formatClockTime,
+  formatFullDate,
   formatListTime,
   formatMinutesAgo,
   formatMonthDay,
+  withYearWhenOlder,
 } from "../../src/lib/listTime.ts";
 import { formatListTimePlainly } from "../support/plainListTime.ts";
 import { seededRandom } from "../support/random.ts";
@@ -174,6 +176,10 @@ test("each helper returns what the call it replaces returns", (t) => {
           formatMonthDay(language, date),
           date.toLocaleDateString(language, { month: "numeric", day: "numeric" })
         );
+        assert.equal(
+          formatFullDate(language, date),
+          date.toLocaleDateString(language, { year: "numeric", month: "numeric", day: "numeric" })
+        );
       }
     }
   }
@@ -211,6 +217,11 @@ test("dates the shortcut cannot handle exactly fall back to the plain call", () 
         date.toLocaleDateString(language, { month: "numeric", day: "numeric" }),
         String(date)
       );
+      assert.equal(
+        formatFullDate(language, date),
+        date.toLocaleDateString(language, { year: "numeric", month: "numeric", day: "numeric" }),
+        String(date)
+      );
     }
   }
   // A missing date reads "Invalid Date", as with the plain calls.
@@ -226,5 +237,37 @@ test("an unsupported language tag fails the same way as the plain call", () => {
   assert.throws(() => date.toLocaleTimeString("not a tag"), RangeError);
   assert.throws(() => formatClockTime("not a tag", date), RangeError);
   assert.throws(() => formatMonthDay("not a tag", date), RangeError);
+  assert.throws(() => formatFullDate("not a tag", date), RangeError);
   assert.throws(() => formatMinutesAgo("not a tag", 5), RangeError);
+});
+
+test("mail from another year shows the year; mail from this year does not", (t) => {
+  if (!enterTimeZone("Asia/Shanghai")) return t.skip("this platform does not let a running process change its time zone");
+  const now = Date.parse("2026-12-03T04:00:00Z"); // 3 December 2026, 12:00 in Shanghai
+  const lastYear = Date.parse("2025-12-31T08:29:00Z"); // 31 December 2025, 16:29
+  const thisYear = Date.parse("2026-01-01T02:00:00Z"); // 1 January 2026, 10:00
+  const expected = {
+    "zh-CN": ["2025/12/31", "1/1"],
+    "zh-Hant": ["2025/12/31", "1/1"],
+    en: ["12/31/2025", "1/1"],
+    ja: ["2025/12/31", "1/1"],
+    fr: ["31/12/2025", "01/01"],
+    es: ["31/12/2025", "1/1"],
+  };
+  for (const [language, [older, recent]] of Object.entries(expected)) {
+    assert.equal(formatListTime(lastYear, now, language, uiText), older, language);
+    assert.equal(formatListTime(thisYear, now, language, uiText), recent, language);
+  }
+  // Across New Year: yesterday stays "yesterday", the day before shows its year.
+  const newYear = Date.parse("2027-01-01T04:00:00Z");
+  assert.equal(formatListTime(Date.parse("2026-12-31T04:00:00Z"), newYear, "zh-CN", uiText), "«昨天»");
+  assert.equal(formatListTime(Date.parse("2026-12-30T04:00:00Z"), newYear, "zh-CN", uiText), "2026/12/30");
+});
+
+test("reader dates gain the year only for mail from another year", () => {
+  const now = Date.parse("2026-06-15T12:00:00Z");
+  const base = { month: "short", day: "numeric" };
+  assert.deepEqual(withYearWhenOlder(Date.parse("2026-02-01T12:00:00Z"), base, now), base);
+  assert.deepEqual(withYearWhenOlder(Date.parse("2025-02-01T12:00:00Z"), base, now), { year: "numeric", ...base });
+  assert.deepEqual(withYearWhenOlder(Date.parse("2027-02-01T12:00:00Z"), base, now), { year: "numeric", ...base });
 });

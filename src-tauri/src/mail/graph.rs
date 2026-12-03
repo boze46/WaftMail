@@ -248,19 +248,30 @@ pub(crate) async fn sync_graph_folder(
 ) -> Result<usize, String> {
     let client = crate::http::mail_api()?;
     let cursor_key = format!("graph_delta:{graph_folder}");
+    let floor_key = format!("graph_range_floor:{graph_folder}");
     let cursor = db.get_sync_cursor(account_id, &cursor_key)?;
+    let window = db.sync_window()?;
+    let since = window.map(|w| w.since_ms);
 
+    // Outlook lets a delta listing start at a received time; changes then follow from there.
+    let range = since
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|at| format!("&$filter=receivedDateTime+ge+{}", at.format("%Y-%m-%dT%H:%M:%SZ")))
+        .unwrap_or_default();
     let first = format!(
-        "{base}/me/mailFolders/{graph_folder}/messages/delta?$top=35&$select={MESSAGE_FIELDS}"
+        "{base}/me/mailFolders/{graph_folder}/messages/delta?$top=35&$select={MESSAGE_FIELDS}{range}"
     );
-    let mut full = cursor.as_deref().unwrap_or("").is_empty();
+    // A longer download range than the last listing covered starts a new listing, which
+    // includes the older mail; the old delta link only follows the range it began with.
+    let mut full = cursor.as_deref().unwrap_or("").is_empty()
+        || super::RangeFloor::read(db, account_id, &floor_key)?.needs_relisting(window);
     let mut url = if full {
         first.clone()
     } else {
         graph_link(base, cursor.as_deref().unwrap_or(""))?
     };
     let mut stale = if full {
-        db.remote_ids(account_id, Some(&local_folder_id), "graph")?
+        db.remote_ids_since(account_id, Some(&local_folder_id), "graph", since)?
     } else {
         Default::default()
     };
@@ -294,7 +305,7 @@ pub(crate) async fn sync_graph_folder(
                 full = true;
                 visited.clear();
                 url = first.clone();
-                stale = db.remote_ids(account_id, Some(&local_folder_id), "graph")?;
+                stale = db.remote_ids_since(account_id, Some(&local_folder_id), "graph", since)?;
                 continue;
             }
         }
@@ -425,6 +436,9 @@ pub(crate) async fn sync_graph_folder(
         let link = graph_link(base, &delta.delta_link.ok_or("Outlook 未返回同步游标")?)?;
         for id in stale {
             db.remove_remote_message(account_id, &id, Some(&local_folder_id))?;
+        }
+        if full {
+            super::RangeFloor::covered(window).save(db, account_id, &floor_key)?;
         }
         db.set_sync_cursor(account_id, &cursor_key, &link)?;
         return Ok(count);

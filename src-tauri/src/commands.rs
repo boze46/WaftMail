@@ -839,6 +839,7 @@ pub fn save_settings(
 ) -> Result<(), String> {
     state.db.save_settings(&settings)?;
     crate::apply_window_theme(&app, &settings.theme);
+    crate::tray::relabel(&app, &settings.language);
     Ok(())
 }
 

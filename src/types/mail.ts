@@ -299,6 +299,10 @@ export interface AppSettings {
   archiveAfterReply: boolean;
   confirmBeforeTrash: boolean;
   textZoom: number;
+  /** Only mail from this many most recent days is downloaded; `null` downloads all mail. */
+  syncWindowDays: number | null;
+  /** Closing the main window keeps Waft running in the tray (the Dock on macOS) instead of quitting. */
+  closeToTray: boolean;
   /** Absent until the user changes an AI reply choice; the built-in choices apply until then. */
   aiReply?: AiReplySettings | null;
 }

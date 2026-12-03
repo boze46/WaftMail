@@ -44,6 +44,7 @@ import {
 } from "@/lib/emailTranslator";
 import { latestReplyMessage } from "@/lib/reply";
 import { cn } from "@/lib/cn";
+import { withYearWhenOlder } from "@/lib/listTime";
 import { api } from "@/lib/tauri";
 import type { ThreadDetail } from "@/types/mail";
 
@@ -405,12 +406,12 @@ export function FlowView() {
                   </div>
                 </div>
                 <span className="text-[12px] text-[var(--waftmail-ink-3)] tabular-nums">
-                  {new Date(current.lastDate).toLocaleString(locale, {
+                  {new Date(current.lastDate).toLocaleString(locale, withYearWhenOlder(current.lastDate, {
                     month: "short",
                     day: "numeric",
                     hour: "2-digit",
                     minute: "2-digit",
-                  })}
+                  }))}
                 </span>
               </div>
 

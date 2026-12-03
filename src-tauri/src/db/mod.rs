@@ -116,6 +116,29 @@ pub(crate) const ACCOUNTS: &str = r#"
                 ORDER BY a.created_at ASC
                 "#;
 
+/// Only mail that arrived on or after `since_ms` is downloaded: the last `days` days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncWindow {
+    pub days: u32,
+    pub since_ms: i64,
+}
+
+impl SyncWindow {
+    pub fn new(days: u32, now_ms: i64) -> Option<Self> {
+        (days > 0).then(|| Self {
+            days,
+            since_ms: now_ms.saturating_sub(i64::from(days) * 86_400_000),
+        })
+    }
+
+    /// Whether mail with this arrival time is downloaded. Mail without a known arrival
+    /// time is, so nothing is silently left out.
+    pub fn includes(&self, arrived_ms: Option<i64>) -> bool {
+        arrived_ms.is_none_or(|ms| ms >= self.since_ms)
+    }
+}
+
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -1683,11 +1706,24 @@ impl Database {
         folder: Option<&str>,
         kind: &str,
     ) -> Result<std::collections::HashSet<String>, String> {
+        self.remote_ids_since(account, folder, kind, None)
+    }
+
+    /// `remote_ids`, limited to mail dated `since` (milliseconds) or later when given: what a
+    /// listing limited to a download range is expected to contain.
+    pub fn remote_ids_since(
+        &self,
+        account: &str,
+        folder: Option<&str>,
+        kind: &str,
+        since: Option<i64>,
+    ) -> Result<std::collections::HashSet<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt=conn.prepare("SELECT provider_msg_id FROM messages WHERE account_id=?1 AND (?2 IS NULL OR folder_id=?2)
-            AND instr(id,account_id || ':' || ?3 || ':')=1 AND provider_msg_id IS NOT NULL").map_err(|e|e.to_string())?;
+            AND instr(id,account_id || ':' || ?3 || ':')=1 AND provider_msg_id IS NOT NULL
+            AND (?4 IS NULL OR date>=?4)").map_err(|e|e.to_string())?;
         let rows = stmt
-            .query_map(params![account, folder, kind], |r| r.get(0))
+            .query_map(params![account, folder, kind, since], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<_>>()
             .map_err(|e| e.to_string())
@@ -2612,6 +2648,13 @@ impl Database {
             }
         }
         Ok(AppSettings::default())
+    }
+
+    /// The range of mail to download, from the saved settings. `None` downloads all mail.
+    pub fn sync_window(&self) -> Result<Option<SyncWindow>, String> {
+        Ok(self.get_settings()?.sync_window_days.and_then(|days| {
+            SyncWindow::new(days, Utc::now().timestamp_millis())
+        }))
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {

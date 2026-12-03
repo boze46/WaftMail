@@ -3040,3 +3040,137 @@ fn marking_a_folder_read_covers_unloaded_mail_and_undo_restores_only_what_was_un
     assert_eq!(unread("spam", None), 0);
     assert_eq!(unread("inbox", None), 156);
 }
+
+fn set_sync_window(db: &Database, days: Option<u32>) {
+    let mut settings = db.get_settings().unwrap();
+    settings.sync_window_days = days;
+    db.save_settings(&settings).unwrap();
+}
+
+#[tokio::test]
+async fn gmail_download_range_lists_recent_mail_and_a_longer_range_lists_again() {
+    const OLD_MS: i64 = 1_577_872_800_000; // 1 January 2020
+    let recent_ms = chrono::Utc::now().timestamp_millis() - 86_400_000;
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = requests.clone();
+    let history_gone = Arc::new(AtomicBool::new(false));
+    let gone = history_gone.clone();
+    let (base, srv) = server(move |path, _| {
+        log.lock().unwrap().push(path.to_owned());
+        let id = path.split('?').next().unwrap().rsplit('/').next().unwrap().to_owned();
+        if path == "/labels" {
+            (200, json!({"labels": []}))
+        } else if path.starts_with("/profile") {
+            (200, json!({"historyId": "7"}))
+        } else if path.starts_with("/history") {
+            if gone.load(Ordering::SeqCst) {
+                (404, json!({}))
+            } else {
+                (200, json!({"historyId": "7"}))
+            }
+        } else if path.starts_with("/messages?") {
+            // Gmail applies the range itself; without one it lists everything.
+            let ids: &[&str] = if path.contains("q=after") { &["new1", "new2"] } else { &["old1", "new1", "new2"] };
+            (200, json!({"messages": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}))
+        } else {
+            let date = if id.starts_with("old") { OLD_MS } else { recent_ms };
+            (200, json!({"id": id, "threadId": id, "labelIds": ["INBOX"], "internalDate": date.to_string(),
+                "payload": {"headers": [{"name": "Subject", "value": id}]}}))
+        }
+    })
+    .await;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let sync = || gmail::sync_gmail_at(&db, &a, "fixture-token", &base);
+    let listings = |requests: &Mutex<Vec<String>>| {
+        let seen: Vec<String> = requests.lock().unwrap().drain(..).filter(|p| p.starts_with("/messages?")).collect();
+        seen
+    };
+
+    set_sync_window(&db, Some(30));
+    assert_eq!(sync().await.unwrap(), 2);
+    let first = listings(&requests);
+    assert_eq!(first.len(), 1);
+    let since = first[0].split("q=after%3A").nth(1).unwrap().split('&').next().unwrap().parse::<i64>().unwrap();
+    let expected = (chrono::Utc::now().timestamp_millis() - 30 * 86_400_000) / 1000;
+    assert!((since - expected).abs() < 60, "{since} vs {expected}");
+    assert_eq!(db.remote_ids(&a, None, "gmail").unwrap().len(), 2);
+
+    // The same range follows the history and lists nothing again.
+    assert_eq!(sync().await.unwrap(), 0);
+    assert!(listings(&requests).is_empty());
+
+    // All mail: one new listing without a range brings in the older message.
+    set_sync_window(&db, None);
+    sync().await.unwrap();
+    let wider = listings(&requests);
+    assert_eq!(wider.len(), 1);
+    assert!(!wider[0].contains("q="));
+    assert_eq!(db.remote_ids(&a, None, "gmail").unwrap().len(), 3);
+
+    // Back to 30 days, then the history expires: the new listing is limited to the range,
+    // and the older message, which it does not include, is kept rather than removed.
+    set_sync_window(&db, Some(30));
+    assert_eq!(sync().await.unwrap(), 0);
+    assert!(listings(&requests).is_empty());
+    history_gone.store(true, Ordering::SeqCst);
+    sync().await.unwrap();
+    assert!(listings(&requests)[0].contains("q=after"));
+    assert_eq!(db.remote_ids(&a, None, "gmail").unwrap().len(), 3);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn outlook_download_range_filters_the_delta_and_a_longer_range_starts_a_new_one() {
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = requests.clone();
+    let (base, srv) = server(move |path, base| {
+        log.lock().unwrap().push(path.to_owned());
+        if path.contains("/messages/delta") {
+            let ids: &[&str] = if path.contains("$filter=") { &["new"] } else { &["old", "new"] };
+            let value: Vec<_> = ids.iter().map(|id| {
+                let received = if *id == "old" { "2020-01-01T10:00:00Z".to_owned() }
+                    else { (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339() };
+                json!({"id": id, "conversationId": id, "subject": id, "receivedDateTime": received,
+                    "body": {"contentType": "text", "content": "hello"}})
+            }).collect();
+            (200, json!({"value": value, "@odata.deltaLink": format!("{base}/done")}))
+        } else if path == "/done" {
+            (200, json!({"value": [], "@odata.deltaLink": format!("{base}/done")}))
+        } else {
+            (404, json!({}))
+        }
+    })
+    .await;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = format!("{a}:inbox");
+    let sync = || graph::sync_graph_folder(&db, &a, "fixture-token", "inbox", &folder, "inbox", &base);
+    let deltas = || -> Vec<String> {
+        requests.lock().unwrap().drain(..).filter(|p| p.contains("/messages/delta")).collect()
+    };
+
+    set_sync_window(&db, Some(30));
+    assert_eq!(sync().await.unwrap(), 1);
+    let first = deltas();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains("$filter=receivedDateTime+ge+"), "{}", first[0]);
+    assert!(db.get_message_for_security(&format!("{a}:graph:old")).unwrap().is_none());
+
+    // The saved delta link carries on; no new listing.
+    assert_eq!(sync().await.unwrap(), 0);
+    assert!(deltas().is_empty());
+
+    // All mail starts a new listing without the filter.
+    set_sync_window(&db, None);
+    assert_eq!(sync().await.unwrap(), 2);
+    assert!(!deltas()[0].contains("$filter="));
+    assert!(db.get_message_for_security(&format!("{a}:graph:old")).unwrap().is_some());
+
+    // A shorter range keeps following the existing link and keeps the older message.
+    set_sync_window(&db, Some(30));
+    assert_eq!(sync().await.unwrap(), 0);
+    assert!(deltas().is_empty());
+    assert!(db.get_message_for_security(&format!("{a}:graph:old")).unwrap().is_some());
+    srv.abort();
+}

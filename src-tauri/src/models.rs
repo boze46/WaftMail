@@ -506,6 +506,21 @@ pub struct AppSettings {
     /// choices keep following the interface language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_reply: Option<AiReplySettings>,
+    /// Only mail that arrived in this many most recent days is downloaded; `None` downloads
+    /// everything. Mail already downloaded stays when the range is made shorter.
+    #[serde(default)]
+    pub sync_window_days: Option<u32>,
+    /// Closing the main window keeps Waft running (in the notification area, or in the Dock
+    /// on macOS) instead of quitting.
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+}
+
+/// On by default where the app stays reachable after its window closes: the Dock on
+/// macOS, the notification area on Windows. Linux desktops do not all show tray icons, so
+/// there closing quits unless the user turns this on.
+pub fn default_close_to_tray() -> bool {
+    !cfg!(target_os = "linux")
 }
 
 /// One AI reply choice: a quick reply (what to say) or a tone (how to say it).
@@ -553,6 +568,8 @@ impl Default for AppSettings {
             confirm_before_trash: false,
             text_zoom: 1.0,
             ai_reply: None,
+            sync_window_days: None,
+            close_to_tray: default_close_to_tray(),
         }
     }
 }

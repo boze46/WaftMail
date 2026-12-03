@@ -1031,5 +1031,15 @@
   "开始补分拣": "Iniciar la clasificación",
   "请先启用决策模型和分拣功能": "Activa primero el modelo de decisión y una opción de clasificación",
   "未完整同步 {0} 个文件夹：{1}": "Sincronización incompleta en {0} carpetas: {1}",
-  "文件夹 {0} 有 {1} 封邮件待读取": "{0} tiene {1} mensajes pendientes de descargar"
+  "文件夹 {0} 有 {1} 封邮件待读取": "{0} tiene {1} mensajes pendientes de descargar",
+  "同步邮件范围": "Correo que se descarga",
+  "只下载这段时间内收到的邮件，已下载的邮件会保留": "Solo se descarga el correo recibido en este periodo. El correo ya descargado se conserva.",
+  "全部邮件": "Todo el correo",
+  "最近 30 天": "Últimos 30 días",
+  "最近 3 个月": "Últimos 3 meses",
+  "最近 1 年": "Último año",
+  "最近 {0} 天": "Últimos {0} días",
+  "关闭窗口后继续在后台收信": "Seguir recibiendo correo al cerrar la ventana",
+  "点击关闭按钮只隐藏窗口，点程序坞中的 Waft 图标即可重新打开": "El botón de cerrar solo oculta la ventana. Haz clic en Waft en el Dock para volver a abrirla.",
+  "点击关闭按钮时缩到系统托盘，在托盘图标上可重新打开或退出": "El botón de cerrar envía Waft a la bandeja del sistema. Usa el icono de la bandeja para volver a abrirlo o salir."
 }

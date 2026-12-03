@@ -160,6 +160,39 @@ public static class WaftWindowFrame {
             Test-WaftCaption $hwnd $expected ($image -replace '\.png$', '-caption.png')
         }
     }
+
+    # Closing the window keeps Waft running in the notification area, and launching it again
+    # brings the same window back instead of starting a second copy.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WaftTray {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
+    $app.Refresh()
+    $mainWindow = $app.MainWindowHandle
+    if ($mainWindow -eq [IntPtr]::Zero) { throw 'Could not find the Waft main window.' }
+    [void][WaftTray]::PostMessageW($mainWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    Start-Sleep -Seconds 3
+    $app.Refresh()
+    if ($app.HasExited) { throw 'Closing the window quit Waft instead of keeping it in the tray.' }
+    if ([WaftTray]::IsWindowVisible($mainWindow)) { throw 'The main window is still visible after it was closed.' }
+    Write-Host 'Closing the window hid it and kept Waft running in the tray.'
+    $second = Start-Process -FilePath $binary -PassThru
+    if (!$second.WaitForExit(30000)) {
+        $second.Kill()
+        throw 'A second launch kept running instead of handing over to the running Waft.'
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (![WaftTray]::IsWindowVisible($mainWindow) -and $timer.Elapsed.TotalSeconds -lt 15) {
+        Start-Sleep -Milliseconds 250
+    }
+    if (![WaftTray]::IsWindowVisible($mainWindow)) { throw 'A second launch did not bring the hidden window back.' }
+    $app.Refresh()
+    if ($app.HasExited) { throw 'The running Waft exited when it was launched again.' }
+    Write-Host 'Launching Waft again showed the running window; no second copy stayed open.'
 }
 finally {
     if ($null -ne $browserPolicy) {

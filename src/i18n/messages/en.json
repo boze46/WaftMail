@@ -1031,5 +1031,15 @@
   "开始补分拣": "Start sorting",
   "请先启用决策模型和分拣功能": "Enable the decision model and a sorting option first",
   "未完整同步 {0} 个文件夹：{1}": "Sync incomplete in {0} folders: {1}",
-  "文件夹 {0} 有 {1} 封邮件待读取": "{0} has {1} messages waiting to be fetched"
+  "文件夹 {0} 有 {1} 封邮件待读取": "{0} has {1} messages waiting to be fetched",
+  "同步邮件范围": "Mail to download",
+  "只下载这段时间内收到的邮件，已下载的邮件会保留": "Only mail received in this period is downloaded. Mail already downloaded is kept.",
+  "全部邮件": "All mail",
+  "最近 30 天": "Last 30 days",
+  "最近 3 个月": "Last 3 months",
+  "最近 1 年": "Last year",
+  "最近 {0} 天": "Last {0} days",
+  "关闭窗口后继续在后台收信": "Keep receiving mail after closing the window",
+  "点击关闭按钮只隐藏窗口，点程序坞中的 Waft 图标即可重新打开": "The close button only hides the window. Click Waft in the Dock to open it again.",
+  "点击关闭按钮时缩到系统托盘，在托盘图标上可重新打开或退出": "The close button sends Waft to the system tray. Use the tray icon to open it again or quit."
 }

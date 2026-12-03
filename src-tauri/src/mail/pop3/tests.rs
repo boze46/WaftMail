@@ -658,3 +658,91 @@ async fn twenty_thousand_known_messages_need_only_one_listing() {
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn set_window(db: &Database, days: Option<u32>) {
+    let mut settings = db.get_settings().unwrap();
+    settings.sync_window_days = days;
+    db.save_settings(&settings).unwrap();
+}
+
+#[tokio::test]
+async fn download_range_reads_headers_newest_first_and_stops_at_old_mail() {
+    let dir = crate::perf_tests::scratch();
+    let db = Database::open(&dir.join("range.sqlite")).unwrap();
+    let id = crate::perf_tests::add_account(&db, "range-pop3");
+    set_window(&db, Some(30));
+    // Twelve messages from 2020, then two from yesterday.
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc2822();
+    let date = |n: u32| if n > 12 { recent.clone() } else { format!("Wed, {n:02} Jan 2020 10:00:00 +0000") };
+    let header = |n: u32| format!("+OK\r\nDate: {}\r\nSubject: Mail {n}\r\n\r\n.\r\n", date(n));
+    let mail = |n: u32| format!(
+        "+OK\r\nDate: {}\r\nMessage-ID: <{n}@example.test>\r\nSubject: Mail {n}\r\n\r\nBody {n}\r\n.\r\n",
+        date(n)
+    );
+    let uidl = format!("+OK\r\n{}.\r\n", (1..=14).map(|n| format!("{n} mail-{n}\r\n")).collect::<String>());
+    let list = format!("+OK\r\n{}.\r\n", (1..=14).map(|n| format!("{n} 100\r\n")).collect::<String>());
+    let run = |dialogue: Vec<(String, String)>| {
+        let db = &db;
+        let id = &id;
+        let dir = &dir;
+        async move {
+            let steps: Vec<(&str, &str)> = dialogue.iter().map(|(c, r)| (c.as_str(), r.as_str())).collect();
+            scripted_sync(db, id, dir, &steps).await
+        }
+    };
+
+    // Headers are read from the newest down; after ten old ones in a row the rest are
+    // taken to be old too, and only the two recent messages are downloaded.
+    let mut first = vec![("UIDL".to_owned(), uidl.clone()), ("LIST".to_owned(), list.clone())];
+    for n in (3..=14).rev() {
+        first.push((format!("TOP {n} 0"), header(n)));
+    }
+    for n in [13, 14] {
+        first.push((format!("RETR {n}"), mail(n)));
+    }
+    first.push(("QUIT".to_owned(), "+OK\r\n".to_owned()));
+    assert_eq!(run(first).await.unwrap(), 2);
+    let downloaded = db.downloaded_pop3_uids(&id).unwrap();
+    assert_eq!(downloaded, ["mail-13", "mail-14"].map(String::from).into_iter().collect());
+
+    // The next sync remembers where the old mail starts and reads no headers at all.
+    let steady = vec![
+        ("UIDL".to_owned(), uidl.clone()),
+        ("LIST".to_owned(), list.clone()),
+        ("QUIT".to_owned(), "+OK\r\n".to_owned()),
+    ];
+    assert_eq!(run(steady).await.unwrap(), 0);
+
+    // A longer range (ten years) checks again and downloads the older mail.
+    set_window(&db, Some(3650));
+    let mut wider = vec![("UIDL".to_owned(), uidl.clone()), ("LIST".to_owned(), list.clone())];
+    for n in (1..=12).rev() {
+        wider.push((format!("TOP {n} 0"), header(n)));
+    }
+    for n in 1..=12 {
+        wider.push((format!("RETR {n}"), mail(n)));
+    }
+    wider.push(("QUIT".to_owned(), "+OK\r\n".to_owned()));
+    assert_eq!(run(wider).await.unwrap(), 12);
+    assert_eq!(db.downloaded_pop3_uids(&id).unwrap().len(), 14);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_server_without_top_downloads_everything_as_before() {
+    let dir = crate::perf_tests::scratch();
+    let db = Database::open(&dir.join("no-top.sqlite")).unwrap();
+    let id = crate::perf_tests::add_account(&db, "no-top-pop3");
+    set_window(&db, Some(30));
+    let dialogue = [
+        ("UIDL", "+OK\r\n1 old-one\r\n.\r\n"),
+        ("LIST", "+OK\r\n1 100\r\n.\r\n"),
+        ("TOP 1 0", "-ERR not supported\r\n"),
+        ("RETR 1", "+OK\r\nDate: Wed, 01 Jan 2020 10:00:00 +0000\r\nSubject: Old\r\n\r\nBody\r\n.\r\n"),
+        ("QUIT", "+OK\r\n"),
+    ];
+    assert_eq!(scripted_sync(&db, &id, &dir, &dialogue).await.unwrap(), 1);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}

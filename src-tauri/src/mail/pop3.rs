@@ -14,6 +14,12 @@ const DATA_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_METADATA_BYTES: usize = 24 * 1024 * 1024;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MESSAGE_LINE: usize = 1024 * 1024;
+const MAX_HEADER_BYTES: usize = 512 * 1024;
+/// Mail that has not been downloaded is checked newest first; after this many messages in a
+/// row from before the download range, everything older is taken to be outside it too.
+const OLD_MAIL_IN_A_ROW: usize = 10;
+/// Where the last check stopped: the range in days and the newest message found outside it.
+const RANGE_STOP_SCOPE: &str = "pop3_range_stop";
 const MISSING_UIDL: &str = "POP3 服务器未提供 UIDL，无法可靠地识别已收取邮件";
 const LOGIN_REJECTED: &str = "POP3 登录被拒绝，请检查密码或邮箱授权码";
 const SMTP_ON_POP3_PORT: &str = "这个端口提供的是 SMTP 发信服务，请填写 POP3 收信端口。";
@@ -204,6 +210,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         Ok(values)
     }
 
+    /// The header of message `number` (`TOP number 0`), or `None` if the server refused.
+    async fn header(&mut self, number: u32) -> Result<Option<Vec<u8>>, String> {
+        if !self.command(&format!("TOP {number} 0")).await? {
+            return Ok(None);
+        }
+        let mut header = Vec::new();
+        self.multiline(MAX_HEADER_BYTES, MAX_MESSAGE_LINE, |line| {
+            header.extend_from_slice(line);
+            Ok(())
+        })
+        .await?;
+        Ok(Some(header))
+    }
+
     async fn retrieve(&mut self, number: u32, bytes: usize) -> Result<Option<Vec<u8>>, String> {
         if !self.command(&format!("RETR {number}")).await? {
             return Ok(None);
@@ -361,8 +381,12 @@ async fn sync_session<S: AsyncRead + AsyncWrite + Unpin>(
         .await?;
     let mut ids: Vec<_> = ids.into_iter().collect();
     ids.sort_unstable_by_key(|(number, _)| *number);
-    let folder_id = format!("{account_id}:inbox");
     let parser = MessageParser::default();
+    if let Some(window) = db.sync_window()? {
+        let outside = outside_range(db, account_id, session, &parser, &ids, window).await?;
+        ids.retain(|(number, _)| !outside.contains(number));
+    }
+    let folder_id = format!("{account_id}:inbox");
     let mut issue = None;
     let mut stored = 0;
     for (number, uidl) in ids {
@@ -400,6 +424,55 @@ async fn sync_session<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let _ = session.command("QUIT").await;
     issue.map_or(Ok(stored), |detail| Err(detail.into()))
+}
+
+/// The numbers of messages, among `ids` (sorted by number, oldest first), that arrived
+/// before the download range. POP3 cannot search by date, so headers are read newest
+/// first until `OLD_MAIL_IN_A_ROW` messages in a row are older than the range. The newest
+/// of those is remembered, so the next sync stops there without reading more headers.
+async fn outside_range<S: AsyncRead + AsyncWrite + Unpin>(
+    db: &Database,
+    account_id: &str,
+    session: &mut Session<S>,
+    parser: &MessageParser,
+    ids: &[(u32, String)],
+    window: crate::db::SyncWindow,
+) -> Result<std::collections::HashSet<u32>, String> {
+    let days = window.days.to_string();
+    let saved = db.get_sync_cursor(account_id, RANGE_STOP_SCOPE)?;
+    let stop_at = saved
+        .as_deref()
+        .and_then(|saved| saved.split_once('|'))
+        .filter(|(saved_days, _)| *saved_days == days)
+        .map(|(_, uidl)| uidl.to_owned());
+    let mut outside = std::collections::HashSet::new();
+    let mut old_in_a_row = Vec::new();
+    for (index, (number, uidl)) in ids.iter().enumerate().rev() {
+        if stop_at.as_deref() == Some(uidl.as_str()) {
+            outside.extend(ids[..=index].iter().map(|(number, _)| *number));
+            return Ok(outside);
+        }
+        let Some(header) = session.header(*number).await? else {
+            // Without TOP the arrival dates are unknown; download as before.
+            tracing::warn!("POP3 server refused TOP; the download range is not applied");
+            return Ok(Default::default());
+        };
+        let arrived = parser
+            .parse_headers(&header)
+            .and_then(|message| message.date().map(|date| date.to_timestamp() * 1000));
+        if window.includes(arrived) {
+            old_in_a_row.clear();
+            continue;
+        }
+        outside.insert(*number);
+        old_in_a_row.push(uidl);
+        if old_in_a_row.len() >= OLD_MAIL_IN_A_ROW {
+            outside.extend(ids[..index].iter().map(|(number, _)| *number));
+            db.set_sync_cursor(account_id, RANGE_STOP_SCOPE, &format!("{days}|{}", old_in_a_row[0]))?;
+            return Ok(outside);
+        }
+    }
+    Ok(outside)
 }
 
 #[cfg(test)]

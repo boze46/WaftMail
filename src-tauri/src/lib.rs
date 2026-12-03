@@ -18,6 +18,7 @@ pub mod providers;
 mod reliability_tests;
 pub mod security;
 pub mod translate;
+mod tray;
 #[cfg(target_os = "windows")]
 mod windows_appearance;
 
@@ -122,19 +123,32 @@ pub fn run() {
         )
         .init();
 
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    let builder = tauri::Builder::default();
+    // A second launch (say from the Start menu while Waft sits in the tray) brings back the
+    // running window instead of opening the same mailbox twice. macOS does this itself.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        tray::show_main(app);
+    }));
+    let builder = builder.plugin(tauri_plugin_opener::init());
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
-    #[cfg(target_os = "windows")]
-    let builder = builder.on_window_event(|window, event| {
-        if let tauri::WindowEvent::ThemeChanged(theme) = event {
+    let builder = builder.on_window_event(|window, event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            if tray::hide_instead_of_closing(window) {
+                api.prevent_close();
+            }
+        }
+        #[cfg(target_os = "windows")]
+        tauri::WindowEvent::ThemeChanged(theme) => {
             if let Some(window) = window.get_webview_window(window.label()) {
                 windows_appearance::apply(&window, *theme);
             }
         }
+        _ => {}
     });
 
     let context = tauri::generate_context!();
@@ -260,6 +274,7 @@ pub fn run() {
             if let Ok(settings) = db.get_settings() {
                 apply_window_theme(app.handle(), &settings.theme);
             }
+            tray::create(app.handle(), &db.get_settings().map(|s| s.language).unwrap_or_default());
 
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -354,6 +369,15 @@ pub fn run() {
             commands::export_message_eml,
             commands::get_message_raw_source,
         ])
-        .run(context)
-        .expect("error while running Waft");
+        .build(context)
+        .expect("error while running Waft")
+        .run(|app, event| {
+            // macOS: clicking the Dock icon while the window is hidden brings it back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                tray::show_main(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
