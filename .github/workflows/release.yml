@@ -158,7 +158,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev patchelf xdg-utils xvfb xauth xdotool
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev patchelf xdg-utils xvfb xauth xdotool webkit2gtk-driver
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Configure the signed updater artifacts
@@ -249,7 +249,14 @@ jobs:
         run: pnpm tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage --ci -- --locked
       - name: Verify installation and startup on Linux
         if: runner.os == 'Linux'
-        run: bash .github/scripts/smoke-linux-installers.sh src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+        run: bash .github/scripts/smoke-linux-installers.sh src-tauri/target/x86_64-unknown-linux-gnu/release/bundle "$RUNNER_TEMP/waft-linux-appearance"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux' && (success() || failure())
+        with:
+          name: linux-x64-release-appearance
+          path: ${{ runner.temp }}/waft-linux-appearance/*.png
+          if-no-files-found: ignore
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}

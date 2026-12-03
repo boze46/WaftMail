@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
 
 const [port, theme, widthArg, language, screenshot] = process.argv.slice(2);
 const width = Number(widthArg);
@@ -171,8 +172,9 @@ try {
   assertAppearance(await evaluate(inspect));
 
   // Use the real inbox row to open a mail, including the narrow reader route.
-  await evaluate("document.querySelector(" + JSON.stringify(listRow) + ").click(); true");
   const narrow = width === 740;
+  const wide = narrow && theme === "dark";
+  await evaluate("document.querySelector(" + JSON.stringify(listRow) + ").click(); true");
   const opened = await waitFor(() => evaluate(inspect), (state) =>
     state.opened && state.schemes.length === 2 && (state.names.includes("list") !== narrow)
       && !state.overlaps && !state.clipped,
@@ -184,6 +186,10 @@ try {
     writeFileSync(path, Buffer.from(result.data, "base64"));
   };
   await capture(screenshot);
+  if (wide) {
+    await waitFor(() => evaluate(inspectWideMail), wideMailIsReadable, "Read the last column and dark text of a wide message");
+    await capture(screenshot.replace(/\.png$/, "-last-column.png"));
+  }
   if (narrow) {
     const shortcut = { key: "k", code: "KeyK", windowsVirtualKeyCode: 75, modifiers: 2 };
     await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...shortcut });

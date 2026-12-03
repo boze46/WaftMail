@@ -136,10 +136,15 @@ public static class WaftWindowFrame {
             @{ Theme = 'light'; Width = 1280; Language = 'en' },
             @{ Theme = 'dark'; Width = 1280; Language = 'en' },
             @{ Theme = 'light'; Width = 964; Language = 'es' },
+            @{ Theme = 'light'; Width = 740; Language = 'zh-CN' },
             @{ Theme = 'dark'; Width = 740; Language = 'fr' }
         )
         foreach ($case in $cases) {
             $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width)-$($case.Language).png"
+            if ($case.Theme -eq 'dark' -and $case.Width -eq 740) {
+                python (Join-Path $PSScriptRoot 'seed-wide-reader.py') $database
+                if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the wide demo message.' }
+            }
             node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."

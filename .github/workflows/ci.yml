@@ -48,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring xdg-utils xvfb xauth xdotool webkit2gtk-driver
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - name: Install frontend dependencies
@@ -82,6 +82,12 @@ jobs:
       - name: Build a Windows test installer
         if: runner.os == 'Windows'
         run: pnpm tauri build --debug --target x86_64-pc-windows-msvc --bundles nsis --ci --no-sign -- --locked
+      - name: Build and check the Linux DEB and WebKitGTK appearance
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pnpm tauri build --debug --target x86_64-unknown-linux-gnu --bundles deb --ci -- --locked
+          bash .github/scripts/smoke-linux-installers.sh src-tauri/target/x86_64-unknown-linux-gnu/debug/bundle "$RUNNER_TEMP/waft-linux-appearance" --deb-only
       - name: Install, launch and uninstall on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -98,6 +104,13 @@ jobs:
         with:
           name: windows-x64-appearance
           path: ${{ runner.temp }}/waft-windows-appearance/*.png
+          if-no-files-found: ignore
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux' && (success() || failure())
+        with:
+          name: linux-x64-appearance
+          path: ${{ runner.temp }}/waft-linux-appearance/*.png
           if-no-files-found: ignore
           retention-days: 1
 
