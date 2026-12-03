@@ -28,6 +28,8 @@ async function request(method, route, data) {
     headers: { "Content-Type": "application/json" },
     body: data === undefined ? undefined : JSON.stringify(data),
     signal: AbortSignal.timeout(45_000),
+  }).catch((error) => {
+    throw new Error(method + " " + route + ": " + error.message, { cause: error });
   });
   const { value } = await response.json();
   if (!response.ok || value?.error) throw new Error(method + " " + route + ": " + JSON.stringify(value));
@@ -62,6 +64,9 @@ const inspect = String.raw`(() => {
   return {
     width: innerWidth, dark: document.documentElement.classList.contains("dark"),
     language: document.documentElement.lang, list: !!document.querySelector('[data-tour=list]'),
+    platform: document.documentElement.dataset.windowPlatform,
+    sidebar: document.querySelector('[data-tour=sidebar]')?.getBoundingClientRect().width > 0
+      ? getComputedStyle(document.querySelector('[data-tour=sidebar]')).backgroundColor : null,
     subjectClipped: !!header && header.scrollWidth > header.clientWidth + 2,
     readable: !!active?.textContent.trim(),
     toolbarFits: !!bounds && [...toolbar.querySelectorAll("button")].every((button) => {
@@ -80,11 +85,14 @@ async function capture(filename) {
 try {
   await waitFor(() => request("GET", "/status"), (value) => value?.ready, "Start the loopback WebKitGTK driver");
   const session = await request("POST", "/session", {
-    capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary, args: [] } } },
+    capabilities: { alwaysMatch: { pageLoadStrategy: "none", "webkitgtk:browserOptions": { binary, args: [] } } },
   });
   assert.ok(session.sessionId, "Open a session in the installed Waft executable.");
   route = "/session/" + session.sessionId;
   await waitFor(() => evaluate("!!window.__TAURI_INTERNALS__?.invoke"), Boolean, "Start the native Waft WebView");
+  const windowId = await waitFor(() => execFileSync("xdotool", ["search", "--onlyvisible", "--name", "^Waft$"], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+  }).trim(), (value) => /^\d+$/.test(value), "Locate the native Waft window");
 
   for (const [theme, width, height, language] of [
     ["light", 1280, 820, "en"],
@@ -92,7 +100,7 @@ try {
     ["light", 740, 560, "zh-CN"],
     ["dark", 740, 560, "fr"],
   ]) {
-    await command("POST", "/window/rect", { width, height });
+    execFileSync("xdotool", ["windowsize", windowId, String(width), String(height)]);
     const wide = width === 740 && theme === "dark";
     if (wide) {
       execFileSync("python3", [
@@ -111,10 +119,11 @@ try {
     })()`);
     await command("POST", "/refresh", {});
     await waitFor(() => evaluate(inspect), (view) => view.language === language && view.dark === (theme === "dark")
+      && view.platform === "linux" && view.sidebar?.startsWith("rgb(")
       && Math.abs(view.width - width) <= 24 && view.list && !view.subjectClipped,
     "Lay out the installed inbox at " + width + "px in " + language);
     await waitFor(() => evaluate("!!document.querySelector(" + JSON.stringify(inboxRow) + ")"), Boolean, "Load the synthetic inbox");
-    await evaluate("document.fonts.ready.then(() => true)");
+    await waitFor(() => evaluate("document.fonts.status"), (status) => status === "loaded", "Load the interface fonts");
     const prefix = [theme, width, language].join("-");
     await capture(prefix + "-inbox.png");
 

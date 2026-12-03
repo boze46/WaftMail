@@ -138,7 +138,7 @@ pub fn run() {
     });
 
     let context = tauri::generate_context!();
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     let context = {
         let mut context = context;
         for window in &mut context.config_mut().app.windows {

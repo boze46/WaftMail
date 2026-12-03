@@ -60,6 +60,11 @@
         "applicationFolderPosition": { "x": 495, "y": 210 }
       }
     },
+    "linux": {
+      "deb": {
+        "recommends": ["fonts-noto-cjk"]
+      }
+    },
     "windows": {
       "nsis": {
         "languages": ["English", "SimpChinese", "TradChinese", "Japanese", "French", "Spanish"],

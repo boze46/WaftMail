@@ -61,7 +61,7 @@ exit 1
 BASH
 }
 
-sudo apt-get install -y "$deb"
+sudo apt-get install -y --install-recommends "$deb"
 installed=true
 binary="$(dpkg-query -L "$package" | grep -E '^/usr/bin/[^/]+$')"
 test -x "$binary"
@@ -70,7 +70,7 @@ if [[ -n "$visual_dir" ]]; then
   mkdir -p "$visual_dir"
   XDG_CONFIG_HOME="$test_dir/deb/config" XDG_DATA_HOME="$test_dir/deb/data" XDG_CACHE_HOME="$test_dir/deb/cache" \
     GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" \
+    xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- \
     node "$(dirname "$0")/check-linux-window.mjs" "$binary" "$(realpath "$visual_dir")"
 fi
 sudo dpkg --remove "$package"

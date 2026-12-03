@@ -10,6 +10,9 @@ import { applyWindowsAppearance } from "@/lib/windowsAppearance";
 import "./styles/index.css";
 
 applyWindowsAppearance(document.documentElement, navigator.platform);
+if (/^Linux/i.test(navigator.platform)) {
+  document.documentElement.dataset.windowPlatform = "linux";
+}
 
 interface ErrorBoundaryState {
   error: Error | null;
