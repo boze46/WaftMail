@@ -53,7 +53,6 @@ async function waitFor(read, accepts, description) {
 
 let route;
 let windowId;
-let lastScreenshot;
 const command = (method, endpoint, body) => request(method, route + endpoint, body);
 const evaluate = (code) => command("POST", "/execute/sync", { script: "return " + code, args: [] });
 const inboxRow = '[data-tour="list"] [role="button"]';
@@ -89,13 +88,12 @@ async function capture(filename) {
   let previous;
   await waitFor(() => {
     const png = snapshot(filename);
-    if (png.length <= 4_096 || png.subarray(1, 4).toString() !== "PNG" || lastScreenshot?.equals(png)) {
+    if (png.length <= 4_096 || png.subarray(1, 4).toString() !== "PNG") {
       previous = undefined;
       return false;
     }
     const settled = previous?.equals(png);
     previous = png;
-    if (settled) lastScreenshot = png;
     return settled;
   }, Boolean, "Render the native window for " + filename);
 }
