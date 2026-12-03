@@ -15,6 +15,12 @@ export async function checkInstalledLabels({ evaluate, waitFor, reload, capture,
   const customRow = selector("custom");
   const systemRow = selector("system");
   const title = '[data-tour="list"] h1';
+  const reloadApp = async () => {
+    const previousPage = await read("performance.timeOrigin");
+    await reload();
+    await until("performance.timeOrigin !== " + JSON.stringify(previousPage)
+      + " && !!window.__TAURI_INTERNALS__?.invoke", "Wait for the new Waft document after reloading");
+  };
   const openMenu = async (css) => {
     await read(`(() => {
       const row = document.querySelector(${JSON.stringify(css)});
@@ -53,7 +59,7 @@ export async function checkInstalledLabels({ evaluate, waitFor, reload, capture,
 
   seed("prepare");
   try {
-    await reload();
+    await reloadApp();
     await until(exists(customRow) + " && " + exists(systemRow), "Load editable and system labels");
     const truncate = await read(`(() => {
       const row = document.querySelector(${JSON.stringify(customRow)});
@@ -118,7 +124,7 @@ export async function checkInstalledLabels({ evaluate, waitFor, reload, capture,
     console.log("Installed label menu, rename and deletion dialogs, persisted hide/restore and catalog refresh passed.");
   } finally {
     seed("restore");
-    await reload();
+    await reloadApp();
     await openInbox();
   }
 }
