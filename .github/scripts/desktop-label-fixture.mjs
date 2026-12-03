@@ -61,6 +61,13 @@ export async function checkInstalledLabels({ evaluate, waitFor, reload, capture,
   try {
     await reloadApp();
     await until(exists(customRow) + " && " + exists(systemRow), "Load editable and system labels");
+    const footer = await read(`(() => {
+      const label = document.querySelector('[data-tour="sidebar"] [data-tour="add-account"] span');
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      return { lines: text.getClientRects().length, clipped: label.scrollWidth > label.clientWidth + 2 };
+    })()`);
+    assert.deepEqual(footer, { lines: 1, clipped: false }, "Keep the localized add-account button on one line.");
     const truncate = await read(`(() => {
       const row = document.querySelector(${JSON.stringify(customRow)});
       const text = row.querySelector(".truncate");

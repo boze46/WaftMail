@@ -592,12 +592,12 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
               type="button"
               data-tour="add-account"
               onClick={() => setAddAccountOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default"
+              className="flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)] press-scale cursor-default"
             >
-              <Plus className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)]" />
-              <span>{uiText("添加邮箱")}</span>
+              <Plus className="w-3.5 h-3.5 shrink-0 text-[var(--waftmail-ink-3)]" />
+              <span className="truncate">{uiText("添加邮箱")}</span>
             </button>
-            <div className="flex items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0.5">
               <PressButton size="icon" tooltip={uiText("切换主题")} onClick={cycleTheme}>
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.span
