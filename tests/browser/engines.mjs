@@ -170,7 +170,7 @@ export async function launchChromium(executable) {
         socket.send(JSON.stringify({ id, method, params }));
       });
 
-    const session = {
+    const session = { raw: send,
       async evaluate(expression) {
         const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true });
         if (exceptionDetails) {
