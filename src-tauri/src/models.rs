@@ -124,11 +124,28 @@ pub struct ServerConfig {
     pub imap_host: String,
     pub imap_port: u16,
     pub imap_tls: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pop3: Option<Pop3Config>,
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_tls: String,
     pub needs_imap_id: bool,
     pub oauth_client_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pop3Config {
+    pub host: String,
+    pub port: u16,
+    pub security: Pop3Security,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pop3Security {
+    Tls,
+    StartTls,
 }
 
 impl ServerConfig {
@@ -571,6 +588,7 @@ pub struct AutoconfigResult {
     pub pop3_only: bool,
     pub pop3_host: Option<String>,
     pub pop3_port: Option<u16>,
+    pub pop3_security: Option<Pop3Security>,
     /// The sign-in option whose servers these are, when there is one.
     pub provider: Option<ProviderKind>,
     /// The server expects the client to identify itself with the IMAP ID command.

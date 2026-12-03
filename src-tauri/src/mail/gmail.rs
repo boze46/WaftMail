@@ -825,7 +825,7 @@ fn parse_mailbox_list(raw: &str) -> Vec<Participant> {
     // The header-field parser commits the last mailbox at the end-of-header newline.
     let field = format!("{raw}\n");
     let value = mail_parser::parsers::MessageStream::new(field.as_bytes()).parse_address();
-    super::imap::collect_participants(value.as_address())
+    super::mime::collect_participants(value.as_address())
 }
 
 #[cfg(test)]

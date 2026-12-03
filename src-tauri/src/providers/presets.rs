@@ -251,7 +251,7 @@ pub fn all_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             id: ProviderKind::CustomImap,
-            name: "自定义 IMAP / SMTP".into(),
+            name: "自定义邮箱".into(),
             category: "custom".into(),
             auth_method: AuthMethod::Password,
             oauth_configured: false,

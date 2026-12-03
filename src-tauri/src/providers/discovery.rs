@@ -14,7 +14,7 @@
 //! `imap.` alias for a hosted service, say), those names are tried in its place.
 //! Detection never logs in.
 
-use crate::models::{AutoconfigResult, ProviderKind};
+use crate::models::{AutoconfigResult, Pop3Security, ProviderKind};
 use crate::providers::presets::{all_presets, match_known_domain};
 use futures::future::join_all;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -362,6 +362,10 @@ pub(crate) async fn discover(email: &str) -> (AutoconfigResult, Evidence) {
             }
             result.smtp_verified = smtp_verified;
             result.pop3_only = true;
+            result.pop3_security = Some(match pop3_server.endpoint.security {
+                Security::Tls => Pop3Security::Tls,
+                Security::StartTls => Pop3Security::StartTls,
+            });
             result.pop3_host = Some(pop3_server.endpoint.host);
             result.pop3_port = Some(pop3_server.endpoint.port);
             return (result, evidence);
@@ -1458,7 +1462,7 @@ pub(crate) fn greets_as(protocol: Protocol, line: &str) -> bool {
     let line = line.trim_start().to_ascii_uppercase();
     match protocol {
         Protocol::Imap => line.starts_with("* OK") || line.starts_with("* PREAUTH"),
-        Protocol::Pop3 => line.starts_with("+OK"),
+        Protocol::Pop3 => line.split_ascii_whitespace().next() == Some("+OK"),
         Protocol::Smtp => line.starts_with("220"),
     }
 }
@@ -1848,6 +1852,7 @@ mod tests {
         assert!(!greets_as(Protocol::Imap, "+OK POP3 ready\r\n"));
         assert!(greets_as(Protocol::Pop3, "+OK POP3 ready\r\n"));
         assert!(!greets_as(Protocol::Pop3, "* OK IMAP4 ready\r\n"));
+        assert!(!greets_as(Protocol::Pop3, "+OKAY not a POP3 status\r\n"));
     }
 
     #[test]
@@ -1891,6 +1896,17 @@ mod tests {
         // An IMAP server without STARTTLS answers, but cannot be used.
         let imap = serve_once(b"* OK IMAP4 ready\r\n").await;
         assert_eq!(probe(Protocol::Imap, &Endpoint::new("localhost", imap, Security::StartTls)).await, Outcome::Greets);
+    }
+
+    #[tokio::test]
+    async fn discovery_keeps_pop3_and_smtp_endpoints_separate() {
+        let smtp = serve_once(b"220 fixture.example.test ESMTP ready\r\n").await;
+        let smtp = Endpoint::new("localhost", smtp, Security::StartTls);
+        assert_eq!(probe(Protocol::Pop3, &smtp).await, Outcome::Silent);
+
+        let pop3 = serve_once(b"+OK POP3 ready\r\n").await;
+        let pop3 = Endpoint::new("localhost", pop3, Security::StartTls);
+        assert_eq!(probe(Protocol::Smtp, &pop3).await, Outcome::Silent);
     }
 
     #[tokio::test]

@@ -6,28 +6,32 @@ import { AddAccountModal } from "@/components/AddAccountModal";
 import { ComposeWindowRoot } from "@/components/ComposeWindow";
 import { SnoozePopover } from "@/components/SnoozePopover";
 import { applyUiLanguage } from "@/i18n";
+import type { UiLanguage } from "@/i18n/languages";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { ProviderPreset } from "@/types/mail";
 
 const account = { id: "demo", displayName: "Example", email: "sender@example.test", provider: "demo" };
-const preset = { id: "customImap", name: "自定义 IMAP / SMTP", authMethod: "password",
+const preset = { id: "customImap", name: "自定义邮箱", authMethod: "password",
   imapHost: "imap.example.test", imapPort: 993, smtpHost: "smtp.example.test", smtpPort: 465,
   imapTls: true, smtpTls: "tls", accentColor: "#2563eb" } as ProviderPreset;
 const draft = { accountId: "demo", mode: "new", to: [], cc: [], bcc: [], subject: "", htmlBody: "<p>请查阅附件。</p>", attachments: [] };
 let root: Root | undefined;
 const sent: unknown[] = [];
 const reminders: number[] = [];
+const accountRequests: { command: string; args: unknown }[] = [];
 export const deliveries = () => sent;
 export const pickedTimes = () => reminders;
+export const accountsSubmitted = () => accountRequests;
 
-export function open(view: "compose" | "snooze" | "account") {
+export function open(view: "compose" | "snooze" | "account", language: UiLanguage = "zh-CN") {
   root?.unmount();
   sent.length = reminders.length = 0;
-  applyUiLanguage("zh-CN");
+  accountRequests.length = 0;
+  applyUiLanguage(language);
   mockWindows(view === "compose" ? "compose-fixture" : "main");
   mockIPC(async (command, args) => {
     switch (command) {
-      case "get_settings": return { ...useWaftmailStore.getState().settings, language: "zh-CN" };
+      case "get_settings": return { ...useWaftmailStore.getState().settings, language };
       case "list_accounts": return [account];
       case "compose_window_draft": return draft;
       case "suggest_contacts": {
@@ -37,7 +41,35 @@ export function open(view: "compose" | "snooze" | "account") {
         return [1, 2].map(n => ({ name: "林", email: address + n + "@example.test", score: 3 - n }));
       }
       case "queue_delivery": sent.push((args as { req: unknown }).req); return "demo-id";
-      case "test_imap_connection": return { ok: false, message: "Fixture timeout" };
+      case "discover_email_autoconfig": {
+        const { email } = args as { email: string };
+        if (email.endsWith("@imap-only.example.test")) {
+          return {
+            found: true, imapHost: "imap.imap-only.example.test", imapPort: 993, imapTls: true,
+            smtpHost: "smtp.imap-only.example.test", smtpPort: 465, smtpTls: "tls",
+            imapVerified: true, smtpVerified: true, needsImapId: false,
+          };
+        }
+        return {
+          found: false, imapHost: "", imapPort: 0, imapTls: false,
+          smtpHost: "smtp.example.test", smtpPort: 465, smtpTls: "tls",
+          imapVerified: false, smtpVerified: true, needsImapId: false,
+          pop3Only: true, pop3Host: "pop.example.test", pop3Port: 110, pop3Security: "starttls",
+        };
+      }
+      case "test_imap_connection": {
+        accountRequests.push({ command, args });
+        const { serverConfig } = args as { serverConfig: { pop3?: { port: number } } };
+        if (serverConfig.pop3?.port === 465) {
+          return { ok: false, message: "这个端口提供的是 SMTP 发信服务，请填写 POP3 收信端口。" };
+        }
+        return serverConfig.pop3
+          ? { ok: true, message: "Fixture POP3 passed" }
+          : { ok: false, message: "Fixture timeout" };
+      }
+      case "add_password_account": accountRequests.push({ command, args }); return account;
+      case "list_folders":
+      case "list_threads": return [];
       default: return null;
     }
   }, { shouldMockEvents: true });
@@ -56,6 +88,11 @@ export function type(selector: string, value: string) {
   node.focus();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(node, value);
   node.dispatchEvent(new Event("input", { bubbles: true }));
+}
+export function select(selector: string, value: string) {
+  const node = document.querySelector<HTMLSelectElement>(selector)!;
+  node.value = value;
+  node.dispatchEvent(new Event("change", { bubbles: true }));
 }
 export function key(selector: string, key: string, composing = false) {
   document.querySelector(selector)!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing: composing }));

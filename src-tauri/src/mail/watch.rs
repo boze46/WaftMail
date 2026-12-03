@@ -140,6 +140,7 @@ pub(crate) async fn watch_account(db: &Database, account_id: &str, wake: &tokio:
         );
         if account.provider == ProviderKind::Demo
             || api_account
+            || account.server_config.pop3.is_some()
             || account.auth_method != AuthMethod::Password
             || account.needs_reauth
         {

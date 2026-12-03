@@ -1,6 +1,6 @@
 use crate::credentials::load_secret;
 use crate::db::{Database, MutationOpPayload};
-use crate::mail::{gmail, graph, imap, oauth, smtp};
+use crate::mail::{gmail, graph, imap, oauth, pop3, smtp};
 use crate::models::{
     Account, AuthMethod, ComposeRequest, ProviderKind, SendOutcome, SendResponse,
     SyncStatusPayload,
@@ -73,7 +73,9 @@ fn send_status(
 /// A server that refused the saved password keeps refusing it. Background sync stops trying
 /// (repeated failed logins can get a mailbox locked) and the window asks for a new password.
 pub(crate) fn note_rejected_password(db: &Database, account: &Account, error: &str) {
-    if account.auth_method == AuthMethod::Password && imap::login_rejected(error) {
+    if account.auth_method == AuthMethod::Password
+        && (imap::login_rejected(error) || pop3::login_rejected(error))
+    {
         if let Err(e) = db.set_account_reauth(&account.id, true) {
             tracing::warn!("无法记录账号需要更新密码: {e}");
         }
@@ -444,8 +446,8 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
     let db = &changes;
     let round_started = std::time::Instant::now();
     let work = tokio::time::timeout(std::time::Duration::from_secs(3600), async {
-        // 1. Drain pending_ops first (refresh OAuth token if needed)
         let mut secret = load_secret(account_id)?;
+        // 1. Drain pending_ops first (refresh OAuth token if needed)
         if account.auth_method == AuthMethod::Oauth {
             oauth::ensure_fresh_access_token(db, account_id, &account.provider, &mut secret)
                 .await?;
@@ -453,12 +455,15 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         // IMAP: the connection that pushes local changes is kept for the pull below.
         let mut session = None;
         let written = drain_pending_ops(db, &account, &secret, &mut session).await;
-
         let attachments_dir = app
             .path()
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join("attachments");
+        if let Some(config) = &account.server_config.pop3 {
+            let password = secret.password.as_deref().ok_or("钥匙串中未找到密码")?;
+            return pop3::sync_account(db, account_id, config, &account.email, password, &attachments_dir).await;
+        }
 
         // 2. Pull remote changes
         let pulled = match (&account.provider, &account.auth_method) {
@@ -566,6 +571,9 @@ async fn drain_pending_ops(
     secret: &crate::credentials::AccountSecret,
     session: &mut Option<imap::ImapSession>,
 ) -> Result<(), String> {
+    if account.server_config.pop3.is_some() {
+        return Ok(());
+    }
     let mut first_error = None;
     let mut moves = imap::ImapMoveContext::default();
     // The queue hands out 20 operations at a time; keep going while it stays full.

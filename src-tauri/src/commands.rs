@@ -5,7 +5,7 @@ use crate::credentials::{
     save_translation_api_key, AccountSecret,
 };
 use crate::db::{Database, UpsertMessageInput};
-use crate::mail::{gmail, graph, imap, oauth, smtp, sync};
+use crate::mail::{gmail, graph, imap, oauth, pop3, smtp, sync};
 use crate::models::{
     Account, AddPasswordAccountRequest, AiConfig, AiPolishRequest, AiPolishResponse,
     AiReplyRequest, AiReplyResponse, AiTestResult, AppSettings, AuthMethod, AutoconfigResult,
@@ -64,9 +64,11 @@ async fn check_password_connection(
 ) -> TestConnectionResult {
     let configuration_error = if server_config.smtp_host.trim().is_empty() || server_config.smtp_port == 0 {
         Some("请填写有效的 SMTP 发信服务器和端口")
-    } else if server_config.imap_port == 0 {
+    } else if server_config.pop3.is_none() && server_config.imap_port == 0 {
         Some("请填写有效的 IMAP 收信端口")
-    } else if server_config.imap_host.trim().eq_ignore_ascii_case("outlook.office365.com") {
+    } else if server_config.pop3.is_none()
+        && server_config.imap_host.trim().eq_ignore_ascii_case("outlook.office365.com")
+    {
         Some("这个 Outlook 服务器需要 Microsoft 浏览器授权，请选择 Outlook 账号连接")
     } else {
         None
@@ -74,20 +76,35 @@ async fn check_password_connection(
     if let Some(message) = configuration_error {
         return TestConnectionResult { ok: false, message: message.into(), capabilities: vec![] };
     }
-    let imap_res = imap::test_imap_connection(server_config, email, password).await;
-    if !imap_res.ok {
-        return imap_res;
+    let (protocol, incoming) = if let Some(config) = &server_config.pop3 {
+        let result = pop3::test_connection(config, email, password).await;
+        (
+            "POP3",
+            match result {
+                Ok(()) => TestConnectionResult {
+                    ok: true,
+                    message: "POP3 登录与 UIDL 验证通过".into(),
+                    capabilities: vec!["UIDL".into()],
+                },
+                Err(message) => TestConnectionResult { ok: false, message, capabilities: vec![] },
+            },
+        )
+    } else {
+        ("IMAP", imap::test_imap_connection(server_config, email, password).await)
+    };
+    if !incoming.ok {
+        return incoming;
     }
     match smtp::test_smtp_connection(server_config, email, password).await {
         Ok(smtp_msg) => TestConnectionResult {
             ok: true,
-            message: format!("收发验证均通过（{} · {smtp_msg}）", imap_res.message),
-            capabilities: imap_res.capabilities,
+            message: format!("收发验证均通过（{} · {smtp_msg}）", incoming.message),
+            capabilities: incoming.capabilities,
         },
         Err(smtp_err) => TestConnectionResult {
             ok: false,
-            message: format!("IMAP 已通过，但 {smtp_err}"),
-            capabilities: imap_res.capabilities,
+            message: format!("{protocol} 已通过，但 {smtp_err}"),
+            capabilities: incoming.capabilities,
         },
     }
 }
@@ -1280,6 +1297,9 @@ async fn resolve_attachment_file(
     if account.provider == ProviderKind::Demo {
         return Err("演示邮箱的示例附件仅包含元数据，连接真实邮箱后可打开或下载原文件".into());
     }
+    if account.server_config.pop3.is_some() {
+        return Err("POP3 附件的本地副本不可用".into());
+    }
 
     let mut secret = load_secret(&account_id)?;
     let provider_attachment = att
@@ -1696,6 +1716,36 @@ pub fn export_message_eml(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn account_validation_names_an_smtp_service_in_the_pop3_field() {
+        use crate::models::{Pop3Config, Pop3Security};
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = ServerConfig {
+            pop3: Some(Pop3Config { host: "127.0.0.1".into(), port, security: Pop3Security::StartTls }),
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: port,
+            smtp_tls: "starttls".into(),
+            ..Default::default()
+        };
+        let fixture = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"220 fixture.example.test SMTP service ready\r\n").await.unwrap();
+            let mut byte = [0; 1];
+            assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+            assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        };
+        let check = test_imap_connection(config, "fixture@example.invalid".into(), "fixture".into());
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(check, fixture) })
+            .await.unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.message, "这个端口提供的是 SMTP 发信服务，请填写 POP3 收信端口。");
+    }
 
     #[tokio::test]
     async fn password_connection_requires_a_smtp_configuration_before_any_network_request() {

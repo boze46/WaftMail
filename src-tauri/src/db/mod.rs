@@ -14,12 +14,14 @@ use crate::providers::presets::capabilities_for;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub const SPAM_UNDO_MS: i64 = 8000;
+const LOCAL_ONLY_ACCOUNT: &str = "(a.provider = 'demo' OR CASE WHEN json_valid(a.server_config_json)
+    THEN json_type(a.server_config_json, '$.pop3') IS 'object' ELSE 0 END)";
 
 #[derive(Debug, Clone)]
 pub struct UpsertMessageInput {
@@ -883,6 +885,34 @@ impl Database {
         conn.commit().map_err(|e| e.to_string())?;
         self.record_sync_threads(std::iter::once(&thread).chain(previous_thread.as_ref()));
         Ok(thread)
+    }
+
+    pub(crate) fn downloaded_pop3_uids(&self, account_id: &str) -> Result<HashSet<String>, String> {
+        let conn = self.read.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare_cached("SELECT uidl FROM pop3_downloads WHERE account_id=?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([account_id], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn store_pop3_message(&self, uidl: &str, input: UpsertMessageInput) -> Result<bool, String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
+        // The receipt survives local deletion, and rolls back if storing the message fails.
+        if tx.execute(
+            "INSERT INTO pop3_downloads (account_id, uidl) VALUES (?1, ?2)
+             ON CONFLICT(account_id, uidl) DO NOTHING",
+            params![input.account_id, uidl],
+        ).map_err(|e| e.to_string())? == 0 {
+            return Ok(false);
+        }
+        let (thread, previous_thread) = Self::write_message(&tx, input)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        self.record_sync_threads(std::iter::once(&thread).chain(previous_thread.as_ref()));
+        Ok(true)
     }
 
     fn write_message(
@@ -1971,22 +2001,25 @@ impl Database {
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut ops = Vec::new();
         let mut threads = BTreeSet::new();
+        let lookup = format!(
+            "SELECT m.thread_id, m.account_id, {LOCAL_ONLY_ACCOUNT} FROM messages m
+             JOIN accounts a ON a.id=m.account_id WHERE m.id=?1 AND m.is_unread=0"
+        );
         for id in message_ids {
-            let found: Option<(String, String, String)> = tx
+            let found: Option<(String, String, bool)> = tx
                 .query_row(
-                    "SELECT m.thread_id, m.account_id, a.provider FROM messages m
-                     JOIN accounts a ON a.id=m.account_id WHERE m.id=?1 AND m.is_unread=0",
+                    &lookup,
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((thread_id, account_id, provider)) = found else {
+            let Some((thread_id, account_id, local_only)) = found else {
                 continue;
             };
             tx.execute("UPDATE messages SET is_unread=1 WHERE id=?1", [id])
                 .map_err(|e| e.to_string())?;
-            if provider != "demo" {
+            if !local_only {
                 ops.push(enqueue_mutation(
                     &tx,
                     &account_id,
@@ -2020,10 +2053,10 @@ impl Database {
     pub fn set_message_spam(&self, id: &str, spam: bool) -> Result<Option<PendingOp>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let (thread_id, account_id, provider, current, was_inbox): (String, String, String, bool, bool) = tx.query_row(
-            "SELECT m.thread_id, m.account_id, a.provider, m.is_spam, m.in_inbox FROM messages m
+        let (thread_id, account_id, local_only, current, was_inbox): (String, String, bool, bool, bool) = tx.query_row(
+            &format!("SELECT m.thread_id, m.account_id, {LOCAL_ONLY_ACCOUNT}, m.is_spam, m.in_inbox FROM messages m
              JOIN accounts a ON a.id=m.account_id
-             WHERE m.id=?1 AND m.is_draft=0 AND m.is_trash=0",
+             WHERE m.id=?1 AND m.is_draft=0 AND m.is_trash=0"),
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional().map_err(|e| e.to_string())?.ok_or("这封邮件已不可操作")?;
@@ -2040,7 +2073,7 @@ impl Database {
         tx.execute("UPDATE messages SET is_spam=?2,in_inbox=NOT ?2 WHERE id=?1", params![id, spam])
             .map_err(|e| e.to_string())?;
         recompute_thread_aggregates(&tx, &thread_id, &[])?;
-        let op = if provider == "demo" {
+        let op = if local_only {
             None
         } else {
             Some(enqueue_mutation(
@@ -3113,23 +3146,26 @@ fn mutate_threads_in(
 ) -> Result<Vec<PendingOp>, String> {
     let now = Utc::now().timestamp_millis();
     let mut created_ops = Vec::new();
+    let lookup = format!(
+        "SELECT t.account_id, {LOCAL_ONLY_ACCOUNT} FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1
+         AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND (?2 IS NULL OR m.is_spam=?2))"
+    );
 
     for tid in &req.thread_ids {
-        let acc_info: Option<(String, String)> = conn
+        let acc_info: Option<(String, bool)> = conn
             .query_row(
-                "SELECT t.account_id, a.provider FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1
-                 AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND (?2 IS NULL OR m.is_spam=?2))",
+                &lookup,
                 params![tid, spam],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let Some((account_id, provider)) = acc_info else {
+        let Some((account_id, local_only)) = acc_info else {
             continue;
         };
 
-        if provider != "demo" && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
+        if !local_only && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
             created_ops.push(enqueue_mutation(
                 conn, &account_id,
                 MutationOpPayload {
@@ -3244,11 +3280,13 @@ fn mutate_threads_in(
                         params![target_fid, tid],
                     )
                     .map_err(|e| e.to_string())?;
-                    conn.execute(
-                        "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=messages.account_id AND a.provider='demo')",
-                        params![target_fid, tid, spam],
-                    )
-                    .map_err(|e| e.to_string())?;
+                    if local_only {
+                        conn.execute(
+                            "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL",
+                            params![target_fid, tid, spam],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
                 }
             }
             _ => {}

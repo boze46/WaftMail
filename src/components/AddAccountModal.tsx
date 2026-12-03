@@ -1,5 +1,5 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import {
   X,
@@ -26,7 +26,7 @@ import {
 import { api } from "@/lib/tauri";
 import { loadDomainIcon, mailDomain, useDomainIcon } from "@/lib/domainIcon";
 import { PROVIDER_HELP_URLS } from "@/lib/passwordHelp";
-import type { AutoconfigResult, ProviderKind, ProviderPreset } from "@/types/mail";
+import type { AutoconfigResult, Pop3Config, ProviderKind, ProviderPreset } from "@/types/mail";
 import { cn } from "@/lib/cn";
 
 const SHORT_LABELS: Partial<Record<ProviderKind, { title: string; sub?: string }>> = {
@@ -132,6 +132,10 @@ export function AddAccountModal() {
   const [imapHost, setImapHost] = useState("");
   const [imapPort, setImapPort] = useState("993");
   const [imapTls, setImapTls] = useState(true);
+  const [incomingProtocol, setIncomingProtocol] = useState<"imap" | "pop3">("imap");
+  const [pop3Host, setPop3Host] = useState("");
+  const [pop3Port, setPop3Port] = useState("995");
+  const [pop3Security, setPop3Security] = useState<Pop3Config["security"]>("tls");
   const [smtpHost, setSmtpHost] = useState("");
   const [smtpPort, setSmtpPort] = useState("465");
   const [smtpTls, setSmtpTls] = useState("tls");
@@ -141,6 +145,7 @@ export function AddAccountModal() {
   const [testing, setTesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [detecting, setDetecting] = useState(false);
+  const detectionRequest = useRef(0);
   const [detection, setDetection] = useState<{ email: string; result: AutoconfigResult } | null>(null);
   const detectedIcon = useDomainIcon(detection?.email);
   const [testResult, setTestResult] = useState<{
@@ -150,6 +155,7 @@ export function AddAccountModal() {
 
   useEffect(() => {
     if (!addAccountOpen) {
+      detectionRequest.current += 1;
       setSelectedPreset(null);
       setStepDir(1);
       setEmail("");
@@ -184,11 +190,16 @@ export function AddAccountModal() {
   const customPreset = presets.find((p) => p.id === "customImap") ?? null;
   const isOutlook = selectedPreset?.id === "outlook";
   const isGmail = selectedPreset?.id === "gmail";
+  const isCustom = selectedPreset?.id === "customImap";
+  const isPop3 = isCustom && incomingProtocol === "pop3";
+  const incomingHost = isPop3 ? pop3Host : imapHost;
+  const incomingPort = isPop3 ? pop3Port : imapPort;
   const connectionPassword = isGmail ? password.replace(/\s/g, "") : password.trim();
   const passwordServerConfig = {
     imapHost: isGmail ? selectedPreset.imapHost : imapHost.trim(),
     imapPort: isGmail ? selectedPreset.imapPort : Number(imapPort),
     imapTls: isGmail ? selectedPreset.imapTls : imapTls,
+    ...(isPop3 ? { pop3: { host: pop3Host.trim(), port: Number(pop3Port), security: pop3Security } } : {}),
     smtpHost: isGmail ? selectedPreset.smtpHost : smtpHost.trim(),
     smtpPort: isGmail ? selectedPreset.smtpPort : Number(smtpPort),
     smtpTls: isGmail ? selectedPreset.smtpTls : smtpTls,
@@ -197,11 +208,20 @@ export function AddAccountModal() {
   };
   const validEmail = /^[^\s@<>]+@[^\s@<>]+$/.test(email.trim());
   const emailError = emailTouched && !!email.trim() && !validEmail;
-  const portsValid = isGmail || (validPort(imapPort) && validPort(smtpPort));
-  const canAddPassword = !submitting && !testing && validEmail && portsValid && connectionPassword
-    && passwordServerConfig.imapHost && passwordServerConfig.smtpHost;
+  const portsValid = isGmail || (validPort(incomingPort) && validPort(smtpPort));
+  const canAddPassword = !submitting && !testing && !detecting && validEmail && portsValid && connectionPassword
+    && (passwordServerConfig.pop3?.host ?? passwordServerConfig.imapHost) && passwordServerConfig.smtpHost;
+
+  const resetPop3Settings = () => {
+    setIncomingProtocol("imap");
+    setPop3Host("");
+    setPop3Port("995");
+    setPop3Security("tls");
+  };
 
   const choosePreset = (p: ProviderPreset) => {
+    detectionRequest.current += 1;
+    setDetecting(false);
     setStepDir(1);
     setSelectedPreset(p);
     setEmailTouched(false);
@@ -211,6 +231,7 @@ export function AddAccountModal() {
     setImapHost(p.imapHost);
     setImapPort(String(p.imapPort));
     setImapTls(p.imapTls);
+    resetPop3Settings();
     setSmtpHost(p.smtpHost);
     setSmtpPort(String(p.smtpPort));
     setSmtpTls(p.smtpTls);
@@ -234,22 +255,61 @@ export function AddAccountModal() {
   };
 
   const goBack = () => {
+    detectionRequest.current += 1;
+    setDetecting(false);
     setStepDir(-1);
     setSelectedPreset(null);
+  };
+
+  const handleEmailChange = (address: string) => {
+    if (detecting) {
+      detectionRequest.current += 1;
+      setDetecting(false);
+    }
+    setEmail(address);
+
+    if (!detection || mailDomain(address) === mailDomain(detection.email)) return;
+
+    // A mailbox on a different domain must not inherit auto-filled servers or the password.
+    const { result } = detection;
+    setDetection(null);
+    setTestResult(null);
+    setPassword("");
+    if (imapHost.trim() === result.imapHost) {
+      setImapHost("");
+      setImapPort("993");
+      setImapTls(true);
+      setNeedsImapId(false);
+    }
+    if (pop3Host.trim() === result.pop3Host) resetPop3Settings();
+    if (smtpHost.trim() === result.smtpHost) {
+      setSmtpHost("");
+      setSmtpPort("465");
+      setSmtpTls("tls");
+    }
   };
 
   const handleAutoconfig = async () => {
     const address = email.trim();
     if (!validEmail || !mailDomain(address) || detecting) return;
+    const request = ++detectionRequest.current;
     setDetecting(true);
     setTestResult(null);
     // The website icon loads alongside detection and appears in the header when ready.
     void loadDomainIcon(address);
     try {
       const res = await api.discoverAutoconfig(address);
+      if (request !== detectionRequest.current) return;
       setImapHost(res.imapHost);
       setImapPort(String(res.imapPort));
       setImapTls(res.imapTls);
+      if (res.pop3Host && res.pop3Port) {
+        setPop3Host(res.pop3Host);
+        setPop3Port(String(res.pop3Port));
+        setPop3Security(res.pop3Security ?? (res.pop3Port === 110 ? "starttls" : "tls"));
+      } else if (pop3Host.trim() === detection?.result.pop3Host) {
+        resetPop3Settings();
+      }
       setSmtpHost(res.smtpHost);
       setSmtpPort(String(res.smtpPort));
       setSmtpTls(res.smtpTls);
@@ -257,9 +317,9 @@ export function AddAccountModal() {
       setDetection({ email: address, result: res });
       if (!res.imapVerified || !res.smtpVerified) setShowAdvanced(true);
     } catch (e) {
-      toast.error(uiDiagnostic(e));
+      if (request === detectionRequest.current) toast.error(uiDiagnostic(e));
     } finally {
-      setDetecting(false);
+      if (request === detectionRequest.current) setDetecting(false);
     }
   };
 
@@ -267,8 +327,9 @@ export function AddAccountModal() {
   const detected =
     detection &&
     detection.email === email.trim() &&
-    detection.result.imapHost === imapHost &&
-    detection.result.imapPort === Number(imapPort) &&
+    (isPop3
+      ? detection.result.pop3Host === pop3Host && detection.result.pop3Port === Number(pop3Port)
+      : detection.result.imapHost === imapHost && detection.result.imapPort === Number(imapPort)) &&
     detection.result.smtpHost === smtpHost &&
     detection.result.smtpPort === Number(smtpPort)
       ? detection.result
@@ -306,12 +367,11 @@ export function AddAccountModal() {
         ),
       };
     }
-    if (detected.pop3Only) {
+    if (detected.pop3Only && detected.pop3Host && detected.pop3Port) {
       return {
-        tone: "warning" as const,
+        tone: "neutral" as const,
         text: uiText(
-          "{0} 只开放了 POP3 收信（{1}），Waft 目前只支持 IMAP。请联系邮箱管理员开启 IMAP 后再添加。",
-          domain,
+          "检测到 POP3 收信服务器（{0}）",
           `${detected.pop3Host}:${detected.pop3Port}`,
         ),
       };
@@ -525,7 +585,7 @@ export function AddAccountModal() {
                       </div>
                     </div>
 
-                    {/* Crisp Raised Custom IMAP / SMTP Row */}
+                    {/* Custom mailbox */}
                     {customPreset && (
                       <button
                         type="button"
@@ -634,13 +694,13 @@ export function AddAccountModal() {
                               id="waft-account-email"
                               type="email" aria-invalid={emailError} aria-describedby={emailError ? "waft-email-error" : undefined}
                               value={email}
-                              onChange={(e) => setEmail(e.target.value)}
+                              onChange={(e) => handleEmailChange(e.target.value)}
                               onBlur={() => {
                                 setEmailTouched(true);
                                 if (
-                                  selectedPreset.id === "customImap" &&
+                                  isCustom &&
                                   email.includes("@") &&
-                                  !imapHost
+                                  !incomingHost
                                 ) {
                                   void handleAutoconfig();
                                 }
@@ -682,6 +742,19 @@ export function AddAccountModal() {
                               )}
                               <span className="min-w-0 break-words">{detectionNotice.text}</span>
                             </p>
+                          )}
+                          {isCustom && !isPop3 && detected?.pop3Only && detected.pop3Host && detected.pop3Port && (
+                            <button
+                              type="button"
+                              className="mt-1.5 text-[11.5px] font-medium text-[var(--waftmail-accent)] hover:underline"
+                              onClick={() => {
+                                setIncomingProtocol("pop3");
+                                setShowAdvanced(true);
+                                setTestResult(null);
+                              }}
+                            >
+                              {uiText("使用 POP3 继续")}
+                            </button>
                           )}
                           {selectedPreset.id === "customImap" && detectedPreset && (
                             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] leading-[1.45] text-[var(--waftmail-ink-2)]">
@@ -735,7 +808,9 @@ export function AddAccountModal() {
                             </button>
                           </div>
                           <p className="mt-1.5 text-[11px] text-[var(--waftmail-ink-3)]">
-                            {uiText("连接并同步后会自动从邮箱读取您的发件人显示名称，也可随时在设置中修改")}
+                            {isPop3
+                              ? uiText("POP3 收件保留服务器副本，已读、归档和删除只在本机生效。")
+                              : uiText("连接并同步后会自动从邮箱读取您的发件人显示名称，也可随时在设置中修改")}
                           </p>
                         </div>
 
@@ -754,8 +829,8 @@ export function AddAccountModal() {
                             />
                             <span>
                               {uiText(
-                                "服务器高级设置（IMAP {0}:{1} · SMTP {2}:{3}）",
-                                imapHost || uiText("未填"), imapPort, smtpHost || uiText("未填"), smtpPort,
+                                isPop3 ? "服务器高级设置（POP3 {0}:{1} · SMTP {2}:{3}）" : "服务器高级设置（IMAP {0}:{1} · SMTP {2}:{3}）",
+                                incomingHost || uiText("未填"), incomingPort, smtpHost || uiText("未填"), smtpPort,
                               )}
                             </span>
                           </button>
@@ -770,31 +845,56 @@ export function AddAccountModal() {
                                 transition={{ duration: 0.16, ease: EASE_APPLE }}
                                 className="overflow-hidden"
                               >
+                                {isCustom && (
+                                  <label className="flex items-center gap-2 pt-2.5 text-[10.5px] text-[var(--waftmail-ink-3)]">
+                                    {uiText("收信协议")}
+                                    <select
+                                      id="waft-incoming-protocol"
+                                      value={incomingProtocol}
+                                      onChange={(e) => {
+                                        setIncomingProtocol(e.target.value === "pop3" ? "pop3" : "imap");
+                                        setTestResult(null);
+                                      }}
+                                      className="h-7 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2 text-[12px]"
+                                    >
+                                      <option value="imap">IMAP</option>
+                                      <option value="pop3">POP3</option>
+                                    </select>
+                                  </label>
+                                )}
                                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2.5">
                                   <div>
-                                    <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      {uiText("IMAP 主机")}
+                                    <label htmlFor="waft-incoming-host" className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
+                                      {uiText(isPop3 ? "POP3 主机" : "IMAP 主机")}
                                     </label>
                                     <input
-                                      value={imapHost}
-                                      onChange={(e) => setImapHost(e.target.value)}
+                                      id="waft-incoming-host"
+                                      value={incomingHost}
+                                      onChange={(e) => isPop3 ? setPop3Host(e.target.value) : setImapHost(e.target.value)}
                                       className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2.5 text-[12px] outline-none"
                                     />
                                   </div>
-                                  <PortField id="waft-imap-port" label={uiText("IMAP 端口")} value={imapPort} onChange={setImapPort} />
+                                  <PortField id={isPop3 ? "waft-pop3-port" : "waft-imap-port"} label={uiText(isPop3 ? "POP3 端口" : "IMAP 端口")} value={incomingPort} onChange={isPop3 ? setPop3Port : setImapPort} />
                                   <div>
-                                    <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
-                                      {uiText("IMAP 加密")}
+                                    <label htmlFor="waft-incoming-security" className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
+                                      {uiText(isPop3 ? "POP3 加密" : "IMAP 加密")}
                                     </label>
                                     <select
-                                      value={imapTls ? "tls" : "starttls"}
-                                      onChange={(e) =>
-                                        setImapTls(e.target.value === "tls")
-                                      }
+                                      id="waft-incoming-security"
+                                      value={isPop3 ? pop3Security : imapTls ? "tls" : "starttls"}
+                                      onChange={(e) => {
+                                        const security = e.target.value === "tls" ? "tls" : "starttls";
+                                        if (isPop3) {
+                                          setPop3Security(security);
+                                          if (pop3Port === "995" || pop3Port === "110") setPop3Port(security === "tls" ? "995" : "110");
+                                        } else {
+                                          setImapTls(security === "tls");
+                                        }
+                                      }}
                                       className="w-full h-8 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-surface)] px-2 text-[12px] outline-none"
                                     >
                                       <option value="tls">SSL / TLS</option>
-                                      <option value="starttls">STARTTLS</option>
+                                      <option value="starttls">{isPop3 ? "STLS" : "STARTTLS"}</option>
                                     </select>
                                   </div>
                                   <div>
@@ -868,7 +968,7 @@ export function AddAccountModal() {
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             )}
                             <span>
-                              {testing ? uiText("正在检测收发连接…") : uiText("测试收发连接 (IMAP + SMTP)")}
+                              {testing ? uiText("正在检测收发连接…") : uiText(isPop3 ? "测试收发连接 (POP3 + SMTP)" : "测试收发连接 (IMAP + SMTP)")}
                             </span>
                           </PressButton>
                           <PressButton

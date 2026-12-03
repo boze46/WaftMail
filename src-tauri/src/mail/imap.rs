@@ -1,9 +1,9 @@
-use crate::db::{Database, MutationOpPayload, UpsertMessageInput};
-use crate::models::{AttachmentInfo, Participant, ServerConfig, TestConnectionResult};
+use crate::db::{Database, MutationOpPayload};
+use crate::models::{ServerConfig, TestConnectionResult};
 use async_imap::types::{Flag, NameAttribute};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use base64::Engine;
 use futures::StreamExt;
-use mail_parser::{Addr, MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 use rustls::pki_types::ServerName;
 use std::path::Path;
 use std::sync::Arc;
@@ -429,12 +429,17 @@ async fn fetch_and_store_sequence(
                 .parse(raw_bytes)
                 .ok_or_else(|| format!("无法解析邮件 UID {uid}"))?;
             let msg_id = format!("{folder_id}:imap:{uid_validity}:{uid}");
-            let subject = parsed.subject().unwrap_or("(无主题)").to_string();
-            let from = first_participant(parsed.from());
-            let to = collect_participants(parsed.to());
-            let cc = collect_participants(parsed.cc());
-            let bcc = collect_participants(parsed.bcc());
+            let mut input = super::mime::incoming_message(
+                &parsed,
+                msg_id,
+                account_id,
+                folder_id,
+                attachments_dir,
+                25 * 1024 * 1024,
+                fetch.internal_date().map(|date| date.timestamp_millis()),
+            )?;
 
+            let from = &input.from;
             if role == "sent"
                 && sent_name.is_none()
                 && from.email.eq_ignore_ascii_case(account_email)
@@ -444,7 +449,7 @@ async fn fetch_and_store_sequence(
             {
                 *sent_name = Some(from.name.trim().to_string());
             } else if fallback_name.is_none() {
-                for p in to.iter().chain(cc.iter()) {
+                for p in input.to.iter().chain(input.cc.iter()) {
                     if p.email.eq_ignore_ascii_case(account_email)
                         && !p.name.trim().is_empty()
                         && !p.name.contains('@')
@@ -455,131 +460,16 @@ async fn fetch_and_store_sequence(
                 }
             }
 
-            let date = parsed
-                .date()
-                .map(|d| d.to_timestamp() * 1000)
-                .or_else(|| fetch.internal_date().map(|dt| dt.timestamp_millis()))
-                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-
-            let rfc_message_id = parsed
-                .message_id()
-                .map(|s| format!("<{s}>"))
-                .unwrap_or_else(|| format!("<{msg_id}@waftmail.local>"));
-            let in_reply_to = addr_or_header_str(parsed.in_reply_to());
-            let references_header = addr_or_header_str(parsed.references());
-
-            let html_body = (0..parsed.html_body_count())
-                .filter_map(|i| parsed.body_html(i)).collect::<Vec<_>>().join("\n");
-            let text_body = (0..parsed.text_body_count())
-                .filter_map(|i| parsed.body_text(i)).collect::<Vec<_>>().join("\n");
-            let snippet = build_snippet(&text_body, &html_body);
-
-            let html_final = if html_body.is_empty() && !text_body.is_empty() {
-                format!(
-                    "<pre style=\"white-space:pre-wrap;font-family:-apple-system,sans-serif;\">{}</pre>",
-                    html_escape(&text_body)
-                )
-            } else {
-                html_body
-            };
-
-            let list_unsub = parsed
-                .header_raw("List-Unsubscribe")
-                .map(|s| s.trim().to_string());
-            let list_unsub_post = parsed
-                .header_raw("List-Unsubscribe-Post")
-                .map(|s| s.trim().to_string());
-
-            let mut attachments = Vec::new();
-            for (idx, part) in parsed.attachments().enumerate() {
-                let filename = part
-                    .attachment_name()
-                    .unwrap_or("attachment.bin")
-                    .to_string();
-                let mime_type = part
-                    .content_type()
-                    .map(|ct| {
-                        format!(
-                            "{}/{}",
-                            ct.ctype(),
-                            ct.subtype().unwrap_or("octet-stream")
-                        )
-                    })
-                    .unwrap_or_else(|| "application/octet-stream".into());
-                let data = part.contents();
-                let preview_data_url = if mime_type.starts_with("image/") && data.len() <= 512_000 {
-                    Some(format!("data:{mime_type};base64,{}", BASE64.encode(data)))
-                } else {
-                    None
-                };
-                let att_id = format!("{msg_id}:att:{idx}");
-                let local_path = if data.len() <= 25 * 1024 * 1024 {
-                    let dir = attachments_dir
-                        .join(super::files::cache_key(account_id))
-                        .join(super::files::cache_key(&msg_id));
-                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    let dest = dir.join(format!("{idx}_{}", super::files::filename(&filename)));
-                    if !dest.is_file() {
-                        let tmp = dir.join(format!(".{}", uuid::Uuid::new_v4()));
-                        std::fs::write(&tmp, data)
-                            .and_then(|_| std::fs::rename(&tmp, &dest))
-                            .map_err(|e| {
-                                let _ = std::fs::remove_file(&tmp);
-                                e.to_string()
-                            })?;
-                    }
-                    Some(dest.to_string_lossy().into_owned())
-                } else {
-                    None
-                };
-                attachments.push(AttachmentInfo {
-                    id: att_id,
-                    message_id: msg_id.clone(),
-                    filename,
-                    mime_type,
-                    size: data.len() as i64,
-                    is_inline: part.content_id().is_some(),
-                    content_id: part.content_id().map(|s| s.to_string()),
-                    local_path,
-                    preview_data_url,
-                });
-            }
-
-            let input = UpsertMessageInput {
-                id: msg_id,
-                account_id: account_id.to_string(),
-                folder_id: folder_id.to_string(),
-                remote_uid: Some(uid as i64),
-                uid_validity: Some(uid_validity),
-                provider_msg_id: Some(format!("{folder_id}:{uid_validity}:{uid}")),
-                provider_thread_id: None,
-                rfc_message_id,
-                reply_to: collect_participants(parsed.reply_to()),
-                in_reply_to,
-                references_header,
-                subject,
-                snippet,
-                from,
-                to,
-                cc,
-                bcc,
-                date,
-                is_unread: !is_seen,
-                is_starred: is_flagged,
-                is_draft: is_draft_flag || role == "drafts",
-                is_sent: role == "sent",
-                is_trash: role == "trash",
-                is_spam: role == "spam",
-                in_inbox: role == "inbox",
-                html_body: html_final,
-                text_body,
-                list_unsubscribe: list_unsub,
-                list_unsubscribe_post: list_unsub_post,
-                labels: vec![],
-                attachments,
-                local_state: None,
-            };
-
+            input.remote_uid = Some(uid as i64);
+            input.uid_validity = Some(uid_validity);
+            input.provider_msg_id = Some(format!("{folder_id}:{uid_validity}:{uid}"));
+            input.is_unread = !is_seen;
+            input.is_starred = is_flagged;
+            input.is_draft = is_draft_flag || role == "drafts";
+            input.is_sent = role == "sent";
+            input.is_trash = role == "trash";
+            input.is_spam = role == "spam";
+            input.in_inbox = role == "inbox";
             db.upsert_message(input)?;
             count += 1;
         }
@@ -1016,79 +906,6 @@ fn localized_folder_name(remote_name: &str, role: &str) -> String {
             .unwrap_or(remote_name)
             .to_string(),
     }
-}
-
-fn first_participant(addrs: Option<&mail_parser::Address<'_>>) -> Participant {
-    if let Some(a) = addrs {
-        if let Some(first) = a.first() {
-            return addr_to_participant(first);
-        }
-    }
-    Participant {
-        name: "未知发件人".into(),
-        email: String::new(),
-    }
-}
-
-pub(super) fn collect_participants(addrs: Option<&mail_parser::Address<'_>>) -> Vec<Participant> {
-    let Some(a) = addrs else { return vec![] };
-    a.iter().map(addr_to_participant).collect()
-}
-
-fn addr_to_participant(addr: &Addr<'_>) -> Participant {
-    let email = addr.address().unwrap_or("").to_string();
-    let name = addr
-        .name()
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| email.clone());
-    Participant { name, email }
-}
-
-fn addr_or_header_str(val: &mail_parser::HeaderValue<'_>) -> String {
-    match val {
-        mail_parser::HeaderValue::Text(s) => s.to_string(),
-        mail_parser::HeaderValue::TextList(list) => list
-            .iter()
-            .map(|s| format!("<{s}>"))
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::new(),
-    }
-}
-
-fn build_snippet(text: &str, html: &str) -> String {
-    let source = if !text.trim().is_empty() {
-        text.to_string()
-    } else {
-        let mut out = String::new();
-        let mut in_tag = false;
-        for c in html.chars() {
-            match c {
-                '<' => in_tag = true,
-                '>' => {
-                    in_tag = false;
-                    out.push(' ');
-                }
-                _ if !in_tag => out.push(c),
-                _ => {}
-            }
-        }
-        out
-    };
-    let normalized = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clipped: String = normalized.chars().take(160).collect();
-    if clipped.is_empty() {
-        "(无正文)".into()
-    } else {
-        clipped
-    }
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 #[cfg(test)]

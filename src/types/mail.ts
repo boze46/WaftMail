@@ -50,11 +50,18 @@ export interface ServerConfig {
   imapHost: string;
   imapPort: number;
   imapTls: boolean;
+  pop3?: Pop3Config;
   smtpHost: string;
   smtpPort: number;
   smtpTls: string;
   needsImapId: boolean;
   oauthClientId?: string | null;
+}
+
+export interface Pop3Config {
+  host: string;
+  port: number;
+  security: "tls" | "starttls";
 }
 
 export interface Account {
@@ -333,6 +340,7 @@ export interface AutoconfigResult {
   pop3Only: boolean;
   pop3Host?: string | null;
   pop3Port?: number | null;
+  pop3Security?: Pop3Config["security"] | null;
   /** The sign-in option whose servers these are, when there is one. */
   provider?: ProviderKind | null;
   /** The server expects the IMAP ID command (NetEase, Tencent). */

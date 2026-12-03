@@ -63,7 +63,7 @@ for (const engine of availableEngines()) {
       assert.deepEqual([sent.to, sent.cc, sent.bcc], [["lin1@example.test"], ["lin2@example.test"], ["lin1@example.test", "extra@example.test"]]);
 
       await run("open", "account");
-      await run("click", "自定义 IMAP");
+      await run("click", "自定义邮箱");
       await until("!!document.querySelector('#waft-account-email')");
       await run("type", "#waft-account-email", "invalid");
       await run("type", "#waft-account-password", "synthetic");
@@ -77,6 +77,68 @@ for (const engine of availableEngines()) {
       }
       await run("click", "测试收发连接");
       await until("document.body.innerText.includes('Fixture timeout')");
+      assert.equal((await read("fixture.accountsSubmitted()"))[0].args.serverConfig.pop3, undefined);
+
+      await run("select", "#waft-incoming-protocol", "pop3");
+      await until("document.querySelector('#waft-pop3-port')?.value === '995'");
+      await run("select", "#waft-incoming-security", "starttls");
+      await until("document.querySelector('#waft-pop3-port')?.value === '110'");
+      await run("select", "#waft-incoming-protocol", "imap");
+      await until("document.querySelector('#waft-imap-port')?.value === '993'");
+      await run("click", "探测");
+      await until("document.body.innerText.includes('使用 POP3 继续')");
+      await run("click", "使用 POP3 继续");
+      await until("document.querySelector('#waft-incoming-protocol')?.value === 'pop3'");
+      assert.deepEqual(await read("['#waft-incoming-host','#waft-pop3-port','#waft-incoming-security'].map(s=>document.querySelector(s).value)"), [
+        "pop.example.test", "110", "starttls",
+      ]);
+      await run("type", "#waft-pop3-port", "99999");
+      await until("!!document.querySelector('#waft-pop3-port-error')");
+      await run("select", "#waft-incoming-security", "tls");
+      await run("type", "#waft-pop3-port", "465");
+      await run("click", "测试收发连接");
+      await until("document.body.innerText.includes('这个端口提供的是 SMTP 发信服务，请填写 POP3 收信端口。')");
+      assert.deepEqual((await read("fixture.accountsSubmitted()")).map((item) => item.command), [
+        "test_imap_connection", "test_imap_connection",
+      ]);
+      await run("select", "#waft-incoming-security", "starttls");
+      await run("type", "#waft-pop3-port", "110");
+      const settings = { host: "pop.example.test", port: 110, security: "starttls" };
+      await run("click", "测试收发连接");
+      await until("document.body.innerText.includes('Fixture POP3 passed')");
+      assert.deepEqual((await read("fixture.accountsSubmitted()"))[2].args.serverConfig.pop3, settings);
+      await run("click", "添加邮箱");
+      await until("fixture.accountsSubmitted().length === 4");
+      const added = (await read("fixture.accountsSubmitted()"))[3];
+      assert.equal(added.command, "add_password_account");
+      assert.deepEqual(added.args.req.serverConfig.pop3, settings);
+      await until("!document.querySelector('#waft-account-email')");
+
+      await run("open", "account");
+      await run("click", "自定义邮箱");
+      await until("!!document.querySelector('#waft-account-email')");
+      await run("type", "#waft-account-email", "demo@example.test");
+      await run("click", "探测");
+      await until("document.body.innerText.includes('使用 POP3 继续')");
+      await run("click", "使用 POP3 继续");
+      await until("document.querySelector('#waft-incoming-protocol')?.value === 'pop3'");
+      await run("type", "#waft-account-password", "first-fixture-password");
+      await run("type", "#waft-account-email", "demo@imap-only.example.test");
+      await until("document.querySelector('#waft-incoming-host').value === ''");
+      assert.equal(await read("document.querySelector('#waft-account-password').value"), "");
+      await run("click", "测试收发连接");
+      await run("click", "添加邮箱");
+      assert.deepEqual(await read("fixture.accountsSubmitted()"), []);
+      await run("click", "探测");
+      await until("document.querySelector('#waft-incoming-host').value === 'imap.imap-only.example.test'");
+      await run("type", "#waft-account-password", "second-fixture-password");
+      await run("click", "添加邮箱");
+      await until("fixture.accountsSubmitted().length === 1");
+      const replaced = (await read("fixture.accountsSubmitted()"))[0].args.req.serverConfig;
+      assert.equal(replaced.pop3, undefined);
+      assert.equal(replaced.imapHost, "imap.imap-only.example.test");
+      assert.equal(replaced.smtpHost, "smtp.imap-only.example.test");
+      await until("!document.querySelector('#waft-account-email')");
 
       await run("open", "snooze");
       await run("click", "稍后提醒");

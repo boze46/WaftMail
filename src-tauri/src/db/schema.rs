@@ -33,6 +33,12 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS pop3_downloads (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            uidl TEXT NOT NULL,
+            PRIMARY KEY (account_id, uidl)
+        ) WITHOUT ROWID;
+
         CREATE TABLE IF NOT EXISTS folders (
             id TEXT PRIMARY KEY NOT NULL,
             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
