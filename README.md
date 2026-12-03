@@ -21,7 +21,7 @@
 
 ## Download and connect
 
-Installers will be available on [GitHub Releases](https://github.com/peng2132/WaftMail/releases). The installed app appears as **Waft**. You can [run from source](#run-from-source) before the first public release.
+Download an installer from [GitHub Releases](https://github.com/peng2132/WaftMail/releases) or [run from source](#run-from-source). The installed app appears as **Waft**.
 
 | Platform | Installer |
 | --- | --- |

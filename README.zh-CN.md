@@ -21,7 +21,7 @@
 
 ## 下载与登录
 
-安装包发布后可在 [GitHub Releases](https://github.com/peng2132/WaftMail/releases) 下载，安装后的应用名为 **Waft**。正式包发布前可以[从源码运行](#从源码运行)。
+可从 [GitHub Releases](https://github.com/peng2132/WaftMail/releases) 下载安装包，也可[从源码运行](#从源码运行)。安装后的应用名为 **Waft**。
 
 | 平台 | 安装包 |
 | --- | --- |
