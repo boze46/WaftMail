@@ -37,6 +37,11 @@ pub(crate) async fn account_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
     keyed_lock(&LOCKS, id).await
 }
 
+pub(crate) async fn attachment_cache_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: LockTable = LazyLock::new(Default::default);
+    keyed_lock(&LOCKS, id).await
+}
+
 /// Held only while an OAuth token is refreshed, so a sync and a send that both find the
 /// token expired do not refresh it twice (which can invalidate the first result).
 pub(crate) async fn auth_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -73,19 +78,43 @@ fn send_status(
     );
 }
 
-/// A server that refused the saved password keeps refusing it. Background sync stops trying
-/// (repeated failed logins can get a mailbox locked) and the window asks for a new password.
+const IMAP_LOGIN_CHECK: &str = "imap_login_check";
+
+pub(crate) fn imap_password_accepted(db: &Database, id: &str) -> Result<(), String> {
+    db.set_account_reauth(id, false)?;
+    db.clear_sync_cursor(id, IMAP_LOGIN_CHECK)
+}
+
 pub(crate) fn note_rejected_password(db: &Database, account: &Account, error: &str) {
-    if account.auth_method == AuthMethod::Password
-        && (imap::login_rejected(error) || pop3::login_rejected(error))
-    {
-        if let Err(e) = db.set_account_reauth(&account.id, true) {
-            tracing::warn!("无法记录账号需要更新密码: {e}");
+    if account.auth_method != AuthMethod::Password {
+        return;
+    }
+    let result = (|| {
+        if pop3::login_rejected(error) {
+            return db.set_account_reauth(&account.id, true);
         }
+        let Some(code) = imap::login_reply_code(error) else { return Ok(()); };
+        db.set_sync_cursor(&account.id, "imap_login_last_reply", code)?;
+        if !imap::login_rejected(error) {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let recent_failure = db.get_sync_cursor(&account.id, IMAP_LOGIN_CHECK)?
+            .and_then(|value| value.parse::<i64>().ok())
+            .is_some_and(|then| (0..=900_000).contains(&(now - then)));
+        // In particular, a single AUTHENTICATIONFAILED can clear with the same saved password.
+        if recent_failure || matches!(code, "EXPIRED" | "APP_PASSWORD_REQUIRED") {
+            db.set_account_reauth(&account.id, true)?;
+        }
+        db.set_sync_cursor(&account.id, IMAP_LOGIN_CHECK, &now.to_string())
+    })();
+    if let Err(error) = result {
+        tracing::warn!("无法记录邮箱登录状态: {error}");
     }
 }
 
 const MISSING_TARGET: &str = "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。";
+pub(crate) const FLAG_RETRIES_EXHAUSTED: &str = "邮件标记多次提交失败：";
 
 /// Failures that stop an operation until the user looks at it; retrying alone cannot help.
 fn is_review_reason(error: &str) -> bool {
@@ -111,10 +140,9 @@ pub(crate) fn problem_detail(
 ) -> (String, bool) {
     let review = db.review_summary(account_id).ok().flatten();
     match (error, review) {
-        (Some(error), _) if !is_review_reason(&error) => (error, false),
         (_, Some((count, reason))) => (format!("有 {count} 项邮件操作需要你处理：{reason}"), true),
         (Some(error), None) => (error, false),
-        (None, None) => (format!("仍有 {pending} 项远端操作等待确认或重试"), false),
+        (None, None) => (format!("有 {pending} 项邮件操作等待提交"), false),
     }
 }
 
@@ -127,8 +155,24 @@ fn emit_problem(
 ) -> String {
     let (detail, needs_review) = problem_detail(db, account_id, error, pending);
     let needs_reauth = db.account_needs_reauth(account_id).unwrap_or(false);
-    send_status(app, account_id, "error", detail.clone(), pending, needs_review, needs_reauth, None);
+    let state = if needs_reauth || needs_review || (pending == 0 && imap::login_reply_code(&detail).is_none()) {
+        "error"
+    } else {
+        "retrying"
+    };
+    send_status(app, account_id, state, detail.clone(), pending, needs_review, needs_reauth, None);
     detail
+}
+
+fn writing_status<'a>(app: &'a AppHandle, id: &'a str) -> impl FnMut(i64) + 'a {
+    let mut last_update = None;
+    move |count| {
+        let now = std::time::Instant::now();
+        if count == 0 || last_update.is_none_or(|previous| now.duration_since(previous) >= Duration::from_millis(250)) {
+            emit_status(app, id, "writing", format!("正在提交邮件操作，剩余 {count} 项"), count);
+            last_update = Some(now);
+        }
+    }
 }
 
 pub(crate) fn emit_data_changes(app: &AppHandle, db: &Database) {
@@ -143,6 +187,14 @@ pub async fn sync_account_now(
     account_id: &str,
 ) -> Result<usize, String> {
     let _guard = account_lock(account_id).await;
+    sync_locked(app, db, account_id).await
+}
+
+pub(crate) async fn refresh_account(
+    app: &AppHandle, db: &Database, account_id: &str,
+) -> Result<usize, String> {
+    let _guard = account_lock(account_id).await;
+    db.nudge_failed_flags(account_id)?;
     sync_locked(app, db, account_id).await
 }
 
@@ -393,9 +445,12 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
     let Some(account) = db.get_account(account_id)? else {
         return Err("账号不存在".into());
     };
-    if account.provider == ProviderKind::Demo || db.count_pending_ops(Some(account_id))? == 0 {
+    let initial = db.count_pending_ops(Some(account_id))?;
+    if account.provider == ProviderKind::Demo || initial == 0 {
         return Ok(());
     }
+    let mut progress = writing_status(app, account_id);
+    progress(initial);
     let changes = db.track_sync_changes(account_id);
     let db = &changes;
     let res = async {
@@ -405,7 +460,7 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
                 .await?;
         }
         let mut session = None;
-        let written = drain_pending_ops(db, &account, &secret, &mut session).await;
+        let written = drain_pending_ops(db, &account, &secret, &mut session, progress).await;
         imap::close(session).await;
         written
     }
@@ -415,7 +470,9 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         Ok(()) if pending == 0 => {
             emit_status(app, account_id, "idle", "已同步至最新".into(), pending)
         }
-        Ok(()) => {}
+        Ok(()) => {
+            emit_problem(app, db, account_id, None, pending);
+        }
         Err(e) => {
             note_rejected_password(db, &account, e);
             emit_problem(app, db, account_id, Some(e.clone()), pending);
@@ -455,9 +512,20 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
             oauth::ensure_fresh_access_token(db, account_id, &account.provider, &mut secret)
                 .await?;
         }
-        // IMAP: the connection that pushes local changes is kept for the pull below.
-        let mut session = None;
-        let written = drain_pending_ops(db, &account, &secret, &mut session).await;
+        // Authenticate once before touching any IMAP operation and keep the connection for receiving.
+        let mut session = if uses_imap(&account) {
+            Some(connect_for_sync(db, &account, &secret).await?)
+        } else {
+            None
+        };
+        emit_data_changes(app, db);
+        let mut progress = writing_status(app, account_id);
+        if pending_count > 0 {
+            progress(pending_count);
+        }
+        let written = drain_pending_ops(db, &account, &secret, &mut session, progress).await;
+        emit_status(app, account_id, "syncing", format!("正在同步 {}…", account.email),
+            db.count_pending_ops(Some(account_id))?);
         let attachments_dir = app
             .path()
             .app_data_dir()
@@ -569,7 +637,11 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
             );
             Ok(cnt)
         }
-        result => Err(emit_problem(app, db, account_id, result.err(), after_pending)),
+        Ok(cnt) => {
+            emit_problem(app, db, account_id, None, after_pending);
+            Ok(cnt)
+        }
+        Err(error) => Err(emit_problem(app, db, account_id, Some(error), after_pending)),
     };
     // Publish unannounced commits even if the provider failed partway through the sync.
     emit_data_changes(app, db);
@@ -578,147 +650,166 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
     result
 }
 
-async fn drain_pending_ops(
+pub(crate) fn uses_imap(account: &Account) -> bool {
+    account.server_config.pop3.is_none()
+        && !matches!(
+            (&account.provider, &account.auth_method),
+            (ProviderKind::Gmail | ProviderKind::Outlook, AuthMethod::Oauth)
+        )
+}
+
+pub(crate) async fn connect_for_sync(
     db: &Database,
-    account: &crate::models::Account,
+    account: &Account,
+    secret: &crate::credentials::AccountSecret,
+) -> Result<imap::ImapSession, String> {
+    let (credential, is_oauth) = if let Some(password) = &secret.password {
+        (password.as_str(), false)
+    } else if let Some(token) = &secret.access_token {
+        (token.as_str(), true)
+    } else {
+        return Err("钥匙串中未找到密码或授权令牌".into());
+    };
+    let session = imap::connect_imap(&account.server_config, &account.email, credential, is_oauth).await?;
+    if !is_oauth {
+        imap_password_accepted(db, &account.id)?;
+    }
+    Ok(session)
+}
+
+pub(crate) async fn drain_pending_ops(
+    db: &Database,
+    account: &Account,
     secret: &crate::credentials::AccountSecret,
     session: &mut Option<imap::ImapSession>,
+    mut progress: impl FnMut(i64),
 ) -> Result<(), String> {
     if account.server_config.pop3.is_some() {
         return Ok(());
     }
-    let mut first_error = None;
     let mut moves = imap::ImapMoveContext::default();
-    // The queue hands out 20 operations at a time; keep going while it stays full.
-    for _ in 0..25 {
+    for _ in 0..5 {
         let ops = db.list_due_pending_ops(&account.id)?;
-        let full_batch = ops.len() >= 20;
-        drain_batch(db, account, secret, session, &mut moves, ops, &mut first_error).await?;
-        if !full_batch || first_error.is_some() {
+        let full_batch = ops.len() == 100;
+        drain_batch(db, account, secret, session, &mut moves, ops, &mut progress).await?;
+        if !full_batch {
             break;
         }
     }
-    first_error.map_or(Ok(()), Err)
+    Ok(())
+}
+
+fn merge_flag_write(batch: &mut MutationOpPayload, next: MutationOpPayload) -> bool {
+    if batch.action != next.action
+        || !matches!(batch.action.as_str(), "read" | "unread" | "star" | "unstar")
+        || batch.target_folder_id.is_some()
+        || next.target_folder_id.is_some()
+        || next.uid_validities.iter().any(|(folder, epoch)| batch.uid_validities.get(folder).is_some_and(|old| old != epoch))
+        || next.remote_uids.iter().any(|(folder, _)| {
+            next.uid_validities.get(folder).is_none_or(|epoch| {
+                *epoch == 0 || batch.uid_validities.get(folder).is_some_and(|old| old != epoch)
+            })
+        })
+    {
+        return false;
+    }
+    batch.uid_validities.extend(next.uid_validities);
+    batch.remote_uids.extend(next.remote_uids);
+    true
 }
 
 async fn drain_batch(
     db: &Database,
-    account: &crate::models::Account,
+    account: &Account,
     secret: &crate::credentials::AccountSecret,
     session: &mut Option<imap::ImapSession>,
     moves: &mut imap::ImapMoveContext,
     ops: Vec<crate::models::PendingOp>,
-    first_error: &mut Option<String>,
+    progress: &mut impl FnMut(i64),
 ) -> Result<(), String> {
+    let mut first_error = None;
     let mut failed_slots = std::collections::HashSet::new();
-    for op in ops {
+    let mut ops = ops.into_iter().peekable();
+    while let Some(op) = ops.next() {
         if failed_slots.contains(&op.slot_key) {
             continue;
         }
+        let mut payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json).map_err(|e| e.to_string());
+        let changes_flag = payload.as_ref().is_ok_and(|p| matches!(p.action.as_str(), "read" | "unread" | "star" | "unstar"));
+        let mut group = vec![op];
+        if uses_imap(account) && group[0].attempt == 0 {
+            if let Ok(batch) = &mut payload {
+                // Opposite flags and moves are ordering barriers. A previously refused group
+                // is retried one entry at a time so a stale UID cannot delay its neighbours.
+                while let Some(candidate) = ops.peek() {
+                    if candidate.attempt != 0 || failed_slots.contains(&candidate.slot_key) {
+                        break;
+                    }
+                    let Ok(next) = serde_json::from_str(&candidate.payload_json) else { break };
+                    if !merge_flag_write(batch, next) {
+                        break;
+                    }
+                    group.push(ops.next().expect("peeked operation"));
+                }
+            }
+        }
+        if uses_imap(account) && session.is_none() && payload.as_ref().is_ok_and(|p| !p.remote_uids.is_empty()) {
+            // Connection failures belong to the account, not to every queued message.
+            *session = Some(connect_for_sync(db, account, secret).await?);
+        }
         let mut move_started = false;
-        let res = tokio::time::timeout(std::time::Duration::from_secs(90), async {
-            let payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json)
-                .map_err(|e| e.to_string())?;
+        let res = tokio::time::timeout(Duration::from_secs(90), async {
+            let payload = payload?;
             let dest = match payload.target_folder_id.as_deref() {
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
                 None => None,
             };
             match (&account.provider, &account.auth_method) {
                 (ProviderKind::Gmail, AuthMethod::Oauth) => {
-                    if let Some(ref tok) = secret.access_token {
-                        gmail::apply_gmail_action(
-                            tok,
-                            &payload.action,
-                            &payload.provider_msg_ids,
-                            dest.as_deref(),
-                        )
-                        .await
-                    } else {
-                        Err("missing token".into())
-                    }
+                    let token = secret.access_token.as_deref().ok_or("missing token")?;
+                    gmail::apply_gmail_action(token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
                 }
                 (ProviderKind::Outlook, AuthMethod::Oauth) => {
-                    if let Some(ref tok) = secret.access_token {
-                        graph::apply_graph_action(
-                            tok,
-                            &payload.action,
-                            &payload.provider_msg_ids,
-                            dest.as_deref(),
-                        )
-                        .await
-                    } else {
-                        Err("missing token".into())
-                    }
+                    let token = secret.access_token.as_deref().ok_or("missing token")?;
+                    graph::apply_graph_action(token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
                 }
+                _ if payload.remote_uids.is_empty() => Ok(()),
                 _ => {
-                    let (cred, is_oauth) = if let Some(ref p) = secret.password {
-                        (p.as_str(), false)
-                    } else if let Some(ref t) = secret.access_token {
-                        (t.as_str(), true)
-                    } else {
-                        ("", false)
-                    };
-                    if cred.is_empty() {
-                        Err("missing credential".into())
-                    } else if payload.remote_uids.is_empty() {
-                        Ok(())
-                    } else {
-                        // One login serves every queued operation (and the pull after it).
-                        if session.is_none() {
-                            *session = Some(
-                                imap::connect_imap(
-                                    &account.server_config,
-                                    &account.email,
-                                    cred,
-                                    is_oauth,
-                                )
-                                .await?,
-                            );
-                        }
-                        let live = session.as_mut().ok_or("IMAP 连接不可用")?;
-                        imap::apply_imap_action(
-                            live,
-                            db,
-                            &account.id,
-                            &op.op_id,
-                            &payload,
-                            dest.as_deref(),
-                            moves,
-                            &mut move_started,
-                        )
-                        .await
-                    }
+                    let live = session.as_mut().ok_or("IMAP 连接不可用")?;
+                    imap::apply_imap_action(
+                        live, db, &account.id, &group[0].op_id, &payload, dest.as_deref(), moves, &mut move_started,
+                    ).await
                 }
             }
-        })
-        .await
-        .unwrap_or_else(|_| Err("远端操作超时".into()));
+        }).await.unwrap_or_else(|_| Err("远端操作超时".into()));
 
         match res {
             Ok(()) => {
-                db.complete_pending_op(&op.op_id)?;
+                for op in group {
+                    db.complete_pending_op(&op.op_id)?;
+                }
+                progress(db.count_pending_ops(Some(&account.id))?);
             }
-            Err(e) => {
-                // After a failure or a timeout the connection may be mid-command; never
-                // reuse it. The next operation logs in again.
+            Err(error) => {
                 *session = None;
                 *moves = imap::ImapMoveContext::default();
-                let e = if move_started {
-                    imap::MOVE_OUTCOME_UNKNOWN.to_string()
-                } else {
-                    e
-                };
-                if is_review_reason(&e) {
-                    db.mark_op_for_review(&op.op_id, &e)?;
-                } else {
-                    db.fail_pending_op(&op.op_id, &e)?;
+                let error = if move_started { imap::MOVE_OUTCOME_UNKNOWN.to_owned() } else { error };
+                let single = group.len() == 1;
+                for op in group {
+                    if single && is_review_reason(&error) {
+                        db.mark_op_for_review(&op.op_id, &error)?;
+                    } else if single && changes_flag && op.attempt >= 4 {
+                        db.mark_op_for_review(&op.op_id, &format!("{FLAG_RETRIES_EXHAUSTED}{error}"))?;
+                    } else {
+                        db.fail_pending_op(&op.op_id, &error)?;
+                    }
+                    failed_slots.insert(op.slot_key);
                 }
-                failed_slots.insert(op.slot_key);
-                first_error.get_or_insert(e);
+                first_error.get_or_insert(error);
             }
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 pub async fn send_message_now(db: &Database, req: &ComposeRequest) -> Result<SendResponse, String> {

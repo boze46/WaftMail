@@ -120,12 +120,23 @@ export const api = {
         subject: string;
         action: string;
         reason: string;
+        retryable: boolean;
       }>
     >("review_sync_ops"),
   dismissReviewOp: (opId: string) =>
     invoke<void>("dismiss_review_op", { opId }),
+  retryReviewFlag: (opId: string) =>
+    invoke<void>("retry_review_flag", { opId }),
   accountRemovalCounts: (accountId: string) =>
     invoke<[number, number, number]>("account_removal_counts", { accountId }),
+  localStorageInfo: (accountId: string) =>
+    invoke<{ canClear: boolean; attachmentBytes: number; olderBodies: number; olderBodyBytes: number }>(
+      "local_storage_info", { accountId },
+    ),
+  clearLocalStorage: (accountId: string, olderBodies: boolean) =>
+    invoke<{ attachments: number; bodies: number; reclaimedBytes: number }>(
+      "clear_local_storage", { accountId, olderBodies },
+    ),
   removeAccount: (accountId: string) =>
     invoke<void>("remove_account", { accountId }),
   listFolders: (accountId?: string | null) =>

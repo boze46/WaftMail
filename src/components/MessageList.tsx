@@ -674,10 +674,14 @@ export const MessageList = memo(function MessageList() {
     checkedThreads.length > 0 && checkedThreads.every((t) => t.isStarred);
 
   const isCompact = settings.listDensity === "list";
-  const syncingEntry = Object.values(syncStatus).find(
-    (s) => s.state === "syncing"
+  const visibleSyncs = Object.values(syncStatus).filter(
+    (s) => activeAccountId === null || s.accountId === activeAccountId,
   );
-  const errorEntry = Object.values(syncStatus).find((s) => s.state === "error");
+  const syncingEntry = visibleSyncs.find((s) => s.state === "syncing" || s.state === "writing");
+  const errorEntry = visibleSyncs.find((s) => s.needsReauth)
+    ?? visibleSyncs.find((s) => s.needsReview)
+    ?? visibleSyncs.find((s) => s.state === "error");
+  const retryingEntry = visibleSyncs.find((s) => s.state === "retrying");
   // An account that waits for the user to sign in again or give a new password: retrying
   // cannot help, so the strip offers the fix itself. Also after a restart, when background
   // sync has stopped for it and no error is reported any more.
@@ -863,6 +867,7 @@ export const MessageList = memo(function MessageList() {
             <PressButton
               size="icon"
               tooltip={uiText("同步邮箱")}
+              disabled={isSyncing}
               onClick={() => void syncNow(activeAccountId)}
               className="waftmail-liquid-seg w-[32px] p-0"
             >
@@ -1272,7 +1277,7 @@ export const MessageList = memo(function MessageList() {
 
       {/* Calm Height-Animated Live Sync / Error Strip */}
       <AnimatePresence initial={false}>
-        {(syncingEntry || errorEntry || signInAccount) && (
+        {(syncingEntry || errorEntry || retryingEntry || signInAccount) && (
           <motion.div
             key="sync-footer"
             initial={{ opacity: 0, height: 0 }}
@@ -1294,7 +1299,7 @@ export const MessageList = memo(function MessageList() {
                     }
                   >
                     {signInAccount.authMethod === "password"
-                      ? uiText("{0} 的密码或授权码已失效", signInAccount.email)
+                      ? uiText("服务器拒绝了 {0} 的邮箱密码或授权码", signInAccount.email)
                       : uiText("{0} 需要重新授权", signInAccount.email)}
                   </span>
                   {signInAccount.authMethod === "password" ? (
@@ -1345,14 +1350,22 @@ export const MessageList = memo(function MessageList() {
               <span
                 className={cn(
                   "truncate",
-                  errorEntry
+                  errorEntry && !syncingEntry
                     ? "text-[var(--waftmail-red)]"
                     : "text-[var(--waftmail-ink-3)]"
                 )}
+                role="status"
+                title={uiDiagnostic((syncingEntry || errorEntry || retryingEntry)?.detail ?? "")}
               >
-                {syncingEntry?.progress
+                {syncingEntry?.state === "writing"
+                  ? uiText("正在提交邮件操作，剩余 {0} 项", syncingEntry.pendingOpsCount)
+                  : syncingEntry?.progress
                   ? uiText("正在同步 {0}…", syncingEntry.progress.folder)
-                  : uiDiagnostic((syncingEntry || errorEntry)?.detail ?? "")}
+                  : syncingEntry || errorEntry
+                    ? uiDiagnostic((syncingEntry || errorEntry)?.detail ?? "")
+                    : retryingEntry && (retryingEntry.pendingOpsCount > 0
+                      ? uiText("有 {0} 项邮件操作等待提交", retryingEntry.pendingOpsCount)
+                      : uiText("邮箱连接暂时失败，等待重试"))}
               </span>
               {syncingEntry?.progress && (
                 <span className="shrink-0 tabular-nums text-[var(--waftmail-ink-2)]"
@@ -1362,17 +1375,17 @@ export const MessageList = memo(function MessageList() {
                   {syncingEntry.progress.completed.toLocaleString()} / {syncingEntry.progress.total.toLocaleString()}
                 </span>
               )}
-              {errorEntry && (
+              {!syncingEntry && (errorEntry || retryingEntry) && (
                 <button
                   type="button"
                   onClick={() =>
-                    errorEntry.needsReview
+                    errorEntry?.needsReview
                       ? setSettingsOpen(true, "accounts")
-                      : void syncNow(errorEntry.accountId)
+                      : void syncNow((errorEntry || retryingEntry)?.accountId)
                   }
                   className="shrink-0 font-medium text-[var(--waftmail-accent-text)] hover:underline cursor-default"
                 >
-                  {errorEntry.needsReview ? uiText("去处理") : uiText("重试")}
+                  {errorEntry?.needsReview ? uiText("去处理") : uiText("重试")}
                 </button>
               )}
             </div>

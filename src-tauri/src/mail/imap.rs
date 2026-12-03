@@ -3,7 +3,7 @@ use crate::models::{ServerConfig, TestConnectionResult};
 use async_imap::types::{Flag, NameAttribute};
 use base64::Engine;
 use futures::StreamExt;
-use imap_proto::{MailboxDatum, Response, Status};
+use imap_proto::{AttributeValue, MailboxDatum, Response, Status};
 use mail_parser::MessageParser;
 use rustls::pki_types::ServerName;
 use std::path::Path;
@@ -132,11 +132,9 @@ pub(crate) async fn connect_imap(
         .await
         .map_err(|_| "IMAP 登录超时，请检查网络连接或授权码".to_string())?
         .map_err(|(e, _)| {
-            if credentials_rejected(&e) {
-                format!("{LOGIN_REJECTED}: {e}")
-            } else {
-                format!("IMAP 登录失败: {e}")
-            }
+            let detail = if credentials_rejected(&e) { LOGIN_REJECTED } else { LOGIN_RETRY };
+            // Server prose can echo the LOGIN command. Keep only known response codes.
+            format!("{detail}: {}", safe_login_code(&e))
         })?
     };
 
@@ -157,6 +155,36 @@ pub(crate) async fn connect_imap(
 /// Starts the message when the server turned the password or authorization code down. Sync
 /// reads it to ask for a new password instead of trying the rejected one again and again.
 pub(crate) const LOGIN_REJECTED: &str = "邮箱服务器拒绝了密码或授权码";
+
+const LOGIN_RETRY: &str = "IMAP 登录暂时失败";
+
+pub(crate) fn login_reply_code(error: &str) -> Option<&str> {
+    let (category, code) = error.split_once(": ")?;
+    (matches!(category, LOGIN_REJECTED | LOGIN_RETRY) && matches!(
+        code, "UNAVAILABLE" | "LIMIT" | "INUSE" | "SERVERBUG" | "EXPIRED" | "APP_PASSWORD_REQUIRED"
+            | "AUTHENTICATIONFAILED" | "LOGIN_NO" | "IO"
+    )).then_some(code)
+}
+
+fn safe_login_code(error: &async_imap::error::Error) -> &'static str {
+    use async_imap::error::Error;
+    let (Error::No(detail) | Error::Bad(detail)) = error else { return "IO"; };
+    let detail = detail.to_ascii_uppercase();
+    for (text, code) in [
+        ("[UNAVAILABLE]", "UNAVAILABLE"),
+        ("[LIMIT]", "LIMIT"),
+        ("[INUSE]", "INUSE"),
+        ("[SERVERBUG]", "SERVERBUG"),
+        ("[EXPIRED]", "EXPIRED"),
+        ("APPLICATION-SPECIFIC PASSWORD REQUIRED", "APP_PASSWORD_REQUIRED"),
+        ("[AUTHENTICATIONFAILED]", "AUTHENTICATIONFAILED"),
+    ] {
+        if detail.contains(text) {
+            return code;
+        }
+    }
+    "LOGIN_NO"
+}
 
 pub(crate) fn login_rejected(error: &str) -> bool {
     error.starts_with(LOGIN_REJECTED)
@@ -242,7 +270,13 @@ pub(crate) async fn sync_imap_account(
     attachments_dir: &Path,
     progress: impl FnMut(crate::models::SyncProgress),
 ) -> Result<usize, String> {
-    let connect = || connect_imap(cfg, email, secret_or_token, is_oauth);
+    let connect = || async {
+        let session = connect_imap(cfg, email, secret_or_token, is_oauth).await?;
+        if !is_oauth {
+            super::sync::imap_password_accepted(db, account_id)?;
+        }
+        Ok::<_, String>(session)
+    };
     let mut session = match existing {
         Some(session) => session,
         None => connect().await?,
@@ -293,7 +327,7 @@ where
     }
     let names = remote_folders.iter().map(|folder| folder.remote_name.as_str()).collect::<Vec<_>>();
     db.reconcile_imap_folders(account_id, &names)?;
-    let settled = db.count_pending_ops(Some(account_id))? == 0;
+    let pending_folders = db.pending_imap_folders(account_id)?;
     let window = db.sync_window()?;
     let mut session = Some(session);
     let mut total = 0;
@@ -310,7 +344,8 @@ where
         }
         let result = sync_folder(
             session.as_mut().expect("IMAP session connected"), db, account_id, email, attachments_dir,
-            folder, &folder_id, &display, settled, gmail_ids, window, &mut sent_name, &mut fallback_name,
+            folder, &folder_id, &display, !pending_folders.contains(&folder.remote_name), gmail_ids,
+            window, &mut sent_name, &mut fallback_name,
             &mut progress,
         ).await;
         match result {
@@ -336,8 +371,103 @@ where
     if let Some(error) = first_error {
         return Err(format!("未完整同步 {failed_folders} 个文件夹：{error}"));
     }
+    if gmail_ids {
+        if let Err(error) = db.share_cached_gmail_bodies(account_id) {
+            tracing::warn!("合并 Gmail 本地正文失败: {error}");
+        }
+    }
     db.mark_account_synced(account_id)?;
     Ok(total)
+}
+
+type FlagState = (bool, bool, bool);
+
+struct FlagRow {
+    uid: u32,
+    status: FlagState,
+    gmail_id: Option<u64>,
+    arrival: Option<i64>,
+}
+
+pub(crate) async fn checked_uid_search(
+    session: &mut ImapSession, criteria: &str,
+) -> Result<Option<std::collections::HashSet<u32>>, String> {
+    let mut uids = std::collections::HashSet::new();
+    let ok = checked_mail_command(session, &format!("UID SEARCH {criteria}"), |response| {
+        if let Response::MailboxData(MailboxDatum::Search(found)) = response {
+            uids.extend(found.iter().copied());
+        }
+    }).await?;
+    Ok(ok.then_some(uids))
+}
+
+async fn checked_mail_command(
+    session: &mut ImapSession, query: &str, mut consume: impl FnMut(&Response<'_>),
+) -> Result<bool, String> {
+    let tag = tokio::time::timeout(std::time::Duration::from_secs(60), session.run_command(query))
+        .await.map_err(|_| "IMAP 命令超时")?.map_err(|e| e.to_string())?;
+    loop {
+        let response = tokio::time::timeout(std::time::Duration::from_secs(60), session.read_response())
+            .await.map_err(|_| "IMAP 邮件读取超时")?.map_err(|e| e.to_string())?
+            .ok_or("读取 IMAP 邮件时连接已关闭")?;
+        match response.parsed() {
+            Response::Done { tag: done, status, .. } if *done == tag => return Ok(*status == Status::Ok),
+            Response::Data { status: Status::Bye, .. } => return Err("读取 IMAP 邮件时连接已关闭".into()),
+            other => consume(other),
+        }
+    }
+}
+
+/// The library's FETCH stream discards the tagged status. A rejected or partial
+/// metadata command must never be interpreted as an empty successful inventory.
+async fn fetch_flag_rows(session: &mut ImapSession, query: &str) -> Result<Option<Vec<FlagRow>>, String> {
+    let mut rows = Vec::new();
+    let ok = checked_mail_command(session, query, |response| {
+        if let Response::Fetch(_, attrs) = response {
+                let mut uid = None;
+                let mut status = None;
+                let mut gmail_id = None;
+                let mut arrival = None;
+                for attr in attrs {
+                    match attr {
+                        AttributeValue::Uid(value) => uid = Some(*value),
+                        AttributeValue::Flags(value) => {
+                            let has = |flag| value.iter().any(|it| Flag::from(it.as_ref()) == flag);
+                            status = Some((!has(Flag::Seen), has(Flag::Flagged), has(Flag::Draft)));
+                        }
+                        AttributeValue::GmailMsgId(value) => gmail_id = Some(*value),
+                        AttributeValue::InternalDate(value) => {
+                            arrival = chrono::DateTime::parse_from_str(value.as_ref(), "%d-%b-%Y %H:%M:%S %z")
+                                .ok().map(|date| date.timestamp_millis());
+                        }
+                        _ => {}
+                    }
+                }
+                // Servers may also send unrelated unsolicited FETCH updates.
+                if let (Some(uid), Some(status)) = (uid, status) {
+                    rows.push(FlagRow { uid, status, gmail_id, arrival });
+                }
+        }
+    }).await?;
+    Ok(ok.then_some(rows))
+}
+
+fn previous_modseq(saved: &str, current: &str, epoch: i64, next: i64, known: usize) -> Option<u64> {
+    let (old, count) = saved.split_once('|').map_or((saved, None), |(value, count)| (value, Some(count)));
+    let mut old = old.splitn(5, ':');
+    let mut new = current.splitn(5, ':');
+    let old_epoch = old.next()?.parse::<i64>().ok()?;
+    let old_next = old.next()?.parse::<i64>().ok()?;
+    let old_total = old.next()?.parse::<usize>().ok()?;
+    let old_modseq = old.next()?.parse::<u64>().ok()?;
+    let new_epoch = new.next()?.parse::<i64>().ok()?;
+    let new_next = new.next()?.parse::<i64>().ok()?;
+    new.next()?;
+    let new_modseq = new.next()?.parse::<u64>().ok()?;
+    (old_epoch == epoch && epoch == new_epoch && next > 0 && old_next == next && new_next >= next
+        && old_modseq > 0 && new_modseq >= old_modseq && old.next() == new.next()
+        && count.map_or(Some(old_total), |value| value.parse().ok()) == Some(known))
+        .then_some(old_modseq)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -375,8 +505,8 @@ async fn sync_folder(
             let range = window.map(|window| format!(":last-{}-days", window.days)).unwrap_or_default();
             format!("{epoch}:{next}:{}:{modseq}{suffix}{range}", mailbox.exists)
         });
+    let saved = db.get_sync_cursor(account_id, &snapshot_key)?;
     if let Some(current) = fingerprint.as_deref() {
-        let saved = db.get_sync_cursor(account_id, &snapshot_key)?;
         let unchanged = match window {
             None => known.len() == mailbox.exists as usize && saved.as_deref() == Some(current),
             Some(_) => saved.as_deref().and_then(|saved| saved.rsplit_once('|'))
@@ -403,39 +533,72 @@ async fn sync_folder(
     // Messages outside the download range, by the arrival time the server recorded.
     let mut outside = std::collections::HashSet::new();
     if mailbox.exists > 0 {
-        let query = match (gmail_ids, window.is_some()) {
+        let items = match (gmail_ids, window.is_some()) {
             (false, false) => "(UID FLAGS)",
             (true, false) => "(UID FLAGS X-GM-MSGID)",
             (false, true) => "(UID FLAGS INTERNALDATE)",
             (true, true) => "(UID FLAGS INTERNALDATE X-GM-MSGID)",
         };
-        let mut flags = tokio::time::timeout(
-            std::time::Duration::from_secs(60), session.uid_fetch("1:*", query),
-        ).await.map_err(|_| "IMAP 标记读取超时")?.map_err(|e| e.to_string())?;
-        while let Some(row) = tokio::time::timeout(std::time::Duration::from_secs(60), flags.next())
-            .await.map_err(|_| "IMAP 标记读取超时")?
-        {
-            let row = row.map_err(|e| e.to_string())?;
-            let uid = row.uid.ok_or("邮件标记缺少 UID")?;
-            let status = (
-                !row.flags().any(|f| f == Flag::Seen),
-                row.flags().any(|f| f == Flag::Flagged),
-                folder.role == "drafts" || row.flags().any(|f| f == Flag::Draft),
-            );
-            present.insert(uid);
-            if window.is_some_and(|window| !window.includes(row.internal_date().map(|date| date.timestamp_millis()))) {
+        let baseline = if settled && previous_epoch == epoch {
+            saved.as_deref().zip(fingerprint.as_deref())
+                .and_then(|(saved, current)| previous_modseq(saved, current, epoch, previous_next, known.len()))
+        } else {
+            None
+        };
+        let mut delta = None;
+        if let Some(modseq) = baseline {
+            // CONDSTORE reports changed flags, not expunged UIDs. Check membership before
+            // advancing the checkpoint and fall back if the server refuses the extension.
+            if let Some(members) = checked_uid_search(session, "ALL").await? {
+                let query = format!("UID FETCH 1:* {items} (CHANGEDSINCE {modseq})");
+                if let Some(rows) = fetch_flag_rows(session, &query).await? {
+                    let seen: std::collections::HashSet<_> = rows.iter().map(|row| row.uid).collect();
+                    if members.len() == mailbox.exists as usize
+                        && members.iter().all(|uid| i64::from(*uid) < previous_next || known.contains_key(uid) || seen.contains(uid))
+                    {
+                        delta = Some((members, rows));
+                    }
+                }
+            }
+        }
+        let rows = match delta {
+            Some((members, rows)) => {
+                // The previous complete pass already evaluated any uncached UIDs before
+                // UIDNEXT. The saved range still matches and the rolling cutoff moves forward.
+                outside.extend(members.iter().copied().filter(|uid| i64::from(*uid) < previous_next && !known.contains_key(uid)));
+                present.extend(members);
+                rows
+            }
+            None => {
+                let rows = fetch_flag_rows(session, &format!("UID FETCH 1:* {items}")).await?
+                    .ok_or("IMAP 服务器拒绝读取邮件标记")?;
+                present.extend(rows.iter().map(|row| row.uid));
+                if present.len() != mailbox.exists as usize {
+                    return Err("IMAP 目录在核对期间发生变化，请重试".into());
+                }
+                rows
+            }
+        };
+        for row in rows {
+            let uid = row.uid;
+            if !present.contains(&uid) {
+                continue;
+            }
+            let mut status = row.status;
+            status.2 |= folder.role == "drafts";
+            if window.is_some_and(|window| !window.includes(row.arrival)) {
                 outside.insert(uid);
             }
             if known.get(&uid).is_some_and(|value| value != &status) {
                 changes.push((uid, status));
             }
-            if let Some(id) = row.gmail_msg_id().filter(|_| gmail_ids) {
+            if let Some(id) = row.gmail_id.filter(|_| gmail_ids) {
                 let key = format!("{}{id}", crate::db::GMAIL_IMAP_PREFIX);
                 if known.contains_key(&uid) && known_ids.get(&uid) != Some(&key) {
                     identities.push((uid, key.clone()));
                 }
                 if !known.contains_key(&uid) || legacy.contains(&uid) {
-                    ids.insert(uid, key);
+                    ids.insert(uid, (key, status));
                 }
             }
         }
@@ -489,11 +652,41 @@ async fn fetch_and_store_sequence(
     role: &str,
     uid_validity: i64,
     batch: &[u32],
-    gmail_ids: &std::collections::HashMap<u32, String>,
+    gmail_ids: &std::collections::HashMap<u32, (String, FlagState)>,
     attachments_dir: &Path,
     sent_name: &mut Option<String>,
     fallback_name: &mut Option<String>,
 ) -> Result<usize, String> {
+    let mut missing = Vec::new();
+    for &uid in batch {
+        let cached = match gmail_ids.get(&uid) {
+            Some((key, (_, _, false))) => db.cached_gmail_input(account_id, key)?,
+            _ => None,
+        };
+        let Some(mut input) = cached else {
+            missing.push(uid);
+            continue;
+        };
+        let (_, (unread, starred, draft)) = &gmail_ids[&uid];
+        let id = format!("{folder_id}:imap:{uid_validity}:{uid}");
+        for att in &mut input.attachments {
+            let index = att.id.rsplit(':').next().unwrap_or_default();
+            att.id = format!("{id}:att:{index}");
+            att.message_id = id.clone();
+        }
+        input.id = id;
+        input.folder_id = folder_id.to_owned();
+        input.remote_uid = Some(i64::from(uid));
+        input.uid_validity = Some(uid_validity);
+        apply_imap_location_flags(&mut input, role, (*unread, *starred, *draft));
+        note_account_name(&input, role, account_email, sent_name, fallback_name);
+        db.upsert_message(input)?;
+    }
+    let reused = batch.len() - missing.len();
+    if missing.is_empty() {
+        return Ok(reused);
+    }
+    let batch = &missing;
     let query = "(UID FLAGS INTERNALDATE BODY.PEEK[])";
     let range = batch.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let mut stored = std::collections::HashSet::with_capacity(batch.len());
@@ -534,38 +727,13 @@ async fn fetch_and_store_sequence(
                 fetch.internal_date().map(|date| date.timestamp_millis()),
             )?;
 
-            let from = &input.from;
-            if role == "sent"
-                && sent_name.is_none()
-                && from.email.eq_ignore_ascii_case(account_email)
-                && !from.name.trim().is_empty()
-                && !from.name.contains('@')
-                && from.name != "未知发件人"
-            {
-                *sent_name = Some(from.name.trim().to_string());
-            } else if fallback_name.is_none() {
-                for p in input.to.iter().chain(input.cc.iter()) {
-                    if p.email.eq_ignore_ascii_case(account_email)
-                        && !p.name.trim().is_empty()
-                        && !p.name.contains('@')
-                    {
-                        *fallback_name = Some(p.name.trim().to_string());
-                        break;
-                    }
-                }
-            }
+            note_account_name(&input, role, account_email, sent_name, fallback_name);
 
             input.remote_uid = Some(uid as i64);
             input.uid_validity = Some(uid_validity);
-            input.provider_msg_id = Some(gmail_ids.get(&uid).cloned()
+            input.provider_msg_id = Some(gmail_ids.get(&uid).map(|(key, _)| key.clone())
                 .unwrap_or_else(|| format!("{folder_id}:{uid_validity}:{uid}")));
-            input.is_unread = !is_seen;
-            input.is_starred = is_flagged;
-            input.is_draft = is_draft_flag || role == "drafts";
-            input.is_sent = role == "sent";
-            input.is_trash = role == "trash";
-            input.is_spam = role == "spam";
-            input.in_inbox = role == "inbox";
+            apply_imap_location_flags(&mut input, role, (!is_seen, is_flagged, is_draft_flag));
             db.upsert_message(input)?;
             stored.insert(uid);
         }
@@ -575,7 +743,35 @@ async fn fetch_and_store_sequence(
         let unreadable: Vec<_> = batch.iter().copied().filter(|uid| !stored.contains(uid)).collect();
         tracing::warn!(folder_id, uid_validity, uids = ?unreadable, "IMAP messages left for retry");
     }
-    Ok(stored.len())
+    Ok(reused + stored.len())
+}
+
+fn apply_imap_location_flags(input: &mut crate::db::UpsertMessageInput, role: &str, status: FlagState) {
+    input.is_unread = status.0;
+    input.is_starred = status.1;
+    input.is_draft = status.2 || role == "drafts";
+    input.is_sent = role == "sent";
+    input.is_trash = role == "trash";
+    input.is_spam = role == "spam";
+    input.in_inbox = role == "inbox";
+}
+
+fn note_account_name(
+    input: &crate::db::UpsertMessageInput,
+    role: &str,
+    account_email: &str,
+    sent_name: &mut Option<String>,
+    fallback_name: &mut Option<String>,
+) {
+    let from = &input.from;
+    let belongs_to_account = |p: &crate::models::Participant| p.email.eq_ignore_ascii_case(account_email)
+        && !p.name.trim().is_empty() && !p.name.contains('@');
+    if role == "sent" && sent_name.is_none() && belongs_to_account(from) && from.name != "未知发件人" {
+        *sent_name = Some(from.name.trim().to_owned());
+    } else if fallback_name.is_none() {
+        *fallback_name = input.to.iter().chain(input.cc.iter()).find(|p| belongs_to_account(p))
+            .map(|p| p.name.trim().to_owned());
+    }
 }
 
 pub async fn download_attachment(
@@ -589,33 +785,37 @@ pub async fn download_attachment(
     index: usize,
 ) -> Result<Vec<u8>, String> {
     let mut session = connect_imap(cfg, email, secret, oauth).await?;
+    let bytes = read_location_bytes(&mut session, folder, epoch, uid).await?;
+    let msg = MessageParser::default().parse(&bytes).ok_or("无法解析附件")?;
+    let part = msg.attachments().nth(index).ok_or("找不到远端附件")?;
+    Ok(part.contents().to_vec())
+}
+
+pub(crate) async fn read_location_bytes(
+    session: &mut ImapSession, folder: &str, epoch: i64, uid: u32,
+) -> Result<Vec<u8>, String> {
     let mailbox = tokio::time::timeout(std::time::Duration::from_secs(60), session.examine(folder))
         .await
         .map_err(|_| "IMAP 打开目录超时")?
         .map_err(|e| e.to_string())?;
     if mailbox.uid_validity.map(i64::from) != Some(epoch) {
-        return Err("邮件目录已变更，请刷新后重新打开附件".into());
+        return Err("邮件目录已变更，请刷新后重试".into());
     }
-    let mut rows = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])"),
-    )
-    .await
-    .map_err(|_| "IMAP 附件读取超时")?
-    .map_err(|e| e.to_string())?;
-    let row = tokio::time::timeout(std::time::Duration::from_secs(90), rows.next())
-        .await
-        .map_err(|_| "IMAP 附件传输超时")?
-        .ok_or("找不到远端邮件")?
-        .map_err(|e| e.to_string())?;
-    if row.uid != Some(uid) {
-        return Err("邮件编号已变化".into());
+    let mut bytes = None;
+    let ok = checked_mail_command(session, &format!("UID FETCH {uid} (UID BODY.PEEK[])"), |response| {
+        let Response::Fetch(_, attrs) = response else { return; };
+        if attrs.iter().any(|value| matches!(value, AttributeValue::Uid(id) if *id == uid)) {
+            bytes = attrs.iter().find_map(|value| match value {
+                AttributeValue::BodySection { section: None, data: Some(body), .. }
+                | AttributeValue::Rfc822(Some(body)) => Some(body.to_vec()),
+                _ => None,
+            }).or(bytes.take());
+        }
+    }).await?;
+    if !ok {
+        return Err("IMAP 服务器拒绝读取邮件正文".into());
     }
-    let msg = MessageParser::default()
-        .parse(row.body().ok_or("正文为空")?)
-        .ok_or("无法解析附件")?;
-    let part = msg.attachments().nth(index).ok_or("找不到远端附件")?;
-    Ok(part.contents().to_vec())
+    bytes.ok_or_else(|| "找不到远端邮件".into())
 }
 
 #[derive(Clone, Copy)]
@@ -759,12 +959,18 @@ pub(crate) async fn apply_imap_action(
         if expected == 0 || validity != Some(expected) {
             return Err(CHANGED_FOLDER.into());
         }
-        let uid_set = uids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         if let Some(flags) = flags {
-            session.run_command_and_check_ok(&format!("UID STORE {uid_set} {flags}"))
-                .await
-                .map_err(|e| e.to_string())?;
+            let mut uids = uids;
+            uids.sort_unstable();
+            uids.dedup();
+            for batch in uids.chunks(200) {
+                let uid_set = batch.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+                session.run_command_and_check_ok(&format!("UID STORE {uid_set} {flags}"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
         } else if let (Some(destination), Some(mode)) = (destination, mode) {
+            let uid_set = uids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             if destination == folder {
                 continue;
             }
@@ -1437,6 +1643,7 @@ mod tests {
                         reply += "* 1 FETCH (UID 1 FLAGS () X-GM-MSGID 253)\r\n";
                         if inbox { reply += "* 2 FETCH (UID 2 FLAGS () X-GM-MSGID 254)\r\n"; }
                     } else if command.contains("BODY.PEEK[]") {
+                        assert!(inbox, "Gmail reuses the inbox body for the All Mail copy");
                         for uid in command.split_whitespace().nth(2).unwrap().split(',') {
                             if first_round && inbox && uid == "2" {
                                 reply += "* 2 FETCH (UID 2 FLAGS () BODY[] NIL)\r\n";
@@ -1482,6 +1689,8 @@ mod tests {
             let archive = folders.iter().find(|folder| folder.remote_name == "All Mail").unwrap();
             assert_eq!(db.imap_gmail_ids(&inbox.id, 7).unwrap().get(&1).unwrap(), "gmail-imap:253");
             assert_eq!(db.imap_gmail_ids(&archive.id, 7).unwrap().get(&1).unwrap(), "gmail-imap:253");
+            let archive_mail = db.get_message_for_security(&format!("{}:imap:7:1", archive.id)).unwrap().unwrap();
+            assert!(archive_mail.text_body.contains("Body 1"));
             task.await.unwrap();
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -1492,18 +1701,18 @@ mod tests {
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listings = Arc::new(AtomicUsize::new(0));
+        let changes = Arc::new(AtomicUsize::new(0));
         let modseq = Arc::new(AtomicU64::new(5));
         let db = Database::open_in_memory().unwrap();
         db.seed_demo_if_empty().unwrap();
         let a = db.list_accounts().unwrap().remove(0);
         let mut synced = Vec::new();
-        for round in 0..3 {
-            if round == 2 {
-                // Someone read message 1 elsewhere: the server's change counter moves.
-                modseq.store(6, Ordering::SeqCst);
+        for round in 0..5 {
+            if round >= 2 {
+                modseq.store(4 + round, Ordering::SeqCst);
             }
             let (client, server) = tokio::io::duplex(64 * 1024);
-            let (listings, modseq) = (listings.clone(), modseq.clone());
+            let (listings, changes, modseq) = (listings.clone(), changes.clone(), modseq.clone());
             let task = tokio::spawn(async move {
                 let (rx, mut tx) = tokio::io::split(server);
                 let mut rx = BufReader::new(rx);
@@ -1518,9 +1727,11 @@ mod tests {
                         response += "* LIST () \"/\" \"INBOX\"\r\n";
                     } else if command.starts_with("EXAMINE ") {
                         response += &format!(
-                            "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 3] next\r\n* OK [HIGHESTMODSEQ {}] modseq\r\n",
-                            modseq.load(Ordering::SeqCst)
+                            "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT {}] next\r\n* OK [HIGHESTMODSEQ {}] modseq\r\n",
+                            if round >= 2 { 4 } else { 3 }, modseq.load(Ordering::SeqCst)
                         );
+                    } else if command == "UID SEARCH ALL" {
+                        response += "* SEARCH 1 3\r\n";
                     } else if command.starts_with("UID FETCH") {
                         if command.contains("BODY.PEEK") {
                             for uid in command.split_whitespace().nth(2).unwrap().split(',') {
@@ -1530,16 +1741,26 @@ mod tests {
                                     body.len()
                                 );
                             }
+                        } else if command.contains("CHANGEDSINCE") {
+                            changes.fetch_add(1, Ordering::SeqCst);
+                            if round == 2 {
+                                assert!(command.ends_with("(CHANGEDSINCE 5)"), "{command}");
+                                response += "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n* 2 FETCH (UID 3 FLAGS ())\r\n";
+                            } else {
+                                tx.write_all(format!("{tag} BAD extension refused\r\n").as_bytes()).await.unwrap();
+                                continue;
+                            }
                         } else {
                             listings.fetch_add(1, Ordering::SeqCst);
-                            let seen = if modseq.load(Ordering::SeqCst) > 5 {
-                                "\\Seen"
+                            if round == 4 {
+                                tx.write_all(format!("* 1 FETCH (UID 1 FLAGS ())\r\n{tag} NO incomplete\r\n").as_bytes()).await.unwrap();
+                                continue;
+                            }
+                            response += if round == 3 {
+                                "* 1 FETCH (UID 1 FLAGS (\\Seen \\Flagged))\r\n* 2 FETCH (UID 3 FLAGS ())\r\n"
                             } else {
-                                ""
+                                "* 1 FETCH (UID 1 FLAGS ())\r\n* 2 FETCH (UID 2 FLAGS ())\r\n"
                             };
-                            response += &format!(
-                                "* 1 FETCH (UID 1 FLAGS ({seen}))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n"
-                            );
                         }
                     } else if command.starts_with("LOGOUT") {
                         response += "* BYE logging out\r\n";
@@ -1556,16 +1777,14 @@ mod tests {
                 .await
                 .map_err(|(e, _)| e)
                 .unwrap();
-            synced.push(
-                sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."), false, || async { Err("unexpected reconnect".into()) }, |_| {})
-                    .await
-                    .unwrap(),
-            );
+            let result = sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."), false,
+                || async { Err("unexpected reconnect".into()) }, |_| {}).await;
+            if round == 4 { assert!(result.is_err()); } else { synced.push(result.unwrap()); }
             task.await.unwrap();
         }
-        assert_eq!(synced, [2, 0, 0]);
-        // Listed on the first sync and again once the counter moved; skipped in between.
-        assert_eq!(listings.load(Ordering::SeqCst), 2);
+        assert_eq!(synced, [2, 0, 1, 0]);
+        assert_eq!(listings.load(Ordering::SeqCst), 3);
+        assert_eq!(changes.load(Ordering::SeqCst), 3);
         let inbox = db
             .list_folders(Some(&a.id))
             .unwrap()
@@ -1574,7 +1793,9 @@ mod tests {
             .unwrap();
         let flags = db.imap_flags(&inbox.id, 7).unwrap();
         assert!(!flags[&1].0, "message 1 was read on the server");
-        assert!(flags[&2].0, "message 2 is still unread");
+        assert!(flags[&1].1, "the completed fallback set the star");
+        assert!(!flags.contains_key(&2) && flags.contains_key(&3));
+        assert!(flags[&3].0, "the new message is unread");
     }
 
     #[test]

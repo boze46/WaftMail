@@ -106,7 +106,7 @@ impl Database {
                    ORDER BY last_date DESC LIMIT ?1
                  )
                  SELECT m.id, m.thread_id, m.from_name, m.from_email, m.subject, m.snippet,
-                        COALESCE(b.text,''), COALESCE(b.html,''), m.otp_code, m.list_unsubscribe,
+                        COALESCE(g.text,b.text,''), COALESCE(g.html,b.html,''), m.otp_code, m.list_unsubscribe,
                         COALESCE(b.body_version,0),
                         EXISTS(SELECT 1 FROM contacts c WHERE c.email=lower(m.from_email) AND c.sent_count>0)
                  FROM recent r
@@ -115,9 +115,11 @@ impl Database {
                      AND is_spam=0 AND is_trash=0
                    ORDER BY date DESC, rowid DESC LIMIT 1)
                  LEFT JOIN message_bodies b ON b.message_id=m.id
+                 LEFT JOIN gmail_message_bodies g ON g.id=b.shared_body_id
                  LEFT JOIN message_triage t ON t.message_id=m.id
                  JOIN accounts a ON a.id=m.account_id
                  WHERE (t.message_id IS NULL OR t.body_version IS NOT COALESCE(b.body_version,0))
+                   AND COALESCE(b.evicted,0)=0
                    AND (?3 IS NULL OR (a.provider!='demo'
                         AND a.decision_baseline_at IS NOT NULL
                         AND m.date>max(?3,a.decision_baseline_at)

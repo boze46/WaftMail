@@ -222,6 +222,7 @@ function applyThemeClass(theme: AppSettings["theme"]): "light" | "dark" {
 
 let settingsLoad: Promise<void> | undefined;
 let settingsWrites = Promise.resolve();
+const syncRequests = new Set<string | null>();
 
 function showSettings(settings: AppSettings) {
   const resolvedTheme = applyThemeClass(settings.theme);
@@ -1268,9 +1269,16 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
   },
 
   syncNow: async (accountId = null) => {
+    if (syncRequests.has(null) || syncRequests.has(accountId) || (accountId === null && syncRequests.size > 0)) return;
+    syncRequests.add(accountId);
     try {
       const count = await api.syncAccount(accountId);
-      toast.success(count > 0 ? uiText("已同步 {0} 封新邮件", count) : uiText("邮箱已是最新状态"));
+      const unfinished = Object.values(get().syncStatus).some(
+        (status) => (accountId === null || accountId === status.accountId) && status.pendingOpsCount > 0,
+      );
+      if (count > 0 || !unfinished) {
+        toast.success(count > 0 ? uiText("已同步 {0} 封新邮件", count) : uiText("邮箱已是最新状态"));
+      }
     } catch (e) {
       // Paused actions are not retried by syncing again; point to where they are resolved.
       const paused = Object.values(get().syncStatus).some(
@@ -1282,6 +1290,8 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
           onClick: () => get().setSettingsOpen(true, "accounts"),
         },
       } : undefined);
+    } finally {
+      syncRequests.delete(accountId);
     }
   },
 

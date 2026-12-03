@@ -2,6 +2,7 @@ pub mod schema;
 mod folders;
 pub mod seed;
 pub mod triage;
+pub(crate) mod storage;
 #[cfg(target_os = "macos")]
 mod agent;
 
@@ -1238,26 +1239,34 @@ impl Database {
         };
         let truncated_body: String = plain_for_search.chars().take(20_000).collect();
         let content_bytes = (input.html_body.len() + input.text_body.len()) as i64;
+        let shared = storage::shared_gmail_body(conn, &input.account_id, input.provider_msg_id.as_deref(),
+            input.is_draft, &input.html_body, &input.text_body)?;
+        let (html, text, bytes) = if shared.is_some() { ("", "", 0) }
+            else { (input.html_body.as_str(), input.text_body.as_str(), content_bytes) };
 
         conn.execute(
             r#"
-            INSERT INTO message_bodies (message_id, html, text, search_text, content_bytes, accessed_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO message_bodies (message_id, html, text, search_text, content_bytes, accessed_at, shared_body_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(message_id) DO UPDATE SET
-                body_version = body_version + (html IS NOT excluded.html OR text IS NOT excluded.text),
+                body_version = body_version + (html IS NOT excluded.html OR text IS NOT excluded.text
+                    OR shared_body_id IS NOT excluded.shared_body_id OR evicted<>0),
                 html = excluded.html,
                 text = excluded.text,
                 search_text = excluded.search_text,
                 content_bytes = excluded.content_bytes,
-                accessed_at = excluded.accessed_at
+                accessed_at = excluded.accessed_at,
+                shared_body_id = excluded.shared_body_id,
+                evicted = 0
             "#,
             params![
                 message_id,
-                input.html_body,
-                input.text_body,
+                html,
+                text,
                 truncated_body,
-                content_bytes,
+                bytes,
                 now,
+                shared,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -2107,8 +2116,10 @@ impl Database {
         let conn = self.quick.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let body = tx.query_row(
-            "SELECT COALESCE(b.html,''),COALESCE(b.text,'') FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id=m.id WHERE m.id=?1 AND COALESCE(b.body_version,0)=?2",
+            "SELECT COALESCE(g.html,b.html,''),COALESCE(g.text,b.text,'') FROM messages m
+             LEFT JOIN message_bodies b ON b.message_id=m.id
+             LEFT JOIN gmail_message_bodies g ON g.id=b.shared_body_id
+             WHERE m.id=?1 AND COALESCE(b.body_version,0)=?2 AND COALESCE(b.evicted,0)=0",
             params![id, version],
             |row| Ok(MessageBody {
                 html_body: row.get(0)?,
@@ -2370,14 +2381,16 @@ impl Database {
                   AND NOT EXISTS (SELECT 1 FROM pending_ops AS earlier
                     WHERE earlier.account_id=current.account_id AND earlier.slot_key=current.slot_key AND earlier.seq<current.seq
                       AND ((earlier.state IN ('pending','failed') AND earlier.next_attempt_at>?2)
-                        OR (earlier.state='review' AND earlier.last_error=?3)))
+                        OR (earlier.state='review' AND (earlier.last_error=?3
+                          OR instr(earlier.last_error,?4)=1))))
                 ORDER BY seq ASC
-                LIMIT 20
+                LIMIT 100
                 "#,
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![account_id, now, crate::mail::imap::MOVE_OUTCOME_UNKNOWN], |r| {
+            .query_map(params![account_id, now, crate::mail::imap::MOVE_OUTCOME_UNKNOWN,
+                crate::mail::sync::FLAG_RETRIES_EXHAUSTED], |r| {
                 Ok(PendingOp {
                     op_id: r.get(0)?,
                     account_id: r.get(1)?,
@@ -2398,6 +2411,18 @@ impl Database {
             ops.push(item.map_err(|e| e.to_string())?);
         }
         Ok(ops)
+    }
+
+    pub(crate) fn pending_imap_folders(&self, account: &str) -> Result<HashSet<String>, String> {
+        let conn = self.read.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(location.value,'$[0]') FROM pending_ops p, json_each(p.payload_json,'$.remote_uids') location
+               WHERE p.account_id=?1 AND p.state!='settled'
+             UNION SELECT f.remote_name FROM pending_ops p JOIN folders f ON f.id=json_extract(p.payload_json,'$.target_folder_id')
+               WHERE p.account_id=?1 AND p.state!='settled'",
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([account], |row| row.get(0)).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
     }
 
     pub fn count_pending_ops(&self, account_id: Option<&str>) -> Result<i64, String> {
@@ -2454,17 +2479,20 @@ impl Database {
     pub fn sync_review_items(&self) -> Result<Vec<crate::models::SyncReviewItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt=conn.prepare("SELECT p.op_id,p.account_id,COALESCE(t.subject,'原邮件已变更'),
-          json_extract(p.payload_json,'$.action'),p.last_error FROM pending_ops p
+          json_extract(p.payload_json,'$.action'),p.last_error,
+          json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar') AND instr(p.last_error,?1)=1
+          FROM pending_ops p
           LEFT JOIN threads t ON t.id=json_extract(p.payload_json,'$.thread_id') AND t.account_id=p.account_id
           WHERE p.state='review' ORDER BY p.seq").map_err(|e|e.to_string())?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map([crate::mail::sync::FLAG_RETRIES_EXHAUSTED], |r| {
                 Ok(crate::models::SyncReviewItem {
                     id: r.get(0)?,
                     account_id: r.get(1)?,
                     subject: r.get(2)?,
                     action: r.get(3)?,
                     reason: r.get(4)?,
+                    retryable: r.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -2474,19 +2502,45 @@ impl Database {
 
     pub fn dismiss_review_op(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         // The dismissed change exists only locally. Forget the "folder unchanged" snapshots so
         // the next sync compares every flag with the server again and puts things right.
-        conn.execute(
+        tx.execute(
             "DELETE FROM sync_state WHERE scope LIKE 'imap_snapshot:%' AND account_id IN
                (SELECT account_id FROM pending_ops WHERE op_id=?1 AND state='review')",
             [id],
         )
         .map_err(|e| e.to_string())?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM pending_ops WHERE op_id=?1 AND state='review'",
             [id],
         )
         .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn retry_review_flag(&self, id: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "UPDATE pending_ops SET state='pending',attempt=0,next_attempt_at=?2,last_error=NULL,updated_at=?2
+              WHERE op_id=?1 AND state='review' AND instr(last_error,?3)=1
+                AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar')
+              RETURNING account_id",
+            params![id, Utc::now().timestamp_millis(), crate::mail::sync::FLAG_RETRIES_EXHAUSTED],
+            |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn nudge_failed_flags(&self, account: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE pending_ops SET next_attempt_at=?2 WHERE account_id=?1 AND state='failed'
+              AND next_attempt_at>?2 AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar')
+              AND lower(COALESCE(last_error,'')) NOT LIKE '%limit%'
+              AND lower(COALESCE(last_error,'')) NOT LIKE '%too many%'
+              AND lower(COALESCE(last_error,'')) NOT LIKE '%throttl%'",
+            params![account, Utc::now().timestamp_millis()],
+        ).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -2803,7 +2857,8 @@ impl Database {
             .unwrap_or(0);
         let body_bytes: i64 = conn
             .query_row(
-                "SELECT COALESCE(SUM(content_bytes), 0) FROM message_bodies",
+                "SELECT COALESCE((SELECT SUM(content_bytes) FROM message_bodies),0)
+                      + COALESCE((SELECT SUM(length(CAST(html AS BLOB))+length(CAST(text AS BLOB))) FROM gmail_message_bodies),0)",
                 [],
                 |r| r.get(0),
             )
@@ -3173,11 +3228,12 @@ impl Database {
 const MESSAGE_SELECT: &str = "SELECT m.id,m.thread_id,m.account_id,m.remote_uid,m.rfc_message_id,
     m.subject,m.snippet,m.from_name,m.from_email,m.to_json,m.cc_json,m.bcc_json,m.date,
     m.is_unread,m.is_starred,m.is_draft,
-    CASE WHEN ?3 THEN '' ELSE COALESCE(b.html,'') END,
-    CASE WHEN ?3 THEN '' ELSE COALESCE(b.text,'') END,m.tracker_count,
+    CASE WHEN ?3 THEN '' ELSE COALESCE(g.html,b.html,'') END,
+    CASE WHEN ?3 THEN '' ELSE COALESCE(g.text,b.text,'') END,m.tracker_count,
     m.tracker_vendors_json,m.otp_code,m.list_unsubscribe,m.list_unsubscribe_post,m.local_state,
     m.reply_to_json,s.payload_json,m.is_spam,CASE WHEN ?3 THEN COALESCE(b.body_version,0) END
     FROM messages m LEFT JOIN message_bodies b ON b.message_id=m.id
+    LEFT JOIN gmail_message_bodies g ON g.id=b.shared_body_id
     LEFT JOIN security_analyses s ON s.message_id=m.id";
 
 fn has_real_account(conn: &Connection) -> Result<bool, String> {

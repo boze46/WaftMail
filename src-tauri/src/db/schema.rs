@@ -368,7 +368,43 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     upgrade_to_v8(conn)?;
     upgrade_to_v9(conn)?;
+    upgrade_to_v10(conn)?;
     revalidate_cached_otp(conn)
+}
+
+fn upgrade_to_v10(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 10 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS gmail_message_bodies (
+             id BLOB PRIMARY KEY, html TEXT NOT NULL, text TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    for (column, definition) in [("shared_body_id", "BLOB"), ("evicted", "INTEGER NOT NULL DEFAULT 0")] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('message_bodies') WHERE name=?1)", [column], |r| r.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch(&format!("ALTER TABLE message_bodies ADD COLUMN {column} {definition}"))?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_message_bodies_shared ON message_bodies(shared_body_id) WHERE shared_body_id IS NOT NULL;
+         CREATE TRIGGER IF NOT EXISTS release_deleted_gmail_body AFTER DELETE ON message_bodies
+            WHEN OLD.shared_body_id IS NOT NULL BEGIN
+            DELETE FROM gmail_message_bodies WHERE id=OLD.shared_body_id
+               AND NOT EXISTS(SELECT 1 FROM message_bodies WHERE shared_body_id=OLD.shared_body_id);
+         END;
+         CREATE TRIGGER IF NOT EXISTS release_updated_gmail_body AFTER UPDATE OF shared_body_id ON message_bodies
+            WHEN OLD.shared_body_id IS NOT NULL AND NEW.shared_body_id IS NOT OLD.shared_body_id BEGIN
+            DELETE FROM gmail_message_bodies WHERE id=OLD.shared_body_id
+               AND NOT EXISTS(SELECT 1 FROM message_bodies WHERE shared_body_id=OLD.shared_body_id);
+         END;
+         PRAGMA user_version=10;",
+    )?;
+    tx.commit()
 }
 
 fn upgrade_to_v9(conn: &Connection) -> rusqlite::Result<()> {

@@ -270,7 +270,7 @@ export interface SendResponse {
 
 export interface SyncStatusPayload {
   accountId: string;
-  state: "idle" | "syncing" | "error";
+  state: "idle" | "syncing" | "writing" | "retrying" | "error";
   detail: string;
   pendingOpsCount: number;
   progress?: { folder: string; completed: number; total: number };

@@ -325,6 +325,7 @@ pub struct SyncReviewItem {
     pub subject: String,
     pub action: String,
     pub reason: String,
+    pub retryable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -464,7 +465,7 @@ pub struct SendResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatusPayload {
     pub account_id: String,
-    pub state: String, // "idle" | "syncing" | "error"
+    pub state: String, // "idle" | "syncing" | "writing" | "retrying" | "error"
     pub detail: String,
     pub pending_ops_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -2611,6 +2611,142 @@ fn inbox_message(db: &Database, a: &str, uid: i64, subject: &str) -> String {
     db.upsert_message(message).unwrap()
 }
 
+#[tokio::test]
+async fn ninety_nine_gmail_reads_batch_across_labels_and_keep_later_unread_ordered() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "batch-gmail", ProviderKind::Gmail, AuthMethod::Password);
+    let folders: Vec<_> = ["INBOX", "A", "B"].into_iter().map(|name| {
+        db.upsert_catalog_folder(&account.id, name, name, "label", None, 1, None).unwrap()
+    }).collect();
+    let mut threads = Vec::new();
+    for uid in 1..=99 {
+        let mut first = None;
+        for folder in &folders {
+            let mut input = source(&account.id, folder, 10, &format!("message {uid}"));
+            input.id = format!("{folder}:{uid}");
+            input.remote_uid = Some(uid);
+            input.provider_msg_id = Some(format!("gmail-imap:{uid}"));
+            input.rfc_message_id = format!("<message-{uid}@example.invalid>");
+            first = Some(db.upsert_message(input).unwrap());
+        }
+        threads.push(first.unwrap());
+    }
+    let enqueue = |id, action: &str| db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: id, action: action.into(), target_folder_id: None, snooze_until: None,
+    }).unwrap();
+    assert_eq!(enqueue(threads.clone(), "read").len(), 99);
+    enqueue(vec![threads[0].clone()], "unread");
+    let (client, server) = tokio::io::duplex(32_768);
+    let server = tokio::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(server);
+        let mut reader = BufReader::new(reader);
+        let mut commands = Vec::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap() == 0 { break; }
+            let (tag, command) = line.trim().split_once(' ').unwrap();
+            if command.starts_with("SELECT ") {
+                writer.write_all(b"* 99 EXISTS\r\n* OK [UIDVALIDITY 10] valid\r\n").await.unwrap();
+            }
+            writer.write_all(format!("{tag} OK done\r\n").as_bytes()).await.unwrap();
+            commands.push(command.to_owned());
+        }
+        commands
+    });
+    let mut session = Some(archive_session(Box::new(client)).await);
+    let mut progress = Vec::new();
+    let secret = crate::credentials::AccountSecret {
+        password: Some("fixture".into()), access_token: None, refresh_token: None, expires_at: None, client_id: None,
+    };
+    crate::mail::sync::drain_pending_ops(&db, &account, &secret, &mut session, |count| progress.push(count)).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    let stores: Vec<_> = commands.iter().filter(|cmd| cmd.starts_with("UID STORE ")).collect();
+    assert_eq!(stores.len(), 6, "three batched reads followed by three writes for the newer unread");
+    assert!(stores[..3].iter().all(|cmd| cmd.split_whitespace().nth(2).unwrap().split(',').count() == 99
+        && cmd.ends_with(r"+FLAGS.SILENT (\Seen)")));
+    assert!(stores[3..].iter().all(|cmd| *cmd == r"UID STORE 1 -FLAGS.SILENT (\Seen)"));
+    assert_eq!(progress, [1, 0]);
+    assert_eq!(db.count_pending_ops(Some(&account.id)).unwrap(), 0);
+
+    let paused = enqueue(vec![threads[0].clone()], "read").remove(0);
+    db.mark_op_for_review(&paused.op_id, &format!("{}Fixture", crate::mail::sync::FLAG_RETRIES_EXHAUSTED)).unwrap();
+    let later = enqueue(vec![threads[0].clone()], "unread").remove(0);
+    assert!(db.list_due_pending_ops(&account.id).unwrap().is_empty());
+    assert_eq!(db.retry_review_flag(&paused.op_id).unwrap().as_deref(), Some(account.id.as_str()));
+    assert_eq!(db.list_due_pending_ops(&account.id).unwrap().into_iter().map(|op| op.op_id).collect::<Vec<_>>(),
+        [paused.op_id, later.op_id]);
+}
+
+#[tokio::test]
+async fn local_cleanup_rechecks_uid_and_preserves_drafts_and_pending_threads() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "storage-fixture", ProviderKind::Gmail, AuthMethod::Password);
+    let folder = format!("{}:inbox", account.id);
+    let mut threads = Vec::new();
+    for uid in 1..=4 {
+        let mut input = source(&account.id, &folder, 10, &format!("storage fixture {uid}"));
+        input.id = format!("{folder}:{uid}");
+        input.remote_uid = Some(uid);
+        input.provider_msg_id = Some(format!("gmail-imap:{uid}"));
+        input.rfc_message_id = format!("<cache-{uid}@example.invalid>");
+        input.html_body = "<p>Cached body</p>".into();
+        input.text_body = "Cached body".into();
+        input.date = 1;
+        input.is_draft = uid == 3;
+        threads.push(db.upsert_message(input).unwrap());
+    }
+    db.finish_imap_folder(&folder, 10, 5, &[], &[], &[]).unwrap();
+    db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![threads[3].clone()], action: "read".into(), target_folder_id: None, snooze_until: None,
+    }).unwrap();
+    let cutoff = 1_700_000_000_000;
+    let locations = db.older_cache_locations(&account.id, cutoff).unwrap();
+    assert_eq!(locations.len(), 2, "draft and pending thread are protected before remote checking");
+    assert_eq!(db.older_cache_usage(&account.id, cutoff).unwrap().0, 2);
+    let (client, server) = tokio::io::duplex(4096);
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        loop {
+            let mut line = String::new();
+            if server.read_line(&mut line).await.unwrap() == 0 { break; }
+            let (tag, cmd) = line.trim().split_once(' ').unwrap();
+            let mut reply = String::new();
+            if cmd.starts_with("EXAMINE") {
+                reply.push_str("* 1 EXISTS\r\n* OK [UIDVALIDITY 10] good\r\n");
+            } else if cmd.starts_with("UID SEARCH BEFORE") {
+                // UID 2 disappeared remotely. Its local body must be preserved.
+                reply.push_str("* SEARCH 1\r\n");
+            } else if cmd == "UID FETCH 1 (UID BODY.PEEK[])" {
+                let body = "From: sender@example.invalid\r\nSubject: Storage fixture\r\n\r\nCached body\r\n";
+                reply.push_str(&format!("* 1 FETCH (UID 1 BODY[] {{{}}}\r\n{body})\r\n", body.len()));
+            }
+            reply.push_str(&format!("{tag} OK done\r\n"));
+            server.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let mut session = archive_session(Box::new(client)).await;
+    let verified = crate::mail::cache::verify_locations(&mut session, &locations, Some(cutoff)).await.unwrap();
+    assert_eq!(verified.len(), 1);
+    assert_eq!(db.evict_verified_bodies(&account.id, &verified).unwrap(), 1);
+    let id = &verified[0].id;
+    let version = |index: usize| db.get_thread_view(&threads[index], false).unwrap().unwrap().messages[0].body_version.unwrap();
+    assert!(db.get_message_body(id, version(0)).unwrap().is_none());
+    assert_eq!(db.get_message_body(&format!("{folder}:2"), version(1)).unwrap().unwrap().text_body, "Cached body");
+    assert_eq!(db.get_message_body(&format!("{folder}:3"), version(2)).unwrap().unwrap().text_body, "Cached body");
+    assert_eq!(db.get_message_body(&format!("{folder}:4"), version(3)).unwrap().unwrap().text_body, "Cached body");
+    let unchanged_version = version(0);
+    let bytes = crate::mail::imap::read_location_bytes(&mut session, "INBOX", 10, 1).await.unwrap();
+    drop(session);
+    server.await.unwrap();
+    assert!(String::from_utf8(bytes).unwrap().ends_with("Cached body\r\n"));
+    db.restore_evicted_body(&account.id, &verified[0], unchanged_version, "<p>Cached body</p>", "Cached body").unwrap();
+    assert_eq!(db.get_message_body(id, unchanged_version).unwrap().unwrap().text_body, "Cached body");
+    assert_eq!(db.count_pending_ops(Some(&account.id)).unwrap(), 1);
+}
+
 fn queue_archive(db: &Database, thread: &str) -> (PendingOp, crate::db::MutationOpPayload) {
     let op = db
         .mutate_threads(&ThreadMutationRequest {
@@ -2731,9 +2867,9 @@ async fn archive_folder_creation_refused_pauses_for_the_user_without_moving_mail
     let paused = (format!("有 1 项邮件操作需要你处理：{}", imap::ARCHIVE_CREATE_FAILED), true);
     assert_eq!(detail(None), paused);
     assert_eq!(detail(Some(imap::ARCHIVE_CREATE_FAILED)), paused);
-    assert_eq!(detail(Some("网络不可用")), ("网络不可用".to_string(), false));
+    assert_eq!(detail(Some("网络不可用")), paused);
     db.dismiss_review_op(&op.op_id).unwrap();
-    assert_eq!(detail(None), ("仍有 1 项远端操作等待确认或重试".to_string(), false));
+    assert_eq!(detail(None), ("有 1 项邮件操作等待提交".to_string(), false));
 }
 
 #[test]
@@ -3142,7 +3278,7 @@ fn only_a_refused_password_stops_sync_and_asks_for_a_new_one() {
     let db = Database::open_in_memory().unwrap();
     let password = own_account(&db, "acc-pw", ProviderKind::Yahoo, AuthMethod::Password);
     let oauth = own_account(&db, "acc-oauth", ProviderKind::Gmail, AuthMethod::Oauth);
-    let rejection = format!("{LOGIN_REJECTED}: {refused}");
+    let rejection = format!("{LOGIN_REJECTED}: AUTHENTICATIONFAILED");
     assert!(login_rejected(&rejection));
 
     for error in ["IMAP 登录超时，请检查网络连接或授权码", "无法连接 IMAP 服务器 imap.example.invalid:993: reset"] {
@@ -3154,12 +3290,19 @@ fn only_a_refused_password_stops_sync_and_asks_for_a_new_one() {
     assert!(!db.account_needs_reauth(&oauth.id).unwrap());
 
     crate::mail::sync::note_rejected_password(&db, &password, &rejection);
+    assert!(db.can_sync_in_background(&password.id).unwrap());
+    crate::mail::sync::imap_password_accepted(&db, &password.id).unwrap();
+    assert_eq!(db.get_sync_cursor(&password.id, "imap_login_last_reply").unwrap().as_deref(), Some("AUTHENTICATIONFAILED"));
+    crate::mail::sync::note_rejected_password(&db, &password, &rejection);
+    assert!(db.can_sync_in_background(&password.id).unwrap());
+    crate::mail::sync::note_rejected_password(&db, &password, &rejection);
     assert!(db.account_needs_reauth(&password.id).unwrap());
     assert!(!db.can_sync_in_background(&password.id).unwrap());
     assert!(!db.sync_account_ids().unwrap().contains(&password.id));
-    // A later successful sync clears it again.
-    db.mark_account_synced(&password.id).unwrap();
+    // A later successful login clears it before any folder reads.
+    crate::mail::sync::imap_password_accepted(&db, &password.id).unwrap();
     assert!(!db.account_needs_reauth(&password.id).unwrap());
+    assert!(db.get_account(&password.id).unwrap().unwrap().last_synced_at.is_none());
 }
 
 #[test]

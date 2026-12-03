@@ -281,7 +281,7 @@ pub(crate) fn store_account_password(
             client_id: None,
         },
     )?;
-    db.set_account_reauth(account_id, false)?;
+    sync::imap_password_accepted(db, account_id)?;
     db.get_account(account_id)?.ok_or_else(|| "账号不存在".into())
 }
 
@@ -365,11 +365,37 @@ pub fn dismiss_review_op(state: State<'_, AppState>, op_id: String) -> Result<()
 }
 
 #[tauri::command(async)]
+pub fn retry_review_flag(app: AppHandle, state: State<'_, AppState>, op_id: String) -> Result<(), String> {
+    let account = state.db.retry_review_flag(&op_id)?.ok_or("此操作需要按服务器状态核对")?;
+    sync::schedule_follow_up(&app, &state.db, &account, false);
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn account_removal_counts(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<[i64; 3], String> {
     state.db.removal_counts(&account_id)
+}
+
+#[tauri::command(async)]
+pub fn local_storage_info(
+    app: AppHandle, state: State<'_, AppState>, account_id: String,
+) -> Result<crate::db::storage::LocalStorageInfo, String> {
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
+    crate::mail::cache::storage_info(&state.db, &account_id, &root)
+}
+
+#[tauri::command]
+pub async fn clear_local_storage(
+    app: AppHandle, state: State<'_, AppState>, account_id: String, older_bodies: bool,
+) -> Result<crate::db::storage::StorageCleanup, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
+    let result = crate::mail::cache::clear_storage(&state.db, &account_id, &root, older_bodies).await?;
+    let _ = app.emit("waftmail://data-changed", ());
+    Ok(result)
 }
 
 #[tauri::command]
@@ -634,13 +660,15 @@ pub fn get_thread_detail(
     state.db.get_thread_view(&thread_id, spam.unwrap_or(false))
 }
 
-#[tauri::command(async)]
-pub fn get_message_body(
+#[tauri::command]
+pub async fn get_message_body(
+    app: AppHandle,
     state: State<'_, AppState>,
     message_id: String,
     body_version: i64,
 ) -> Result<Option<MessageBody>, String> {
-    state.db.get_message_body(&message_id, body_version)
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
+    crate::mail::cache::read_body(&state.db, &root, &message_id, body_version).await
 }
 
 #[tauri::command]
@@ -811,12 +839,12 @@ pub async fn sync_account(
     account_id: Option<String>,
 ) -> Result<usize, String> {
     if let Some(id) = account_id {
-        return sync::sync_account_now(&app, &state.db, &id).await;
+        return sync::refresh_account(&app, &state.db, &id).await;
     }
     let accounts = state.db.list_accounts()?;
     let mut total = 0_usize;
     let mut errors = Vec::new();
-    let results = futures::future::join_all(accounts.iter().map(|acc| sync::sync_account_now(&app, &state.db, &acc.id))).await;
+    let results = futures::future::join_all(accounts.iter().map(|acc| sync::refresh_account(&app, &state.db, &acc.id))).await;
     for (acc, result) in accounts.into_iter().zip(results) {
         match result {
             Ok(cnt) => total += cnt,
@@ -1372,6 +1400,7 @@ async fn resolve_attachment_file(
     let (att, account_id, provider_msg_id) = db
         .get_attachment_for_open(attachment_id)?
         .ok_or_else(|| "未找到该附件记录".to_string())?;
+    let _cache = sync::attachment_cache_lock(&account_id).await;
     let owned = dir.join(crate::mail::files::cache_key(&account_id));
     let declared_eml = att.mime_type.eq_ignore_ascii_case("message/rfc822");
     let unnamed_opaque = att.mime_type.eq_ignore_ascii_case("application/octet-stream")
