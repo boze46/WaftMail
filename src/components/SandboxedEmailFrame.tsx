@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { openMailLink } from "@/lib/mailConfirmation";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/cn";
+import type { AttachmentInfo } from "@/types/mail";
 
 interface RenderedLink {
   href: string;
@@ -56,6 +57,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   darken,
   isDark,
   declaresDarkScheme,
+  inlineImages,
   textZoom,
   messageId,
   translationTarget,
@@ -69,6 +71,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   darken: boolean;
   isDark: boolean;
   declaresDarkScheme: boolean;
+  inlineImages?: readonly AttachmentInfo[];
   textZoom: number;
   messageId?: string;
   translationTarget?: string | null;
@@ -126,10 +129,12 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   // Height changes animate only after the first measurement, so a freshly opened mail
   // appears at its real size instead of visibly growing from the placeholder height.
   const [settled, setSettled] = useState(false);
+  const inlineImagesRef = useRef(inlineImages);
+  inlineImagesRef.current = inlineImages;
 
   const isDarkActive = darken && isDark;
   // When user disables "调暗邮件" while app is dark, render email on a true light paper card
-  const isLightPaperInDark = isDark && !darken && !declaresDarkScheme;
+  const isLightPaperInDark = isDark && !darken;
   const colorScheme = isDark && !isLightPaperInDark ? "dark" : "light";
 
   const preparedHtml = useMemo(() => {
@@ -162,7 +167,6 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
     padding: ${bodyPadding};
     height: auto !important;
     min-height: 0 !important;
-    overflow: hidden;
     background: ${bodyBg};
     color: ${textColor};
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
@@ -171,6 +175,8 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
     word-wrap: break-word;
     -webkit-font-smoothing: auto;
   }
+  html { overflow-x: auto !important; overflow-y: hidden !important; }
+  body { overflow: visible !important; }
   font.waftmail-tr { font: inherit; color: inherit; }
   table { max-width: 100%; }
   img { max-width: 100%; border-radius: 6px; }
@@ -237,16 +243,39 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
         doc.body.scrollWidth,
         doc.documentElement.scrollWidth
       );
-      const scale =
-        availWidth > 120 && naturalWidth > availWidth + 4
-          ? Math.max(0.55, availWidth / naturalWidth)
-          : 1;
+      const fit = availWidth > 120 && naturalWidth > availWidth + 4 ? availWidth / naturalWidth : 1;
+      // Once fitting would make the whole message too small, keep its text at full size.
+      const scale = fit >= 0.55 ? fit : 1;
       scaleRef.current = scale;
       doc.documentElement.style.zoom = String(scale);
       measureHeight(doc);
     },
     [measureHeight]
   );
+
+  const fillInlineImages = useCallback((doc: Document) => {
+    const images = inlineImagesRef.current;
+    if (!images?.length) return;
+    const key = (value: string) => value.trim().replace(/^<|>$/g, "").toLowerCase();
+    const byCid = new Map<string, string>();
+    for (const { contentId, previewDataUrl } of images) {
+      if (contentId && previewDataUrl && /^data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(previewDataUrl)) {
+        byCid.set(key(contentId), previewDataUrl);
+      }
+    }
+    for (const img of doc.querySelectorAll<HTMLImageElement>("img[src]")) {
+      const src = img.getAttribute("src") ?? "";
+      const data = /^cid:/i.test(src) ? byCid.get(key(src.slice(4))) : undefined;
+      if (!data) continue;
+      img.addEventListener("load", () => recomputeScale(doc), { once: true });
+      img.src = data;
+    }
+  }, [recomputeScale]);
+
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (doc) fillInlineImages(doc);
+  }, [inlineImages, fillInlineImages]);
 
   const runLiveTranslation = useCallback(
     async (
@@ -367,7 +396,10 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
 
       recomputeScale(doc);
 
+      fillInlineImages(doc);
       const imgs = Array.from(doc.querySelectorAll("img"));
+      // Link hit areas live outside the iframe, so horizontal scrolling moves them too.
+      doc.addEventListener("scroll", () => measureHeight(doc), { passive: true });
       for (const img of imgs) {
         if (!img.complete) {
           img.addEventListener("load", () => measureHeight(doc), { once: true });
@@ -407,6 +439,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   }, [
     isDarkActive,
     declaresDarkScheme,
+    fillInlineImages,
     measureHeight,
     recomputeScale,
     runLiveTranslation,
@@ -491,7 +524,6 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
           recomputeScale(doc);
         }}
         sandbox="allow-same-origin"
-        scrolling="no"
         style={{ height: `${height}px`, colorScheme }}
         className={cn(
           "w-full border-0 block opacity-100",

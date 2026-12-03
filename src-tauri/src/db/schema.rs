@@ -366,7 +366,57 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         }
         tx.commit()?;
     }
+    upgrade_to_v8(conn)?;
     revalidate_cached_otp(conn)
+}
+
+fn upgrade_to_v8(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 8 {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 8 {
+        for (column, kind) in [("last_sent_message_id", "TEXT"), ("last_sent_date", "INTEGER")] {
+            let present: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !present {
+                tx.execute_batch(&format!("ALTER TABLE threads ADD COLUMN {column} {kind};"))?;
+            }
+        }
+        let has_baseline: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='decision_baseline_at')",
+            [], |row| row.get(0),
+        )?;
+        if !has_baseline {
+            tx.execute_batch(
+                "ALTER TABLE accounts ADD COLUMN decision_baseline_at INTEGER;
+                 UPDATE accounts SET decision_baseline_at=last_synced_at;",
+            )?;
+        }
+        tx.execute_batch(
+            "UPDATE threads SET last_sent_message_id=(
+                 SELECT id FROM messages m WHERE m.thread_id=threads.id AND m.is_sent=1
+                   AND m.is_draft=0 AND m.is_trash=0 AND m.is_spam=0
+                 ORDER BY m.date DESC, m.rowid DESC LIMIT 1
+             ) WHERE is_sent=1;
+             UPDATE threads SET last_sent_date=(SELECT date FROM messages m WHERE m.id=last_sent_message_id),
+                 is_sent=last_sent_message_id IS NOT NULL WHERE is_sent=1;
+             CREATE INDEX IF NOT EXISTS idx_threads_sent_date ON threads(last_sent_date DESC,id DESC)
+                 WHERE is_sent=1 AND is_trash=0;
+             CREATE INDEX IF NOT EXISTS idx_threads_sent_account ON threads(account_id,last_sent_date DESC,id DESC)
+                 WHERE is_sent=1 AND is_trash=0;
+             UPDATE attachments SET filename=CASE WHEN filename IN ('','attachment','attachment.bin')
+                 THEN 'message.eml' ELSE filename || '.eml' END
+                 WHERE lower(mime_type)='message/rfc822' AND lower(filename) NOT LIKE '%.eml';
+             INSERT OR IGNORE INTO kv_settings(key,value_json)
+                 VALUES('decision_auto_since',CAST(unixepoch('subsec')*1000 AS INTEGER));
+             PRAGMA user_version=8;",
+        )?;
+    }
+    tx.commit()
 }
 
 fn upgrade_to_v5(conn: &Connection) -> rusqlite::Result<()> {

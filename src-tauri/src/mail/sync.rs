@@ -45,9 +45,10 @@ pub(crate) async fn auth_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
 }
 
 fn emit_status(app: &AppHandle, account_id: &str, state: &str, detail: String, pending: i64) {
-    send_status(app, account_id, state, detail, pending, false, false);
+    send_status(app, account_id, state, detail, pending, false, false, None);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn send_status(
     app: &AppHandle,
     account_id: &str,
@@ -56,6 +57,7 @@ fn send_status(
     pending: i64,
     needs_review: bool,
     needs_reauth: bool,
+    progress: Option<crate::models::SyncProgress>,
 ) {
     let _ = app.emit(
         "waftmail://sync-status",
@@ -64,6 +66,7 @@ fn send_status(
             state: state.into(),
             detail,
             pending_ops_count: pending,
+            progress,
             needs_review,
             needs_reauth,
         },
@@ -124,7 +127,7 @@ fn emit_problem(
 ) -> String {
     let (detail, needs_review) = problem_detail(db, account_id, error, pending);
     let needs_reauth = db.account_needs_reauth(account_id).unwrap_or(false);
-    send_status(app, account_id, "error", detail.clone(), pending, needs_review, needs_reauth);
+    send_status(app, account_id, "error", detail.clone(), pending, needs_review, needs_reauth, None);
     detail
 }
 
@@ -495,6 +498,7 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
                 } else {
                     return Err("钥匙串中未找到密码或授权令牌".into());
                 };
+                let mut last_progress: Option<(String, std::time::Instant)> = None;
                 imap::sync_imap_account(
                     session.take(),
                     db,
@@ -504,6 +508,15 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
                     cred,
                     is_oauth,
                     &attachments_dir,
+                    |progress| {
+                        if last_progress.as_ref().is_none_or(|(folder, time)| {
+                            folder != &progress.folder || time.elapsed() >= std::time::Duration::from_millis(250)
+                        }) {
+                            last_progress = Some((progress.folder.clone(), std::time::Instant::now()));
+                            send_status(app, account_id, "syncing", format!("正在同步 {}…", account.email),
+                                pending_count, false, false, Some(progress));
+                        }
+                    },
                 )
                 .await
             }

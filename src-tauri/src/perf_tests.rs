@@ -185,8 +185,8 @@ pub(crate) fn fill_large_mailbox(path: &std::path::Path, db: &Database, threads:
         let mut thread = conn.prepare(
             "INSERT INTO threads(id,account_id,subject,snippet,participants_json,last_date,message_count,
                is_unread,is_starred,in_inbox,is_archived,is_trash,is_spam,is_sent,is_draft,snooze_until,
-               has_attachments,folder_id)
-             VALUES(?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)").unwrap();
+               has_attachments,folder_id,last_sent_message_id,last_sent_date)
+             VALUES(?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)").unwrap();
         let mut message = conn.prepare(
             "INSERT INTO messages(id,thread_id,account_id,folder_id,remote_uid,uid_validity,provider_msg_id,
                subject,snippet,from_name,from_email,to_json,date,is_unread,is_starred,is_draft,is_sent,is_trash,is_spam,in_inbox,reply_to_json)
@@ -221,7 +221,8 @@ pub(crate) fn fill_large_mailbox(path: &std::path::Path, db: &Database, threads:
             thread.execute(rusqlite::params![
                 id, account, subject, "snippet of the conversation",
                 r#"[{"name":"Sender","email":"sender@example.invalid"}]"#, date, unread, starred,
-                inbox, archived, trash, spam, sent, draft, snoozed, i64::from(rng.below(4) == 0), folder
+                inbox, archived, trash, spam, sent, draft, snoozed, i64::from(rng.below(4) == 0), folder,
+                (sent == 1).then_some(mid.as_str()), (sent == 1).then_some(date),
             ]).unwrap();
             let to = if sent == 1 {
                 format!(r#"[{{"name":"Peer","email":"peer{}@example.invalid"}}]"#, rng.below(50))
@@ -480,9 +481,16 @@ fn lists_and_counts_keep_the_plans_they_were_measured_with() {
         assert!(!uses(&spam, "idx_threads_inbox") && !uses(&spam, "idx_threads_counts"), "{spam:?}");
     }
     // Every other folder of one account still starts from that account's index.
-    for role in ["starred", "sent", "drafts", "archive"] {
+    for role in ["starred", "drafts", "archive"] {
         let plan = db.thread_list_plan(scoped, role, None, false);
         assert!(uses(&plan, "idx_threads_inbox"), "{role}: {plan:?}");
+    }
+    for (scope, index) in [(None, "idx_threads_sent_date"), (scoped, "idx_threads_sent_account")] {
+        let plan = db.thread_list_plan(scope, "sent", None, false);
+        assert!(uses(&plan, index), "{plan:?}");
+        // The security subquery orders verdicts inside each conversation. The list itself
+        // must stop at the page size without sorting the mailbox.
+        assert!(plan.iter().filter(|step| step.contains("TEMP B-TREE FOR ORDER BY")).count() <= 1, "{plan:?}");
     }
 
     // The sidebar counts and the unread badge are answered from the counts index alone.

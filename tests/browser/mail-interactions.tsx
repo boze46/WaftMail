@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AddAccountModal } from "@/components/AddAccountModal";
 import { ComposeWindowRoot } from "@/components/ComposeWindow";
+import { DecisionSettings } from "@/components/DecisionSettings";
 import { SnoozePopover } from "@/components/SnoozePopover";
 import { applyUiLanguage } from "@/i18n";
 import type { UiLanguage } from "@/i18n/languages";
@@ -19,14 +20,25 @@ let root: Root | undefined;
 const sent: unknown[] = [];
 const reminders: number[] = [];
 const accountRequests: { command: string; args: unknown }[] = [];
+const decisions: boolean[] = [];
+const backfills: boolean[] = [];
+export const decisionSaves = () => decisions;
+export const backfillActions = () => backfills;
 export const deliveries = () => sent;
 export const pickedTimes = () => reminders;
 export const accountsSubmitted = () => accountRequests;
 
-export function open(view: "compose" | "snooze" | "account", language: UiLanguage = "zh-CN") {
+export function open(view: "compose" | "snooze" | "account" | "decision", language: UiLanguage = "zh-CN") {
   root?.unmount();
   sent.length = reminders.length = 0;
   accountRequests.length = 0;
+  decisions.length = 0;
+  backfills.length = 0;
+  let decision = {
+    enabled: false, provider: "jev", baseUrl: "https://decision.example.test", model: "synthetic",
+    protocol: "systemone", reply: true, categories: true, sendCheck: true, phishing: true, hasApiKey: false,
+  };
+  let backfill = false;
   applyUiLanguage(language);
   mockWindows(view === "compose" ? "compose-fixture" : "main");
   mockIPC(async (command, args) => {
@@ -67,6 +79,27 @@ export function open(view: "compose" | "snooze" | "account", language: UiLanguag
           ? { ok: true, message: "Fixture POP3 passed" }
           : { ok: false, message: "Fixture timeout" };
       }
+      case "get_decision_config": return decision;
+      case "test_decision_connection": return { ok: true, message: "Connection available", latencyMs: 1 };
+      case "save_decision_config": {
+        const { req } = args as { req: typeof decision & { apiKey: string | null } };
+        decisions.push(req.enabled);
+        const { apiKey, ...saved } = req;
+        decision = {
+          ...saved,
+          baseUrl: saved.provider === "jev" ? "https://decision.example.test" : saved.baseUrl,
+          hasApiKey: apiKey ? true : decision.hasApiKey,
+        };
+        return decision;
+      }
+      case "decision_backfill": {
+        const { start } = args as { start?: boolean };
+        if (typeof start === "boolean") {
+          backfill = start;
+          backfills.push(start);
+        }
+        return backfill;
+      }
       case "add_password_account": accountRequests.push({ command, args }); return account;
       case "list_folders":
       case "list_threads": return [];
@@ -78,7 +111,7 @@ export function open(view: "compose" | "snooze" | "account", language: UiLanguag
   host.id = "root";
   root = createRoot(host);
   flushSync(() => root!.render(<Tooltip.Provider>
-    {view === "compose" ? <ComposeWindowRoot /> : view === "account" ? <AddAccountModal /> :
+    {view === "compose" ? <ComposeWindowRoot /> : view === "account" ? <AddAccountModal /> : view === "decision" ? <DecisionSettings /> :
       <SnoozePopover onSelect={(time) => reminders.push(time)}><button>稍后提醒</button></SnoozePopover>}
   </Tooltip.Provider>));
 }

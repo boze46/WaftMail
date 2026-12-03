@@ -393,6 +393,12 @@ function translateDiagnosticEagerly(language: UiLanguage, source: string): strin
 function catalogSuite(): SuiteResult {
   return suite((check, notes) => {
     const languages = UI_LANGUAGES.map(({ value }) => value);
+    const syncError = "未完整同步 1 个文件夹：文件夹 INBOX 有 2 封邮件待读取";
+    for (const language of languages) {
+      const folderError = translate(language, "文件夹 {0} 有 {1} 封邮件待读取", ["INBOX", "2"]);
+      const expected = translate(language, "未完整同步 {0} 个文件夹：{1}", ["1", folderError]);
+      check(translateDiagnostic(language, syncError) === expected, () => `Incomplete sync diagnostic: ${language}`);
+    }
     const keys = Object.keys(en);
     const withValues = keys.filter((key) => /\{\d+\}/.test(key));
     const fillers = ["sender@example.test", "42", "收件箱", "连接超时：服务器没有响应", "a.b*c+d?(e)[f]{g}|h\\i^j$", "第一行\n第二行", ""];

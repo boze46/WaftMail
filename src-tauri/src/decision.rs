@@ -569,6 +569,8 @@ pub async fn test_connection(cfg: &DecisionConfig, api_key: Option<&str>) -> AiT
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static ASKED_AGAIN: AtomicBool = AtomicBool::new(false);
+static CONFIG_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BACKFILL: std::sync::Mutex<Option<std::sync::Arc<AtomicBool>>> = std::sync::Mutex::new(None);
 const BATCH: i64 = 24;
 const SIDE_BY_SIDE: usize = 4;
 
@@ -578,18 +580,30 @@ pub async fn decide_pending(
     db: &Database,
     cfg: &DecisionConfig,
     api_key: Option<&str>,
+    automatic_since: Option<i64>,
+    keep_going: impl Fn() -> bool + Sync,
     mut changed: impl FnMut(),
 ) -> Result<usize, String> {
     let mut decided = 0;
-    // A full window is at most TRIAGE_WINDOW messages; the bound only guards against a loop.
-    for _ in 0..(crate::db::triage::TRIAGE_WINDOW / BATCH + 2) {
-        let batch = db.triage_candidates(BATCH)?;
+    // New arrivals can enter the window while the pass runs. Bound the requests as well.
+    let mut remaining = crate::db::triage::TRIAGE_WINDOW;
+    while remaining > 0 {
+        if !keep_going() {
+            break;
+        }
+        let batch = db.triage_candidates(BATCH.min(remaining), automatic_since)?;
         if batch.is_empty() {
             break;
         }
+        remaining -= batch.len() as i64;
+        let keep_going = &keep_going;
         let results: Vec<(TriageSource, Result<Option<TriageResult>, String>)> =
             futures::stream::iter(batch.into_iter().map(|source| async move {
-                let result = triage_message(cfg, api_key, &source).await;
+                let result = if keep_going() {
+                    triage_message(cfg, api_key, &source).await
+                } else {
+                    Ok(None)
+                };
                 (source, result)
             }))
             .buffer_unordered(SIDE_BY_SIDE)
@@ -624,6 +638,36 @@ pub async fn decide_pending(
     Ok(decided)
 }
 
+pub fn config_changed(app: &tauri::AppHandle, db: &Database) {
+    CONFIG_REVISION.fetch_add(1, Ordering::SeqCst);
+    if let Some(running) = BACKFILL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        running.store(false, Ordering::SeqCst);
+    }
+    schedule(app, db);
+}
+
+/// Returns whether a manual pass is queued or draining its last requests.
+pub fn backfill(app: &tauri::AppHandle, db: &Database, start: Option<bool>) -> Result<bool, String> {
+    let mut active = BACKFILL.lock().unwrap_or_else(|e| e.into_inner());
+    match start {
+        Some(true) if active.is_none() => {
+            let cfg = db.get_decision_config()?;
+            if !cfg.usable() || !cfg.wants_triage() {
+                return Err("请先启用决策模型和分拣功能".into());
+            }
+            *active = Some(std::sync::Arc::new(AtomicBool::new(true)));
+            schedule(app, db);
+        }
+        Some(false) => {
+            if let Some(running) = active.as_ref() {
+                running.store(false, Ordering::SeqCst);
+            }
+        }
+        _ => {}
+    }
+    Ok(active.is_some())
+}
+
 /// Starts a background pass if the decision model is in use. Calls made while a pass is
 /// running fold into one more pass after it.
 pub fn schedule(app: &tauri::AppHandle, db: &Database) {
@@ -636,17 +680,29 @@ pub fn schedule(app: &tauri::AppHandle, db: &Database) {
     tauri::async_runtime::spawn(async move {
         loop {
             ASKED_AGAIN.store(false, Ordering::SeqCst);
-            if let Ok(cfg) = db.get_decision_config() {
-                if cfg.usable() && cfg.wants_triage() {
-                    let key = crate::credentials::load_decision_api_key(&cfg.provider, &cfg.base_url);
-                    let outcome = decide_pending(&db, &cfg, key.as_deref(), || {
-                        let _ = app.emit("waftmail://data-changed", ());
-                    })
-                    .await;
+            let manual = BACKFILL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let revision = CONFIG_REVISION.load(Ordering::SeqCst);
+            let configured = db.read_decision_config().ok()
+                .filter(|cfg| cfg.enabled && cfg.wants_triage());
+            if let Some(mut cfg) = configured {
+                let key = crate::credentials::load_decision_api_key(&cfg.provider, &cfg.base_url);
+                cfg.has_api_key = key.is_some();
+                if cfg.usable() {
+                    let since = manual.is_none().then(|| db.decision_auto_since().unwrap_or(i64::MAX));
+                    let outcome = decide_pending(
+                        &db, &cfg, key.as_deref(), since,
+                        || CONFIG_REVISION.load(Ordering::SeqCst) == revision
+                            && manual.as_ref().is_none_or(|run| run.load(Ordering::SeqCst)),
+                        || { let _ = app.emit("waftmail://data-changed", ()); },
+                    ).await;
                     if let Err(error) = outcome {
                         tracing::warn!("决策模型未能完成判断: {error}");
                     }
                 }
+            }
+            if manual.is_some() {
+                BACKFILL.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let _ = app.emit("waftmail://decision-backfill", false);
             }
             if !ASKED_AGAIN.load(Ordering::SeqCst) {
                 break;

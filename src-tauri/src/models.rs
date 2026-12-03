@@ -465,12 +465,22 @@ pub struct SyncStatusPayload {
     pub state: String, // "idle" | "syncing" | "error"
     pub detail: String,
     pub pending_ops_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<SyncProgress>,
     /// The detail describes paused operations that only the user can resolve in settings.
     #[serde(default)]
     pub needs_review: bool,
     /// The account stopped syncing until the user signs in again or enters a new password.
     #[serde(default)]
     pub needs_reauth: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgress {
+    pub folder: String,
+    pub completed: usize,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

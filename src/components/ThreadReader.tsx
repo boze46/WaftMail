@@ -142,7 +142,7 @@ function AttachmentList({
         {attachments.map((att) => {
           const working = busy.has(att.id);
           return (
-            <div key={att.id} className="group/att relative w-[232px]">
+            <div key={att.id} className="group/att relative w-[232px] max-w-full">
               <button
                 type="button"
                 disabled={working}
@@ -240,7 +240,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
   const bodyId = useId();
   const [copiedOtp, setCopiedOtp] = useState(false);
   const [imagesAllowedFor, setImagesAllowedFor] = useState<number | null>(null);
-  const { message: rendered, error } = useMessageBody(msg, expanded || isFlat);
+  const { message: rendered, error, inlineImages } = useMessageBody(msg, expanded || isFlat);
   const version = msg.bodyVersion ?? 0;
   const { allowByDefault, onLocalAnalysis } = useDefaultRemoteImages(msg, blockRemoteImages);
   const allowRemoteImages = allowByDefault || imagesAllowedFor === version;
@@ -262,7 +262,10 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
     hour12: false,
   });
 
-  const nonInlineAttachments = (rendered?.attachments ?? msg.attachments).filter((a) => !a.isInline);
+  const visibleAttachments = (rendered?.attachments ?? msg.attachments).filter((attachment) =>
+    !attachment.isInline || (!!inlineImages && !attachment.previewDataUrl && /^image\//i.test(attachment.mimeType)
+      && !inlineImages.some((image) => image.id === attachment.id))
+  );
   const avatarStyle = getAvatarStyle(msg.from.email || msg.from.name, isDark);
 
   return (
@@ -383,6 +386,12 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   <Icon className="w-3.5 h-3.5" />
                 </button>
               ))}
+              {!expanded && !isFlat && visibleAttachments.length > 0 && (
+                <span role="img" title={uiText("{0} 个附件", visibleAttachments.length)}
+                  aria-label={uiText("{0} 个附件", visibleAttachments.length)}>
+                  <Paperclip className="size-3.5" aria-hidden="true" />
+                </span>
+              )}
               <span>{formattedDate}</span>
               {!isFlat && (
                 <PressButton
@@ -512,12 +521,17 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   </button>
                 </div>
               )}
+              {visibleAttachments.length > 0 && (
+                <AttachmentList attachments={visibleAttachments} onPreview={onPreviewAttachment} />
+              )}
+
               {sanitized ? <SandboxedEmailFrame
                 html={sanitized.html}
                 allowRemoteImages={allowRemoteImages}
                 darken={darkenMessages}
                 isDark={isDark}
                 declaresDarkScheme={sanitized.declaresDarkScheme}
+                inlineImages={inlineImages}
                 textZoom={textZoom}
                 messageId={msg.id}
                 translationTarget={translationTarget}
@@ -529,9 +543,6 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                 {error ?? uiText("正在加载邮件正文…")}
               </p>}
 
-              {nonInlineAttachments.length > 0 && (
-                <AttachmentList attachments={nonInlineAttachments} onPreview={onPreviewAttachment} />
-              )}
             </div>
           </motion.div>
         )}

@@ -22,6 +22,16 @@ use uuid::Uuid;
 pub const SPAM_UNDO_MS: i64 = 8000;
 const LOCAL_ONLY_ACCOUNT: &str = "(a.provider = 'demo' OR CASE WHEN json_valid(a.server_config_json)
     THEN json_type(a.server_config_json, '$.pop3') IS 'object' ELSE 0 END)";
+pub(crate) const GMAIL_IMAP_PREFIX: &str = "gmail-imap:";
+// A Gmail message can have a UID in several folders. Keep each copy for IMAP operations
+// and show one stable representative in a conversation or search.
+const DISPLAY_GMAIL_COPY: &str = "(NOT COALESCE(m.provider_msg_id GLOB 'gmail-imap:*',0)
+    OR NOT EXISTS (
+        SELECT 1 FROM messages copy
+        WHERE copy.account_id=m.account_id AND copy.provider_msg_id=m.provider_msg_id
+          AND copy.thread_id=m.thread_id AND copy.is_spam=m.is_spam AND copy.is_trash=m.is_trash
+          AND (copy.in_inbox,copy.is_sent,-copy.rowid) > (m.in_inbox,m.is_sent,-m.rowid)
+    ))";
 
 #[derive(Debug, Clone)]
 pub struct UpsertMessageInput {
@@ -624,7 +634,8 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
         let updated = conn.execute(
-            "UPDATE accounts SET last_synced_at = ?1, needs_reauth = 0 WHERE id = ?2",
+            "UPDATE accounts SET last_synced_at=?1, needs_reauth=0,
+                 decision_baseline_at=COALESCE(decision_baseline_at,?1) WHERE id=?2",
             params![now, account_id],
         )
         .map_err(|e| e.to_string())?;
@@ -741,6 +752,26 @@ impl Database {
             params![local_path, attachment_id],
         )
         .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn cache_inline_preview(&self, image: &AttachmentInfo, version: i64) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE attachments SET content_id=?3,preview_data_url=?4
+             WHERE id=?1 AND message_id=?2 AND is_inline=1 AND EXISTS (
+                SELECT 1 FROM message_bodies b WHERE b.message_id=?2 AND b.body_version=?5
+             )",
+            params![image.id, image.message_id, image.content_id, image.preview_data_url, version],
+        ).map(|count| count == 1).map_err(|e| e.to_string())
+    }
+
+    pub fn cache_eml_attachment(&self, id: &str, name: &str, path: &Path) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE attachments SET filename=?2,mime_type='message/rfc822',local_path=?3 WHERE id=?1",
+            params![id, name, path.to_string_lossy()],
+        ).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -966,15 +997,27 @@ impl Database {
             input.is_spam = true;
             input.in_inbox = false;
         }
-        let thread_id = resolve_thread_id(
-            &conn,
-            &input.account_id,
-            input.provider_thread_id.as_deref(),
-            &input.rfc_message_id,
-            &input.in_reply_to,
-            &input.references_header,
-            &message_id,
-        )?;
+        let gmail_thread = if let Some(key) = input.provider_msg_id.as_deref().filter(|key| key.starts_with(GMAIL_IMAP_PREFIX)) {
+            conn.query_row(
+                "SELECT thread_id FROM messages WHERE account_id=?1 AND provider_msg_id=?2 ORDER BY rowid LIMIT 1",
+                params![input.account_id, key],
+                |row| row.get::<_, String>(0),
+            ).optional().map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+        let thread_id = match gmail_thread {
+            Some(thread) => thread,
+            None => resolve_thread_id(
+                conn,
+                &input.account_id,
+                input.provider_thread_id.as_deref(),
+                &input.rfc_message_id,
+                &input.in_reply_to,
+                &input.references_header,
+                &message_id,
+            )?,
+        };
 
         // Ensure thread row exists before inserting message (FK constraint)
         let thread_exists: bool = conn
@@ -1151,18 +1194,24 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        let graph_attachments = message_id.starts_with(&format!("{}:graph:", input.account_id));
         let cached = {
             let mut stmt = conn
-                .prepare("SELECT id,filename,mime_type,local_path FROM attachments WHERE message_id=?1")
+                .prepare("SELECT id,filename,mime_type,local_path,size,is_inline,
+                    CASE WHEN is_inline=1 AND ?2 THEN content_id END
+                    FROM attachments WHERE message_id=?1")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map([&message_id], |r| {
+                .query_map(params![message_id, graph_attachments], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         (
                             r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, Option<String>>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, bool>(5)?,
+                            r.get::<_, Option<String>>(6)?,
                         ),
                     ))
                 })
@@ -1170,13 +1219,13 @@ impl Database {
             rows.collect::<rusqlite::Result<HashMap<_, _>>>()
                 .map_err(|e| e.to_string())?
         };
-        if cached.len() != input.attachments.len()
-            || input.attachments.iter().any(|a| {
-                !cached
-                    .get(&a.id)
-                    .is_some_and(|(name, mime, _)| name == &a.filename && mime == &a.mime_type)
-            })
-        {
+        let previous_attachment = |att: &AttachmentInfo| cached.get(&att.id).filter(|entry| {
+            entry.0 == att.filename && entry.1 == att.mime_type
+                && entry.3 == att.size && entry.4 == att.is_inline
+        });
+        let attachments_changed = cached.len() != input.attachments.len()
+            || input.attachments.iter().any(|att| previous_attachment(att).is_none());
+        if attachments_changed {
             conn.execute(
                 "DELETE FROM security_analyses WHERE message_id=?1",
                 [&message_id],
@@ -1189,33 +1238,55 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
 
-        // Replace attachments
-        conn.execute(
-            "DELETE FROM attachments WHERE message_id = ?1",
-            params![message_id],
-        )
-        .map_err(|e| e.to_string())?;
-        for att in &input.attachments {
+        // A Graph flag refresh can return the same attachment metadata. Keep its cached
+        // previews in place so reading mail does not rewrite megabytes of image data.
+        let keep_graph_attachments = graph_attachments && !attachments_changed
+            && input.attachments.iter().all(|att| {
+                att.preview_data_url.is_none() && att.local_path.is_none()
+                    && att.content_id.as_ref().is_none_or(|cid| {
+                        previous_attachment(att).and_then(|entry| entry.5.as_ref()) == Some(cid)
+                    })
+            });
+        if !keep_graph_attachments {
+            let mut cached_previews = HashMap::<String, String>::new();
+            if graph_attachments && cached.values().any(|entry| entry.4) {
+                let mut stmt = conn.prepare(
+                    "SELECT id,preview_data_url FROM attachments
+                     WHERE message_id=?1 AND is_inline=1 AND preview_data_url IS NOT NULL",
+                ).map_err(|e| e.to_string())?;
+                let rows = stmt.query_map([&message_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?;
+                cached_previews = rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?;
+            }
             conn.execute(
-                r#"
-                INSERT INTO attachments (
-                    id, message_id, filename, mime_type, size, is_inline,
-                    content_id, local_path, preview_data_url
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                "#,
-                params![
-                    att.id,
-                    message_id,
-                    att.filename,
-                    att.mime_type,
-                    att.size,
-                    att.is_inline as i64,
-                    att.content_id,
-                    att.local_path.as_ref().or_else(|| cached.get(&att.id).filter(|(name, mime, _)| name == &att.filename && mime == &att.mime_type).and_then(|x| x.2.as_ref())),
-                    att.preview_data_url,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+                "DELETE FROM attachments WHERE message_id = ?1",
+                [&message_id],
+            ).map_err(|e| e.to_string())?;
+            for att in &input.attachments {
+                let previous = previous_attachment(att);
+                let previous_inline = previous.filter(|entry| {
+                    att.content_id.as_ref().is_none_or(|cid| entry.5.as_ref() == Some(cid))
+                });
+                conn.execute(
+                    r#"
+                    INSERT INTO attachments (
+                        id, message_id, filename, mime_type, size, is_inline,
+                        content_id, local_path, preview_data_url
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "#,
+                    params![
+                        att.id,
+                        message_id,
+                        att.filename,
+                        att.mime_type,
+                        att.size,
+                        att.is_inline as i64,
+                        att.content_id.as_ref().or_else(|| previous_inline.and_then(|entry| entry.5.as_ref())),
+                        att.local_path.as_ref().or_else(|| previous.and_then(|entry| entry.2.as_ref())),
+                        att.preview_data_url.as_ref().or_else(|| previous_inline.and_then(|_| cached_previews.get(&att.id))),
+                    ],
+                ).map_err(|e| e.to_string())?;
+            }
         }
 
         conn.execute(
@@ -1481,7 +1552,8 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt=conn.prepare("SELECT remote_uid FROM messages WHERE folder_id=?1 AND uid_validity=?2
           AND remote_uid IS NOT NULL AND (reply_to_json IS NULL OR id IN (SELECT message_id FROM pending_body_refresh)
-              OR provider_msg_id IS NOT (folder_id||':'||uid_validity||':'||remote_uid))").map_err(|e|e.to_string())?;
+              OR (NOT COALESCE(provider_msg_id GLOB 'gmail-imap:*',0)
+                  AND provider_msg_id IS NOT (folder_id||':'||uid_validity||':'||remote_uid)))").map_err(|e|e.to_string())?;
         let rows = stmt
             .query_map(params![folder, epoch], |r| r.get(0))
             .map_err(|e| e.to_string())?;
@@ -1523,6 +1595,18 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
+    pub fn imap_gmail_ids(&self, folder: &str, epoch: i64) -> Result<HashMap<u32, String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT remote_uid,provider_msg_id FROM messages
+             WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid IS NOT NULL
+               AND provider_msg_id GLOB 'gmail-imap:*'",
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![folder, epoch], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+    }
+
     pub fn finish_imap_folder(
         &self,
         folder: &str,
@@ -1530,6 +1614,7 @@ impl Database {
         next: i64,
         vanished: &[u32],
         flags: &[(u32, (bool, bool, bool))],
+        gmail_ids: &[(u32, String)],
     ) -> Result<(), String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -1564,6 +1649,19 @@ impl Database {
                 .map_err(|e| e.to_string())?
             {
                 threads.insert(t);
+            }
+        }
+        if !gmail_ids.is_empty() {
+            let mut update = tx.prepare(
+                "UPDATE messages SET provider_msg_id=?4
+                 WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3
+                   AND provider_msg_id IS NOT ?4 RETURNING thread_id",
+            ).map_err(|e| e.to_string())?;
+            for (uid, key) in gmail_ids {
+                if let Some(thread) = update.query_row(params![folder, epoch, uid, key], |r| r.get(0))
+                    .optional().map_err(|e| e.to_string())? {
+                    threads.insert(thread);
+                }
             }
         }
         for t in &threads {
@@ -1726,6 +1824,7 @@ pub(crate) fn thread_list_query_triaged(
     before: Option<&ThreadCursor>,
     triage: Option<&triage::TriageFilter>,
 ) -> (String, Vec<rusqlite::types::Value>) {
+        let sent = folder_role == "sent";
         let (mut conditions, mut bind_values) =
             thread_scope_filter(account_id, folder_role, folder_id, only_unread, has_attachment);
         match triage {
@@ -1741,20 +1840,7 @@ pub(crate) fn thread_list_query_triaged(
         }
 
         let only_spam = i64::from(folder_role == "spam");
-        if let Some(cursor) = before {
-            let date = if only_spam == 1 { "ms.date" } else { "t.last_date" };
-            conditions.push(format!("({date}, t.id) < (?, ?)"));
-            bind_values.push(cursor.last_date.into());
-            bind_values.push(cursor.id.clone().into());
-        }
-
-        let where_clause = if conditions.is_empty() {
-            "1=1".to_string()
-        } else {
-            conditions.join(" AND ")
-        };
-
-        let (subject, snippet, people, date, count, unread, spam_join) = if only_spam == 1 {
+        let (subject, snippet, people, date, count, unread, message_join) = if only_spam == 1 {
             (
                 "ms.subject", "ms.snippet",
                 "json_array(json_object('name',ms.from_name,'email',ms.from_email))",
@@ -1766,10 +1852,25 @@ pub(crate) fn thread_list_query_triaged(
                     ORDER BY date DESC,rowid DESC LIMIT 1
                 )",
             )
+        } else if sent {
+            (
+                "ms.subject", "ms.snippet",
+                "CASE WHEN ms.to_json!='[]' THEN ms.to_json WHEN ms.cc_json!='[]' THEN ms.cc_json
+                      WHEN ms.bcc_json!='[]' THEN ms.bcc_json
+                      ELSE json_array(json_object('name',ms.from_name,'email',ms.from_email)) END",
+                "t.last_sent_date", "t.message_count", "t.is_unread",
+                "JOIN messages ms ON ms.id=t.last_sent_message_id",
+            )
         } else {
             ("t.subject", "t.snippet", "t.participants_json", "t.last_date",
              "t.message_count", "t.is_unread", "")
         };
+        if let Some(cursor) = before {
+            conditions.push(format!("({date}, t.id) < (?, ?)"));
+            bind_values.push(cursor.last_date.into());
+            bind_values.push(cursor.id.clone().into());
+        }
+        let where_clause = if conditions.is_empty() { "1=1".to_owned() } else { conditions.join(" AND ") };
         let sql = format!(
             r#"
             SELECT t.id, t.account_id, a.color, a.email, {subject}, {snippet},
@@ -1783,7 +1884,7 @@ pub(crate) fn thread_list_query_triaged(
                     ORDER BY CASE sa.risk_level WHEN 'danger' THEN 2 WHEN 'caution' THEN 1 ELSE 0 END DESC, sa.score DESC LIMIT 1) AS security_risk
             FROM threads t
             JOIN accounts a ON a.id = t.account_id
-            {spam_join}
+            {message_join}
             WHERE {where_clause}
             ORDER BY display_date DESC, t.id DESC
             LIMIT ?
@@ -1841,6 +1942,7 @@ impl Database {
 
         let mut msg_stmt = conn.prepare(&format!(
             "{MESSAGE_SELECT} WHERE m.thread_id = ?1 AND (?2 IS NULL OR (m.is_spam=?2 AND (?2=0 OR m.is_trash=0)))
+             AND {DISPLAY_GMAIL_COPY}
              ORDER BY m.date ASC, m.rowid ASC"
         )).map_err(|e| e.to_string())?;
         let msg_rows = msg_stmt.query_map(params![thread_id, spam, overview], map_message)
@@ -2366,7 +2468,7 @@ impl Database {
             return Ok(Vec::new());
         }
 
-        let mut filters = vec!["message_search MATCH ?".to_string()];
+        let mut filters = vec!["message_search MATCH ?".to_string(), DISPLAY_GMAIL_COPY.to_owned()];
         let mut binds: Vec<rusqlite::types::Value> = vec![fts_query.into()];
 
         if let Some(ref acc) = req.account_id {
@@ -3621,10 +3723,10 @@ fn recompute_thread_aggregates(
             r#"
             SELECT subject, snippet, from_name, from_email, date,
                    is_unread, is_starred, is_draft, is_sent, is_trash, is_spam,
-                   in_inbox, tracker_count, otp_code, folder_id
+                   in_inbox, tracker_count, otp_code, folder_id, id, provider_msg_id
             FROM messages
             WHERE thread_id = ?1
-            ORDER BY date ASC
+            ORDER BY date ASC, rowid ASC
             "#,
         )
         .map_err(|e| e.to_string())?;
@@ -3645,6 +3747,8 @@ fn recompute_thread_aggregates(
         tracker_count: i64,
         otp_code: Option<String>,
         folder_id: String,
+        id: String,
+        provider_msg_id: Option<String>,
     }
 
     let rows = stmt
@@ -3665,6 +3769,8 @@ fn recompute_thread_aggregates(
                 tracker_count: r.get(12)?,
                 otp_code: r.get(13)?,
                 folder_id: r.get(14)?,
+                id: r.get(15)?,
+                provider_msg_id: r.get(16)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -3691,18 +3797,23 @@ fn recompute_thread_aggregates(
     let mut any_unread = false;
     let mut any_starred = false;
     let mut any_draft = false;
-    let mut any_sent = false;
+    let last_sent = msgs.iter().rev().find(|m| m.is_sent && !m.is_spam && !m.is_trash && !m.is_draft);
     let mut any_inbox = false;
     let mut total_trackers = 0_i64;
     let mut latest_otp: Option<String> = None;
+    let mut message_count = 0_i64;
+    let mut gmail_ids = HashSet::new();
 
     for m in &msgs {
         any_unread |= m.is_unread;
         any_starred |= m.is_starred;
         any_draft |= m.is_draft;
-        any_sent |= m.is_sent;
         any_inbox |= m.in_inbox;
-        total_trackers += m.tracker_count;
+        let gmail_key = m.provider_msg_id.as_deref().filter(|id| id.starts_with(GMAIL_IMAP_PREFIX));
+        if gmail_key.is_none_or(|id| gmail_ids.insert((id, m.is_spam, m.is_trash))) {
+            message_count += 1;
+            total_trackers += m.tracker_count;
+        }
         if m.otp_code.is_some() {
             latest_otp = m.otp_code.clone();
         }
@@ -3781,7 +3892,9 @@ fn recompute_thread_aggregates(
             otp_code = ?15,
             labels_json = ?16,
             folder_id = ?17,
-            is_archived = CASE WHEN ?8 THEN 0 WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=?17 AND f.role='archive') THEN 1 ELSE is_archived END
+            is_archived = CASE WHEN ?8 THEN 0 WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=?17 AND f.role='archive') THEN 1 ELSE is_archived END,
+            last_sent_message_id = ?19,
+            last_sent_date = ?20
         WHERE id = ?18
         "#,
         params![
@@ -3789,13 +3902,13 @@ fn recompute_thread_aggregates(
             last.snippet,
             participants_json,
             last.date,
-            msgs.len() as i64,
+            message_count,
             any_unread as i64,
             any_starred as i64,
             any_inbox as i64,
             all_trash as i64,
             all_spam as i64,
-            any_sent as i64,
+            last_sent.is_some() as i64,
             any_draft as i64,
             has_attachments as i64,
             total_trackers,
@@ -3803,6 +3916,8 @@ fn recompute_thread_aggregates(
             labels_json,
             last.folder_id,
             thread_id,
+            last_sent.map(|m| m.id.as_str()),
+            last_sent.map(|m| m.date),
         ],
     )
     .map_err(|e| e.to_string())?;

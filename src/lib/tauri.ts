@@ -15,6 +15,7 @@ import type {
   AiReplyResponse,
   AiTestResult,
   AppSettings,
+  AttachmentInfo,
   AutoconfigResult,
   ComposeDraft,
   ComposeRequest,
@@ -150,6 +151,8 @@ export const api = {
     invoke<ThreadDetail | null>("get_thread_detail", { threadId, spam }),
   getMessageBody: (messageId: string, bodyVersion: number) =>
     invoke<MessageBody | null>("get_message_body", { messageId, bodyVersion }),
+  loadInlineImages: (messageId: string, bodyVersion: number, attachmentIds: string[]) =>
+    invoke<AttachmentInfo[]>("load_inline_images", { messageId, bodyVersion, attachmentIds }),
   setMessageSpam: (messageId: string, spam: boolean) =>
     invoke<void>("set_message_spam", { messageId, spam }),
   undoMessageSpam: (messageId: string) =>
@@ -218,6 +221,10 @@ export const api = {
   getDecisionConfig: () => invoke<DecisionConfig>("get_decision_config"),
   saveDecisionConfig: (req: SaveDecisionConfigRequest) =>
     invoke<DecisionConfig>("save_decision_config", { req }),
+  decisionBackfill: (start?: boolean) =>
+    invoke<boolean>("decision_backfill", { start: start ?? null }),
+  onDecisionBackfill: (cb: (active: boolean) => void) =>
+    listen<boolean>("waftmail://decision-backfill", (event) => cb(event.payload)),
   testDecisionConnection: (req: SaveDecisionConfigRequest) =>
     invoke<AiTestResult>("test_decision_connection", { req }),
   /** How likely the draft mentions an attachment; null when the decision model has no opinion. */

@@ -220,26 +220,40 @@ pub(crate) async fn sync_imap_account(
     secret_or_token: &str,
     is_oauth: bool,
     attachments_dir: &Path,
+    progress: impl FnMut(crate::models::SyncProgress),
 ) -> Result<usize, String> {
-    let session = match existing {
+    let connect = || connect_imap(cfg, email, secret_or_token, is_oauth);
+    let mut session = match existing {
         Some(session) => session,
-        None => connect_imap(cfg, email, secret_or_token, is_oauth).await?,
+        None => connect().await?,
     };
-    sync_session(session, db, account_id, email, attachments_dir).await
+    let host = cfg.imap_host.trim().trim_end_matches('.');
+    let gmail_ids = if host.eq_ignore_ascii_case("imap.gmail.com") || host.eq_ignore_ascii_case("imap.googlemail.com") {
+        tokio::time::timeout(std::time::Duration::from_secs(15), session.capabilities())
+            .await
+            .map_err(|_| "读取 IMAP 服务器能力超时")?
+            .is_ok_and(|caps| caps.has_str("X-GM-EXT-1"))
+    } else {
+        false
+    };
+    sync_session(session, db, account_id, email, attachments_dir, gmail_ids, connect, progress).await
 }
 
-async fn sync_session(
+#[allow(clippy::too_many_arguments)]
+async fn sync_session<F>(
     mut session: ImapSession,
     db: &Database,
     account_id: &str,
     email: &str,
     attachments_dir: &Path,
-) -> Result<usize, String> {
-    let mut total_synced = 0_usize;
-
+    gmail_ids: bool,
+    reconnect: impl Fn() -> F,
+    mut progress: impl FnMut(crate::models::SyncProgress),
+) -> Result<usize, String>
+where
+    F: std::future::Future<Output = Result<ImapSession, String>>,
+{
     let mut remote_folders = account_folders(&mut session, db, account_id).await?;
-
-    // Ensure INBOX is synced first, plus Sent / Archive / Drafts / Trash / Spam
     remote_folders.sort_by_key(|folder| match folder.role {
         "inbox" => 0,
         "sent" => 1,
@@ -249,142 +263,169 @@ async fn sync_session(
         "spam" => 5,
         _ => 10,
     });
-
-    let mut sent_name: Option<String> = None;
-    let mut fallback_name: Option<String> = None;
-    // With local changes still waiting, every folder is compared in full as before.
     let settled = db.count_pending_ops(Some(account_id))? == 0;
+    let mut session = Some(session);
+    let mut total = 0;
+    let mut first_error = None;
+    let mut failed_folders = 0;
+    let mut sent_name = None;
+    let mut fallback_name = None;
 
     for (idx, folder) in remote_folders.into_iter().enumerate() {
-        let RemoteFolder { remote_name, decoded_name, role, .. } = folder;
-        let display = localized_folder_name(&decoded_name, role);
+        if session.is_none() {
+            session = Some(reconnect().await.map_err(|error| {
+                format!("{}，重新连接失败：{error}", first_error.as_deref().unwrap_or("同步中断"))
+            })?);
+        }
+        let display = localized_folder_name(&folder.decoded_name, folder.role);
         let folder_id = db.upsert_folder(
-            account_id,
-            &display,
-            &remote_name,
-            role,
-            None,
-            (idx as i64) + 1,
+            account_id, &display, &folder.remote_name, folder.role, None, (idx as i64) + 1,
         )?;
-
-        let mailbox = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            session.examine(&remote_name),
-        )
-        .await
-        .map_err(|_| "IMAP 打开目录超时")?
-        .map_err(|e| format!("打开 {display} 失败: {e}"))?;
-        let epoch = i64::from(mailbox.uid_validity.ok_or("服务器未返回 UIDVALIDITY")?);
-        let (_, previous_next) = db.get_folder_sync_info(account_id, &remote_name)?;
-        let known = db.imap_flags(&folder_id, epoch)?;
-
-        // Servers with CONDSTORE report a counter that moves on every flag change. Together
-        // with the message count and the next UID it tells whether anything happened in this
-        // folder since we last compared it. If nothing did, skip listing every message's
-        // flags, which on a large mailbox is megabytes per folder, every minute.
-        let snapshot_key = format!("imap_snapshot:{folder_id}");
-        let fingerprint = mailbox
-            .highest_modseq
-            .filter(|modseq| *modseq > 0)
-            .zip(mailbox.uid_next)
-            .map(|(modseq, next)| format!("{epoch}:{next}:{}:{modseq}", mailbox.exists));
-        if let Some(current) = fingerprint.as_deref() {
-            if settled
-                && previous_next != 0
-                && known.len() == mailbox.exists as usize
-                && db.get_sync_cursor(account_id, &snapshot_key)?.as_deref() == Some(current)
-            {
-                continue;
+        let result = sync_folder(
+            session.as_mut().expect("IMAP session connected"), db, account_id, email, attachments_dir,
+            &folder, &folder_id, &display, settled, gmail_ids, &mut sent_name, &mut fallback_name, &mut progress,
+        ).await;
+        match result {
+            Ok((stored, missing)) => {
+                total += stored;
+                if missing > 0 {
+                    failed_folders += 1;
+                    first_error.get_or_insert_with(|| format!("文件夹 {display} 有 {missing} 封邮件待读取"));
+                }
+            }
+            Err(error) => {
+                failed_folders += 1;
+                first_error.get_or_insert_with(|| format!("{display}：{error}"));
+                // The command may have left the wire out of sync. Later folders use a fresh channel.
+                session = None;
             }
         }
+    }
+    if let Some(discovered) = sent_name.or(fallback_name) {
+        let _ = db.update_account_display_name_if_default(account_id, &discovered);
+    }
+    close(session).await;
+    if let Some(error) = first_error {
+        return Err(format!("未完整同步 {failed_folders} 个文件夹：{error}"));
+    }
+    db.mark_account_synced(account_id)?;
+    Ok(total)
+}
 
-        let mut present = std::collections::BTreeSet::new();
-        let mut changes = Vec::new();
-        if mailbox.exists > 0 {
-            let mut flags = tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                session.uid_fetch("1:*", "(UID FLAGS)"),
-            )
-            .await
-            .map_err(|_| "IMAP 标记读取超时")?
-            .map_err(|e| e.to_string())?;
-            while let Some(row) =
-                tokio::time::timeout(std::time::Duration::from_secs(60), flags.next())
-                    .await
-                    .map_err(|_| "IMAP 标记读取超时")?
-            {
-                let row = row.map_err(|e| e.to_string())?;
-                let uid = row.uid.ok_or("邮件标记缺少 UID")?;
-                let status = (
-                    !row.flags().any(|f| f == Flag::Seen),
-                    row.flags().any(|f| f == Flag::Flagged),
-                    role == "drafts" || row.flags().any(|f| f == Flag::Draft),
-                );
-                present.insert(uid);
-                if known.get(&uid).is_some_and(|v| *v != status) {
-                    changes.push((uid, status));
+#[allow(clippy::too_many_arguments)]
+async fn sync_folder(
+    session: &mut ImapSession,
+    db: &Database,
+    account_id: &str,
+    email: &str,
+    attachments_dir: &Path,
+    folder: &RemoteFolder,
+    folder_id: &str,
+    display: &str,
+    settled: bool,
+    gmail_ids: bool,
+    sent_name: &mut Option<String>,
+    fallback_name: &mut Option<String>,
+    progress: &mut impl FnMut(crate::models::SyncProgress),
+) -> Result<(usize, usize), String> {
+    let mailbox = tokio::time::timeout(
+        std::time::Duration::from_secs(60), session.examine(&folder.remote_name),
+    ).await.map_err(|_| "IMAP 打开目录超时")?.map_err(|e| e.to_string())?;
+    let epoch = i64::from(mailbox.uid_validity.ok_or("服务器未返回 UIDVALIDITY")?);
+    let (previous_epoch, previous_next) = db.get_folder_sync_info(account_id, &folder.remote_name)?;
+    let known = db.imap_flags(folder_id, epoch)?;
+
+    // A versioned fingerprint takes one fresh metadata pass for pre-existing Gmail caches.
+    let snapshot_key = format!("imap_snapshot:{folder_id}");
+    let fingerprint = mailbox.highest_modseq.filter(|modseq| *modseq > 0).zip(mailbox.uid_next)
+        .map(|(modseq, next)| {
+            let suffix = if gmail_ids { ":gmail-ids" } else { "" };
+            format!("{epoch}:{next}:{}:{modseq}{suffix}", mailbox.exists)
+        });
+    if let Some(current) = fingerprint.as_deref() {
+        if settled && previous_next != 0 && known.len() == mailbox.exists as usize
+            && db.get_sync_cursor(account_id, &snapshot_key)?.as_deref() == Some(current)
+        {
+            return Ok((0, 0));
+        }
+    }
+
+    if known.is_empty() && mailbox.exists > 0 {
+        progress(crate::models::SyncProgress {
+            folder: display.to_owned(),
+            completed: 0,
+            total: mailbox.exists as usize,
+        });
+    }
+    let legacy = if previous_next == 0 { db.legacy_imap_uids(folder_id, epoch)? } else { Default::default() };
+    let known_ids = if gmail_ids { db.imap_gmail_ids(folder_id, epoch)? } else { Default::default() };
+    let mut ids = std::collections::HashMap::new();
+    let mut identities = Vec::new();
+    let mut present = std::collections::BTreeSet::new();
+    let mut changes = Vec::new();
+    if mailbox.exists > 0 {
+        let query = if gmail_ids { "(UID FLAGS X-GM-MSGID)" } else { "(UID FLAGS)" };
+        let mut flags = tokio::time::timeout(
+            std::time::Duration::from_secs(60), session.uid_fetch("1:*", query),
+        ).await.map_err(|_| "IMAP 标记读取超时")?.map_err(|e| e.to_string())?;
+        while let Some(row) = tokio::time::timeout(std::time::Duration::from_secs(60), flags.next())
+            .await.map_err(|_| "IMAP 标记读取超时")?
+        {
+            let row = row.map_err(|e| e.to_string())?;
+            let uid = row.uid.ok_or("邮件标记缺少 UID")?;
+            let status = (
+                !row.flags().any(|f| f == Flag::Seen),
+                row.flags().any(|f| f == Flag::Flagged),
+                folder.role == "drafts" || row.flags().any(|f| f == Flag::Draft),
+            );
+            present.insert(uid);
+            if known.get(&uid).is_some_and(|value| value != &status) {
+                changes.push((uid, status));
+            }
+            if let Some(id) = row.gmail_msg_id().filter(|_| gmail_ids) {
+                let key = format!("{}{id}", crate::db::GMAIL_IMAP_PREFIX);
+                if known.contains_key(&uid) && known_ids.get(&uid) != Some(&key) {
+                    identities.push((uid, key.clone()));
+                }
+                if !known.contains_key(&uid) || legacy.contains(&uid) {
+                    ids.insert(uid, key);
                 }
             }
         }
-        let legacy = if previous_next == 0 {
-            db.legacy_imap_uids(&folder_id, epoch)?
-        } else {
-            Default::default()
-        };
-        let missing: Vec<u32> = present
-            .iter()
-            .rev()
-            .copied()
-            .filter(|id| legacy.contains(id) || !known.contains_key(id))
-            .collect();
-        for batch in missing.chunks(32) {
-            let range = batch
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(",");
-            let stored = fetch_and_store_sequence(
-                &mut session,
-                db,
-                account_id,
-                email,
-                &folder_id,
-                role,
-                epoch,
-                &range,
-                attachments_dir,
-                &mut sent_name,
-                &mut fallback_name,
-            )
-            .await?;
-            if stored != batch.len() {
-                return Err(format!("{display} 中部分邮件在读取时变更，请重新同步"));
-            }
-            total_synced += stored;
-        }
-        let vanished: Vec<u32> = known
-            .keys()
-            .copied()
-            .filter(|u| !present.contains(u))
-            .collect();
-        let next = mailbox
-            .uid_next
-            .map(i64::from)
+    }
+    let missing: Vec<u32> = present.iter().rev().copied()
+        .filter(|id| legacy.contains(id) || !known.contains_key(id)).collect();
+    let mut stored = 0;
+    let already_available = present.len() - missing.len();
+    let mut announce = |stored| progress(crate::models::SyncProgress {
+        folder: display.to_owned(),
+        completed: already_available + stored,
+        total: present.len(),
+    });
+    if !missing.is_empty() {
+        announce(0);
+    }
+    for batch in missing.chunks(32) {
+        stored += fetch_and_store_sequence(
+            session, db, account_id, email, folder_id, folder.role, epoch,
+            batch, &ids, attachments_dir, sent_name, fallback_name,
+        ).await?;
+        announce(stored);
+    }
+    let unreadable = missing.len() - stored;
+    // During UIDVALIDITY recovery, don't discard the old epoch until the replacement is complete.
+    if unreadable == 0 || previous_epoch == epoch {
+        let vanished: Vec<u32> = known.keys().copied().filter(|uid| !present.contains(uid)).collect();
+        let next = mailbox.uid_next.map(i64::from)
             .unwrap_or_else(|| i64::from(present.last().copied().unwrap_or(0)) + 1);
-        db.finish_imap_folder(&folder_id, epoch, next, &vanished, &changes)?;
-        // Local and server now agree for this folder; remember what the server looked like.
+        db.finish_imap_folder(folder_id, epoch, next, &vanished, &changes, &identities)?;
+    }
+    if unreadable == 0 {
         if let Some(current) = fingerprint {
             db.set_sync_cursor(account_id, &snapshot_key, &current)?;
         }
     }
-
-    if let Some(discovered) = sent_name.or(fallback_name) {
-        let _ = db.update_account_display_name_if_default(account_id, &discovered);
-    }
-
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), session.logout()).await;
-    db.mark_account_synced(account_id)?;
-    Ok(total_synced)
+    Ok((stored, unreadable))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -396,17 +437,19 @@ async fn fetch_and_store_sequence(
     folder_id: &str,
     role: &str,
     uid_validity: i64,
-    range: &str,
+    batch: &[u32],
+    gmail_ids: &std::collections::HashMap<u32, String>,
     attachments_dir: &Path,
     sent_name: &mut Option<String>,
     fallback_name: &mut Option<String>,
 ) -> Result<usize, String> {
     let query = "(UID FLAGS INTERNALDATE BODY.PEEK[])";
-    let mut count = 0_usize;
+    let range = batch.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let mut stored = std::collections::HashSet::with_capacity(batch.len());
 
     let mut stream = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        session.uid_fetch(range, query),
+        session.uid_fetch(&range, query),
     )
     .await
     .map_err(|_| "IMAP 邮件读取超时")?
@@ -418,16 +461,17 @@ async fn fetch_and_store_sequence(
     {
         let fetch = row.map_err(|e| e.to_string())?;
         let uid = fetch.uid.ok_or("IMAP 邮件缺少 UID")?;
-        let raw_bytes = fetch.body().ok_or("IMAP 邮件缺少正文")?;
+        if !batch.contains(&uid) || stored.contains(&uid) {
+            continue;
+        }
+        let Some(raw_bytes) = fetch.body() else { continue };
         let flags: Vec<Flag<'_>> = fetch.flags().collect();
         let is_seen = flags.iter().any(|f| matches!(f, Flag::Seen));
         let is_flagged = flags.iter().any(|f| matches!(f, Flag::Flagged));
         let is_draft_flag = flags.iter().any(|f| matches!(f, Flag::Draft));
 
         {
-            let parsed = parser
-                .parse(raw_bytes)
-                .ok_or_else(|| format!("无法解析邮件 UID {uid}"))?;
+            let Some(parsed) = parser.parse(raw_bytes) else { continue };
             let msg_id = format!("{folder_id}:imap:{uid_validity}:{uid}");
             let mut input = super::mime::incoming_message(
                 &parsed,
@@ -462,7 +506,8 @@ async fn fetch_and_store_sequence(
 
             input.remote_uid = Some(uid as i64);
             input.uid_validity = Some(uid_validity);
-            input.provider_msg_id = Some(format!("{folder_id}:{uid_validity}:{uid}"));
+            input.provider_msg_id = Some(gmail_ids.get(&uid).cloned()
+                .unwrap_or_else(|| format!("{folder_id}:{uid_validity}:{uid}")));
             input.is_unread = !is_seen;
             input.is_starred = is_flagged;
             input.is_draft = is_draft_flag || role == "drafts";
@@ -471,11 +516,15 @@ async fn fetch_and_store_sequence(
             input.is_spam = role == "spam";
             input.in_inbox = role == "inbox";
             db.upsert_message(input)?;
-            count += 1;
+            stored.insert(uid);
         }
     }
 
-    Ok(count)
+    if stored.len() < batch.len() {
+        let unreadable: Vec<_> = batch.iter().copied().filter(|uid| !stored.contains(uid)).collect();
+        tracing::warn!(folder_id, uid_validity, uids = ?unreadable, "IMAP messages left for retry");
+    }
+    Ok(stored.len())
 }
 
 pub async fn download_attachment(
@@ -1063,7 +1112,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.seed_demo_if_empty().unwrap();
         let a = db.list_accounts().unwrap().remove(0);
-        let count = sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."))
+        let count = sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."), false, || async { Err("unexpected reconnect".into()) }, |_| {})
             .await
             .unwrap();
         assert_eq!(count, 45);
@@ -1083,6 +1132,80 @@ mod tests {
             assert!(msg.text_body.contains(&format!("Body {folder} 1")));
         }
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_body_keeps_other_folders_usable_and_is_retried_without_duplicate_rows() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let db = Database::open_in_memory().unwrap();
+        let account = crate::perf_tests::add_account(&db, "loopback");
+        for first_round in [true, false] {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            let task = tokio::spawn(async move {
+                let (read, mut write) = tokio::io::split(server);
+                let mut lines = BufReader::new(read).lines();
+                let mut inbox = false;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    let (tag, command) = line.split_once(' ').unwrap();
+                    let mut reply = String::new();
+                    if command.starts_with("LIST ") {
+                        reply += "* LIST () \"/\" \"INBOX\"\r\n* LIST (\\All) \"/\" \"All Mail\"\r\n";
+                    } else if command.starts_with("EXAMINE ") {
+                        inbox = command.contains("INBOX");
+                        let count = if inbox { 2 } else { 1 };
+                        reply += &format!("* {count} EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 3] next\r\n");
+                    } else if command.contains("(UID FLAGS X-GM-MSGID)") {
+                        reply += "* 1 FETCH (UID 1 FLAGS () X-GM-MSGID 253)\r\n";
+                        if inbox { reply += "* 2 FETCH (UID 2 FLAGS () X-GM-MSGID 254)\r\n"; }
+                    } else if command.contains("BODY.PEEK[]") {
+                        for uid in command.split_whitespace().nth(2).unwrap().split(',') {
+                            if first_round && inbox && uid == "2" {
+                                reply += "* 2 FETCH (UID 2 FLAGS () BODY[] NIL)\r\n";
+                                continue;
+                            }
+                            let body = format!("From: a@example.invalid\r\nSubject: mail {uid}\r\nMessage-ID: <loopback-{uid}@example.invalid>\r\n\r\nBody {uid}\r\n");
+                            reply += &format!("* {uid} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n{body})\r\n", body.len());
+                        }
+                    } else if command.starts_with("LOGOUT") {
+                        reply += "* BYE logging out\r\n";
+                    } else {
+                        assert!(command.starts_with("LOGIN"), "{command}");
+                    }
+                    reply += &format!("{tag} OK complete\r\n");
+                    write.write_all(reply.as_bytes()).await.unwrap();
+                    if command.starts_with("LOGOUT") { break; }
+                }
+            });
+            let session = async_imap::Client::new(Box::new(client) as BoxedStream)
+                .login("example", "synthetic").await.map_err(|(error, _)| error).unwrap();
+            let mut updates = Vec::new();
+            let dir = crate::perf_tests::scratch();
+            let result = sync_session(
+                session, &db, &account, "reader@example.invalid", &dir, true,
+                || async { Err("unexpected reconnect".into()) }, |progress| updates.push(progress),
+            ).await;
+            if first_round {
+                assert!(result.unwrap_err().contains("1 封邮件待读取"));
+                assert!(updates.iter().any(|v| v.completed == 0 && v.total == 2));
+                assert!(updates.iter().any(|v| v.completed == 1 && v.total == 2));
+                assert!(updates.iter().any(|v| v.completed == 1 && v.total == 1));
+            } else {
+                assert_eq!(result.unwrap(), 1);
+                assert!(updates.iter().any(|v| v.completed == 2 && v.total == 2));
+            }
+            let rows = db.list_threads(Some(&account), "inbox", None, false, false, 10, None).unwrap();
+            assert_eq!(rows.len(), if first_round { 1 } else { 2 });
+            let first = rows.iter().find(|row| row.subject == "mail 1").unwrap();
+            assert_eq!(first.message_count, 1);
+            assert_eq!(db.get_thread_detail(&first.id).unwrap().unwrap().messages.len(), 1);
+            let folders = db.list_folders(Some(&account)).unwrap();
+            let inbox = folders.iter().find(|folder| folder.remote_name == "INBOX").unwrap();
+            let archive = folders.iter().find(|folder| folder.remote_name == "All Mail").unwrap();
+            assert_eq!(db.imap_gmail_ids(&inbox.id, 7).unwrap().get(&1).unwrap(), "gmail-imap:253");
+            assert_eq!(db.imap_gmail_ids(&archive.id, 7).unwrap().get(&1).unwrap(), "gmail-imap:253");
+            task.await.unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1155,7 +1278,7 @@ mod tests {
                 .map_err(|(e, _)| e)
                 .unwrap();
             synced.push(
-                sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."))
+                sync_session(session, &db, &a.id, "self@example.invalid", Path::new("."), false, || async { Err("unexpected reconnect".into()) }, |_| {})
                     .await
                     .unwrap(),
             );

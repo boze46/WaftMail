@@ -153,6 +153,25 @@ for (const engine of availableEngines()) {
       await run("click", "设置提醒");
       await until("!document.querySelector('dialog[open]')");
       assert.deepEqual(await read("fixture.pickedTimes()"), [await read("new Date(2090, 0, 5, 15, 30).getTime()")]);
+
+      await t.test("testing a model key leaves sorting off and history requires its own action", async () => {
+        await run("open", "decision");
+        await until("!!document.querySelector('input[type=password]')");
+        await run("paste", "input[type=password]", "synthetic-api-key");
+        await until("fixture.decisionSaves().length === 1");
+        assert.deepEqual(await read("fixture.decisionSaves()"), [false]);
+        assert.deepEqual(await read("fixture.backfillActions()"), []);
+        await until("document.querySelector('[data-decision-status]')?.textContent.includes('密钥已保存')");
+        await read("document.querySelector('[role=switch]').click()");
+        await until("fixture.decisionSaves().length === 2");
+        assert.deepEqual(await read("fixture.decisionSaves()"), [false, true]);
+        await until("[...document.querySelectorAll('button')].some(b => b.textContent.includes('开始补分拣') && !b.disabled)");
+        await run("click", "开始补分拣");
+        await until("document.body.innerText.includes('停止补分拣')");
+        await run("click", "停止补分拣");
+        await until("document.body.innerText.includes('开始补分拣')");
+        assert.deepEqual(await read("fixture.backfillActions()"), [true, false]);
+      });
     } finally {
       await browser.close();
     }

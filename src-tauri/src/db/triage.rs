@@ -96,7 +96,7 @@ pub struct MessageTriage {
 impl Database {
     /// The latest incoming message of each of the newest inbox conversations that has no
     /// decision yet, or whose content changed since it got one. Newest first.
-    pub fn triage_candidates(&self, limit: i64) -> Result<Vec<TriageSource>, String> {
+    pub fn triage_candidates(&self, limit: i64, automatic_since: Option<i64>) -> Result<Vec<TriageSource>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
@@ -116,12 +116,17 @@ impl Database {
                    ORDER BY date DESC, rowid DESC LIMIT 1)
                  LEFT JOIN message_bodies b ON b.message_id=m.id
                  LEFT JOIN message_triage t ON t.message_id=m.id
-                 WHERE t.message_id IS NULL OR t.body_version IS NOT COALESCE(b.body_version,0)
+                 JOIN accounts a ON a.id=m.account_id
+                 WHERE (t.message_id IS NULL OR t.body_version IS NOT COALESCE(b.body_version,0))
+                   AND (?3 IS NULL OR (a.provider!='demo'
+                        AND a.decision_baseline_at IS NOT NULL
+                        AND m.date>max(?3,a.decision_baseline_at)
+                        AND m.date<=CAST(unixepoch('subsec')*1000 AS INTEGER)))
                  ORDER BY r.last_date DESC, m.id DESC LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![TRIAGE_WINDOW, limit], |r| {
+            .query_map(params![TRIAGE_WINDOW, limit, automatic_since], |r| {
                 Ok(TriageSource {
                     message_id: r.get(0)?,
                     thread_id: r.get(1)?,
@@ -237,35 +242,60 @@ impl Database {
 
     /// The decision model settings; the defaults (off) until the user saves any.
     pub fn get_decision_config(&self) -> Result<crate::decision::DecisionConfig, String> {
-        // Release the database before asking the credential store, as for the AI settings.
-        let json: Option<String> = {
-            let conn = self.quick.lock().map_err(|e| e.to_string())?;
-            conn.query_row(
-                "SELECT value_json FROM kv_settings WHERE key='decision_config'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?
-        };
-        let mut cfg: crate::decision::DecisionConfig = json
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+        let mut cfg = self.read_decision_config()?;
         cfg.has_api_key =
             crate::credentials::load_decision_api_key(&cfg.provider, &cfg.base_url).is_some();
         Ok(cfg)
     }
 
+    pub(crate) fn read_decision_config(&self) -> Result<crate::decision::DecisionConfig, String> {
+        let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM kv_settings WHERE key='decision_config'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(json
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
+    }
+
     pub fn save_decision_config(&self, cfg: &crate::decision::DecisionConfig) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        if cfg.enabled {
+            let enabled: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM kv_settings WHERE key='decision_config'
+                 AND json_valid(value_json) AND json_extract(value_json,'$.enabled')=1)",
+                [], |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if !enabled {
+                tx.execute(
+                    "INSERT INTO kv_settings(key,value_json) VALUES('decision_auto_since',?1)
+                     ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                    [chrono::Utc::now().timestamp_millis()],
+                ).map_err(|e| e.to_string())?;
+            }
+        }
         let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO kv_settings (key, value_json) VALUES ('decision_config', ?1)
              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
             [json],
         )
         .map_err(|e| e.to_string())?;
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn decision_auto_since(&self) -> Result<i64, String> {
+        let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT CAST(value_json AS INTEGER) FROM kv_settings WHERE key='decision_auto_since'",
+            [], |row| row.get(0),
+        ).map_err(|e| e.to_string())
     }
 
     /// Forgets every stored decision (the user turned the decision model off for good, or

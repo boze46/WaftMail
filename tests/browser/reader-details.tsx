@@ -34,24 +34,82 @@ function example(id: string, conversation = false): ThreadDetail {
 const first = example("first");
 const next = example("second");
 const thread = example("thread", true);
+const layoutMail = example("layout", true);
+function inlineExample(id: string) {
+  const detail = example(id);
+  detail.messages[0].bodyVersion = 2;
+  detail.messages[0].attachments = [{
+    id: id + ":att:1", messageId: id, filename: "screen.png",
+    mimeType: "image/png", size: 70, isInline: true,
+  }];
+  return detail;
+}
+const inlineMail = inlineExample("example:graph:inline");
+const inlineBody = {
+  htmlBody: '<p>Welcome to the meeting.</p><img id="meeting-screenshot" src="cid:screen@example.test">',
+  textBody: "Welcome to the meeting.",
+  inlinePreviews: {},
+};
+const pendingInline = new Map<string, () => void>();
+let requestedInline: string[] = [];
+export function resolveInline() {
+  for (const [id, resolve] of pendingInline) {
+    pendingInline.delete(id);
+    resolve();
+  }
+}
+export const fetchingInline = () => pendingInline.size > 0;
+export const inlineRequests = () => requestedInline;
+export function selectInline(index: number) {
+  const detail = inlineExample("example:graph:inline:" + index);
+  flushSync(() => useWaftmailStore.setState({ activeDetail: detail, selectedThreadId: detail.summary.id }));
+}
+layoutMail.messages.forEach((message, index) => {
+  message.attachments = [{
+    id: "review-" + index, messageId: message.id, filename: index ? "review-summary.pdf" : "review-notes.pdf",
+    mimeType: "application/pdf", size: 4096, isInline: false,
+  }];
+});
+layoutMail.messages[1].htmlBody = [
+  '<meta name="color-scheme" content="light dark">',
+  '<div style="background:#141414"><p id="low-contrast" style="color:#070707">Hello, please review the latest figures.</p>',
+  '<p id="good-contrast" style="color:#ececec">This text is already readable.</p></div>',
+  '<div style="min-width:2000px"><a href="https://example.test/tail" style="display:block;text-align:right">The final column</a></div>',
+  '<div id="divRplyFwdMsg"><p><b>From:</b> Desk<br><b>Sent:</b> Monday<br><b>To:</b> Team<br><b>Subject:</b> Review</p></div>',
+  '<p id="prior-reply">This message quotes a previous discussion.</p>',
+].join("");
 let root: Root | undefined;
 let requests: string[] = [];
+let submitted: string[] = [];
 export const translations = () => requests;
-export function open(view = "reader", mode = "suggest", { conversation = false, hasLocalResult = true } = {}) {
+export const translationInput = () => submitted;
+export function open(view = "reader", mode = "suggest", { conversation = false, hasLocalResult = true, layout = false, inline = false } = {}) {
   if (root) flushSync(() => root!.unmount());
   applyUiLanguage("zh-CN");
-  const source = conversation ? thread : first;
+  const source = inline ? inlineMail : layout ? layoutMail : conversation ? thread : first;
   const detail = hasLocalResult ? source : {
     ...source, messages: source.messages.map((message) => ({ ...message, securityAnalysis: undefined })),
   };
   requests = [];
+  submitted = [];
   api.getThreadDetail = async (id) => id === next.summary.id ? next : detail;
+  pendingInline.clear();
+  requestedInline = [];
+  api.getMessageBody = async (id) => ({ ...inlineBody, htmlBody: inlineBody.htmlBody + "<p>" + id + "</p>" });
+  api.loadInlineImages = (id, _version, ids) => new Promise((resolve) => {
+    requestedInline.push(id);
+    pendingInline.set(id, () => resolve(inlineExample(id).messages[0].attachments.filter((attachment) => ids.includes(attachment.id)).map((attachment) => ({
+      ...attachment, contentId: "screen@example.test",
+      previewDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+rXCsAAAAASUVORK5CYII=",
+    }))));
+  });
   api.analyzeEmailSecurity = async () => { throw new Error("Local check unavailable"); };
   api.getMessageTriage = async (id) => ({ source: "fixture", phishing: {
     urgent: id === next.summary.id ? 0 : 0.96, credentials: 0, impersonation: 0,
   } });
   api.translateSegments = async (req) => {
     requests.push(req.messageId);
+    submitted.push(...req.segments);
     return { provider: "fixture", providerLabel: "Fixture", translations: req.segments.map(() => "译文"), fromCache: false };
   };
   useWaftmailStore.setState({
@@ -60,12 +118,13 @@ export function open(view = "reader", mode = "suggest", { conversation = false, 
       { id: "personal", email: "personal@example.test", provider: "gmail" },
     ] as Account[],
     activeDetail: detail, selectedThreadId: detail.summary.id, threads: [detail.summary, next.summary],
-    flowIndex: 0, listStatus: "ready", resolvedTheme: "light",
+    flowIndex: 0, listStatus: "ready", resolvedTheme: layout ? "dark" : "light",
     translationConfig: { provider: "google", targetLanguage: "zh-CN", autoTranslate: mode, deeplEndpoint: "", microsoftRegion: "global", customBaseUrl: "", customModel: "", hasApiKey: false },
     decisionConfig: { enabled: true, hasApiKey: true, baseUrl: "https://model.example.test", model: "synthetic", provider: "custom", protocol: "chat", reply: false, categories: false, sendCheck: false, phishing: true },
   });
   const host = document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
   host.id = "root";
+  host.style.width = layout ? "480px" : "";
   root = createRoot(host);
   flushSync(() => root!.render(<Tooltip.Provider>{view === "flow" ? <FlowView /> : <ThreadReader />}</Tooltip.Provider>));
 }

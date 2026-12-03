@@ -42,6 +42,36 @@ const BLOCKED_IMAGE_SVG =
       "</svg>"
   );
 
+// A forwarded-header separator starts the history, including the siblings beneath it.
+function wrapReplyHistory(doc: DocumentFragment): boolean {
+  const headingLabels = [
+    /^(from|von|de|da|发件人|寄件者|差出人)$/i,
+    /^(sent|date|gesendet|enviado|envoyé|inviato|发送时间|寄件日期|送信日時)$/i,
+    /^(to|an|para|à|a|收件人|收件者|宛先)$/i,
+    /^(subject|betreff|asunto|objet|oggetto|主题|主旨|件名)$/i,
+  ];
+  let start = doc.querySelector("#divRplyFwdMsg");
+  if (!start) {
+    start = Array.from(doc.querySelectorAll('div[style*="border-top" i]')).find((node) => {
+      if (!node.querySelector("br")) return false;
+      const labels = Array.from(node.querySelectorAll("b,strong"), (label) =>
+        (label.textContent ?? "").trim().replace(/[:：]$/, "").trim()
+      );
+      return headingLabels.every((pattern) => labels.some((label) => pattern.test(label)));
+    }) ?? null;
+  }
+  if (!start) return false;
+  while (start.parentElement?.tagName === "DIV" && start.parentElement.childElementCount === 1 &&
+      !Array.from(start.parentElement.childNodes).some((node) => node.nodeType === 3 && node.textContent?.trim())) {
+    start = start.parentElement;
+  }
+  const quote = document.createElement("div");
+  quote.className = "waftmail-quote-block";
+  start.before(quote);
+  while (quote.nextSibling) quote.append(quote.nextSibling);
+  return true;
+}
+
 export function sanitizeEmailHtml(
   rawHtml: string,
   options: {
@@ -167,13 +197,12 @@ export function sanitizeEmailHtml(
   const quoteSelectors = [
     ".gmail_quote",
     "blockquote[type='cite']",
-    "#divRplyFwdMsg",
     "#appendonsend",
     ".yahoo_quoted",
     "div[data-marker='__QUOTED_TEXT__']",
     ".moz-cite-prefix",
   ];
-  let hasQuotes = false;
+  let hasQuotes = wrapReplyHistory(doc);
   for (const sel of quoteSelectors) {
     const found = doc.querySelector(sel);
     if (found) {

@@ -3,7 +3,7 @@ pub(crate) mod files;
 pub mod gmail;
 pub mod graph;
 pub mod imap;
-mod mime;
+pub(crate) mod mime;
 pub mod oauth;
 pub(crate) mod pop3;
 pub mod smtp;

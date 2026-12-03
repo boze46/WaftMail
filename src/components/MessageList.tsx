@@ -1350,8 +1350,18 @@ export const MessageList = memo(function MessageList() {
                     : "text-[var(--waftmail-ink-3)]"
                 )}
               >
-                {uiDiagnostic((syncingEntry || errorEntry)?.detail ?? "")}
+                {syncingEntry?.progress
+                  ? uiText("正在同步 {0}…", syncingEntry.progress.folder)
+                  : uiDiagnostic((syncingEntry || errorEntry)?.detail ?? "")}
               </span>
+              {syncingEntry?.progress && (
+                <span className="shrink-0 tabular-nums text-[var(--waftmail-ink-2)]"
+                  role="progressbar" aria-label={uiText("正在同步 {0}…", syncingEntry.progress.folder)}
+                  aria-valuemin={0} aria-valuemax={syncingEntry.progress.total}
+                  aria-valuenow={syncingEntry.progress.completed}>
+                  {syncingEntry.progress.completed.toLocaleString()} / {syncingEntry.progress.total.toLocaleString()}
+                </span>
+              )}
               {errorEntry && (
                 <button
                   type="button"

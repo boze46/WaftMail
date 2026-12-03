@@ -400,7 +400,7 @@ async fn new_inbox_mail_is_decided_once_and_the_list_can_be_narrowed_by_it() {
     assert!(listed(&db, &account, Some(TriageFilter::NeedsReply)).is_empty());
 
     let mut announced = 0;
-    assert_eq!(decide_pending(&db, &cfg, None, || announced += 1).await.unwrap(), 5);
+    assert_eq!(decide_pending(&db, &cfg, None, None, || true, || announced += 1).await.unwrap(), 5);
     assert_eq!(announced, 1);
     // Three of the five were filed by rule; only the two people's messages were sent.
     assert_eq!(service.count(), 2);
@@ -429,7 +429,7 @@ async fn new_inbox_mail_is_decided_once_and_the_list_can_be_narrowed_by_it() {
     assert_eq!(db.message_triage(&format!("{folder}:imap:10:3")).unwrap().unwrap().source, "rule");
 
     // Nothing is asked twice.
-    assert_eq!(decide_pending(&db, &cfg, None, || announced += 1).await.unwrap(), 0);
+    assert_eq!(decide_pending(&db, &cfg, None, None, || true, || announced += 1).await.unwrap(), 0);
     assert_eq!((service.count(), announced), (2, 1));
 
     // A message whose text changed is decided again; the others are not.
@@ -440,7 +440,7 @@ async fn new_inbox_mail_is_decided_once_and_the_list_can_be_narrowed_by_it() {
     edited.list_unsubscribe = None;
     db.upsert_message(edited).unwrap();
     assert!(db.message_triage(&format!("{folder}:imap:10:2")).unwrap().is_none());
-    assert_eq!(decide_pending(&db, &cfg, None, || {}).await.unwrap(), 1);
+    assert_eq!(decide_pending(&db, &cfg, None, None, || true, || {}).await.unwrap(), 1);
     assert_eq!(service.count(), 3);
 
     // The user answers the contract mail: the conversation no longer needs a reply.
@@ -464,7 +464,7 @@ async fn new_inbox_mail_is_decided_once_and_the_list_can_be_narrowed_by_it() {
     back.date = 1_800_000_100_000;
     db.upsert_message(back).unwrap();
     assert!(listed(&db, &account, Some(TriageFilter::NeedsReply)).is_empty(), "not decided yet");
-    assert_eq!(decide_pending(&db, &cfg, None, || {}).await.unwrap(), 1);
+    assert_eq!(decide_pending(&db, &cfg, None, None, || true, || {}).await.unwrap(), 1);
     assert_eq!(listed(&db, &account, Some(TriageFilter::NeedsReply)).len(), 1);
 
     // Removing mail removes what was concluded about it; forgetting everything clears the rest.
@@ -489,7 +489,7 @@ async fn a_failing_service_stores_nothing_and_the_mail_is_decided_once_it_is_bac
 
     // With phishing hints on every message is asked about, and every request fails. The
     // pass ends with the error instead of asking for the same mail over and over.
-    let error = decide_pending(&db, &cfg, None, || panic!("nothing was stored")).await.unwrap_err();
+    let error = decide_pending(&db, &cfg, None, None, || true, || panic!("nothing was stored")).await.unwrap_err();
     assert!(error.contains("503"), "{error}");
     assert_eq!(service.count(), 5);
     assert!(listed(&db, &account, Some(TriageFilter::NeedsReply)).is_empty());
@@ -497,7 +497,7 @@ async fn a_failing_service_stores_nothing_and_the_mail_is_decided_once_it_is_bac
     assert_eq!(listed(&db, &account, None).len(), 5);
 
     down.store(false, Ordering::SeqCst);
-    assert_eq!(decide_pending(&db, &cfg, None, || {}).await.unwrap(), 5);
+    assert_eq!(decide_pending(&db, &cfg, None, None, || true, || {}).await.unwrap(), 5);
     assert_eq!(listed(&db, &account, Some(TriageFilter::NeedsReply)).len(), 2);
     assert!(0.7 >= REPLY_THRESHOLD);
 }
@@ -506,7 +506,7 @@ async fn a_failing_service_stores_nothing_and_the_mail_is_decided_once_it_is_bac
 async fn a_decision_made_for_older_content_is_not_stored() {
     let db = Database::open_in_memory().unwrap();
     let (account, folder) = inbox(&db);
-    let candidates = db.triage_candidates(10).unwrap();
+    let candidates = db.triage_candidates(10, None).unwrap();
     let first = candidates.iter().find(|c| c.subject.contains("contract")).unwrap().clone();
     let decided = TriageResult { source: "model", reply_p: Some(0.9), category: Some("people".into()), category_p: Some(0.8), phishing: None };
 
@@ -521,9 +521,9 @@ async fn a_decision_made_for_older_content_is_not_stored() {
     let gone = TriageSource { message_id: "no-such-message".into(), ..first.clone() };
     assert!(!db.store_triage(&gone, &decided).unwrap());
     // Spam, trash, drafts and the user's own mail are never candidates.
-    assert!(db.triage_candidates(100).unwrap().iter().all(|c| !c.subject.starts_with("Re:")));
-    assert_eq!(db.triage_candidates(100).unwrap().len(), 5);
-    assert_eq!(db.triage_candidates(2).unwrap().len(), 2);
+    assert!(db.triage_candidates(100, None).unwrap().iter().all(|c| !c.subject.starts_with("Re:")));
+    assert_eq!(db.triage_candidates(100, None).unwrap().len(), 5);
+    assert_eq!(db.triage_candidates(2, None).unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -640,7 +640,7 @@ fn the_decision_model_is_off_until_set_up_and_its_settings_survive_a_restart() {
     let path = dir.join("settings.sqlite");
     {
         let db = Database::open(&path).unwrap();
-        let fresh = db.get_decision_config().unwrap();
+        let fresh = db.read_decision_config().unwrap();
         assert!(!fresh.enabled && !fresh.usable());
         assert_eq!(fresh.provider, "jev");
         assert!(fresh.reply && fresh.categories && fresh.send_check && fresh.phishing);
@@ -648,7 +648,7 @@ fn the_decision_model_is_off_until_set_up_and_its_settings_survive_a_restart() {
         db.save_decision_config(&saved).unwrap();
     }
     let db = Database::open(&path).unwrap();
-    let cfg = db.get_decision_config().unwrap();
+    let cfg = db.read_decision_config().unwrap();
     assert!(cfg.enabled && !cfg.phishing && cfg.categories);
     assert_eq!((cfg.provider.as_str(), cfg.protocol.as_str()), ("custom", "chat"));
     // A service on this computer needs no key; a remote one does.
@@ -679,10 +679,10 @@ fn a_mailbox_from_the_previous_version_gains_the_triage_tables_and_keeps_its_mai
     };
     let db = Database::open(&path).unwrap();
     let raw = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
     assert_eq!(raw.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
     assert_eq!(listed(&db, &before.0, None), before.1);
-    assert_eq!(db.triage_candidates(10).unwrap().len(), 5);
+    assert_eq!(db.triage_candidates(10, None).unwrap().len(), 5);
     assert!(listed(&db, &before.0, Some(TriageFilter::NeedsReply)).is_empty());
     // Opening again changes nothing.
     drop(db);

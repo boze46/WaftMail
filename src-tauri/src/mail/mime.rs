@@ -1,7 +1,7 @@
 use crate::db::UpsertMessageInput;
 use crate::models::{AttachmentInfo, Participant};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use mail_parser::{Addr, Message, MimeHeaders};
+use mail_parser::{Addr, Message, MessageParser, MimeHeaders};
 use std::path::Path;
 
 pub(super) fn incoming_message(
@@ -54,15 +54,24 @@ pub(super) fn incoming_message(
 
     let mut attachments = Vec::new();
     for (idx, part) in parsed.attachments().enumerate() {
-        let filename = part
-            .attachment_name()
-            .unwrap_or("attachment.bin")
-            .to_string();
-        let mime_type = part
+        let name = part.attachment_name().filter(|name| !name.trim().is_empty());
+        let mut mime_type = part
             .content_type()
             .map(|ct| format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or("octet-stream")))
             .unwrap_or_else(|| "application/octet-stream".into());
         let data = part.contents();
+        let detected = (name.is_none() && mime_type.eq_ignore_ascii_case("application/octet-stream"))
+            .then(|| forwarded_header(data)).flatten();
+        if part.message().is_some() || detected.is_some() {
+            mime_type = "message/rfc822".into();
+        }
+        let filename = if mime_type.eq_ignore_ascii_case("message/rfc822") {
+            let subject = part.message().and_then(Message::subject)
+                .or_else(|| detected.as_ref().and_then(Message::subject));
+            eml_filename(name.or(subject).unwrap_or("message"))
+        } else {
+            name.unwrap_or("attachment.bin").to_owned()
+        };
         let preview_data_url = if mime_type.starts_with("image/") && data.len() <= 512_000 {
             Some(format!("data:{mime_type};base64,{}", BASE64.encode(data)))
         } else {
@@ -135,6 +144,56 @@ pub(super) fn incoming_message(
         attachments,
         local_state: None,
     })
+}
+
+pub(crate) fn eml_filename(name: &str) -> String {
+    let name = name.trim();
+    let stem = if name.to_ascii_lowercase().ends_with(".eml") { &name[..name.len() - 4] } else { name };
+    let mut safe = super::files::filename(if stem.is_empty() || stem == "attachment.bin" { "message" } else { stem });
+    let mut end = safe.len().min(176);
+    while !safe.is_char_boundary(end) {
+        end -= 1;
+    }
+    safe.truncate(end);
+    safe.push_str(".eml");
+    safe
+}
+
+/// An unnamed opaque part can contain a forwarded message. Inspect only a bounded header.
+pub(crate) fn forwarded_header(data: &[u8]) -> Option<Message<'_>> {
+    let head = &data[..data.len().min(8192)];
+    if !head.windows(4).any(|w| w == b"\r\n\r\n") && !head.windows(2).any(|w| w == b"\n\n") {
+        return None;
+    }
+    MessageParser::default().parse_headers(head).filter(|message| {
+        message.from().and_then(|from| from.first()).and_then(Addr::address)
+            .is_some_and(|address| address.contains('@'))
+            && (message.subject().is_some() || message.message_id().is_some())
+            && (message.date().is_some() || message.to().is_some() || message.message_id().is_some())
+    })
+}
+
+#[test]
+fn unnamed_forwarded_attachments_are_recognized_and_keep_their_bytes() {
+    let root = crate::perf_tests::scratch();
+    let enclosed = concat!("From: sender@example.invalid\r\n", "To: reader@example.invalid\r\n",
+        "Subject: Meeting notes\r\n", "Message-ID: <nested@example.invalid>\r\n\r\n", "The original notes.\r\n");
+    let encoded = BASE64.encode(enclosed);
+    let raw = format!(
+        "From: forwarder@example.invalid\r\nSubject: Forwarded\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=parts\r\n\r\n--parts\r\nContent-Type: text/plain\r\n\r\n\
+        Please see the attachment.\r\n--parts\r\nContent-Type: application/octet-stream\r\n\
+        Content-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n--parts--\r\n"
+    );
+    let parsed = MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let mail = incoming_message(&parsed, "forward".into(), "mailbox", "inbox", &root, 4096, None).unwrap();
+    let file = &mail.attachments[0];
+    assert_eq!(file.filename, "Meeting notes.eml");
+    assert_eq!(file.mime_type, "message/rfc822");
+    assert_eq!(std::fs::read(file.local_path.as_ref().unwrap()).unwrap(), enclosed.as_bytes());
+    assert!(forwarded_header(b"Subject: random\r\n\r\nText not a mail.").is_none());
+    assert!(eml_filename(&"邮".repeat(100)).ends_with(".eml"));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn first_participant(addrs: Option<&mail_parser::Address<'_>>) -> Participant {

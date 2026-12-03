@@ -271,6 +271,7 @@ export interface SyncStatusPayload {
   state: "idle" | "syncing" | "error";
   detail: string;
   pendingOpsCount: number;
+  progress?: { folder: string; completed: number; total: number };
   /** The detail describes paused actions that the user resolves in Settings > Accounts. */
   needsReview?: boolean;
   /** The account stopped syncing until the user signs in again or enters a new password. */

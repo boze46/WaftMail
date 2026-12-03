@@ -41,7 +41,7 @@ const requestOf = (draft: DecisionDraft, apiKey: string | null): SaveDecisionCon
  * Settings → AI → Decision model. A small, fast model that answers closed questions about
  * mail (does this need a reply, which kind is it), separate from the chat model next door:
  * its own switch, service and key. Everything saves as it changes; a pasted key is tested
- * and, if it works, saved and switched on.
+ * and, if it works, saved. The enable switch stays a separate choice.
  */
 export function DecisionSettings() {
   useUiLanguage();
@@ -51,6 +51,8 @@ export function DecisionSettings() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AiTestResult | null>(null);
+  const [backfilling, setBackfilling] = useState(false);
+  const [stopping, setStopping] = useState(false);
 
   const latest = useRef(draft);
   latest.current = draft;
@@ -59,6 +61,8 @@ export function DecisionSettings() {
   // Saves reach the backend in the order they were made.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const lastTestedKey = useRef("");
+  const testVersion = useRef(0);
+  const backfillVersion = useRef(0);
   const addressField = useRef<HTMLInputElement>(null);
   const keyField = useRef<HTMLInputElement>(null);
 
@@ -76,6 +80,40 @@ export function DecisionSettings() {
       active = false;
     };
   }, [setDecisionConfig]);
+
+  useEffect(() => {
+    let mounted = true;
+    const subscription = api.onDecisionBackfill((active) => {
+      if (!mounted) return;
+      backfillVersion.current += 1;
+      setBackfilling(active);
+      setStopping(false);
+    });
+    const version = backfillVersion.current;
+    void api.decisionBackfill().then((active) => {
+      if (mounted && backfillVersion.current === version) setBackfilling(active);
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
+  const toggleBackfill = async () => {
+    const version = ++backfillVersion.current;
+    if (backfilling) setStopping(true);
+    try {
+      await api.decisionBackfill(!backfilling);
+      const active = await api.decisionBackfill();
+      if (backfillVersion.current === version) {
+        setBackfilling(active);
+        if (!active) setStopping(false);
+      }
+    } catch (error) {
+      setStopping(false);
+      toast.error(uiDiagnostic(error));
+    }
+  };
 
   const save = (next: DecisionDraft, apiKey: string | null = null, done?: string) => {
     setSaving(true);
@@ -126,6 +164,8 @@ export function DecisionSettings() {
     setKeyInput("");
     setTestResult(null);
     lastTestedKey.current = "";
+    testVersion.current += 1;
+    setTesting(false);
     setDraft(next);
     void save(next);
   };
@@ -151,30 +191,30 @@ export function DecisionSettings() {
     setTesting(true);
     setTestResult(null);
     lastTestedKey.current = key;
+    const version = ++testVersion.current;
     try {
       const result = await api.testDecisionConnection(requestOf({ ...current, enabled: true }, key || null));
+      const next = latest.current;
+      if (version !== testVersion.current || next.provider !== current.provider ||
+          next.address !== current.address || next.model !== current.model || next.protocol !== current.protocol) return;
       setTestResult(result);
-      // A key that works is kept and the decision model switched on: no separate save step.
       if (result.ok && key) {
-        const next = { ...latest.current, enabled: true };
-        if (await save(next, key, uiText("决策模型已可用"))) {
-          setDraft((d) => ({ ...d, enabled: true }));
+        if (await save(next, key, uiText("决策模型配置已保存")) && version === testVersion.current) {
           setKeyInput("");
         }
       }
     } catch (e) {
-      setTestResult({ ok: false, message: String(e), latencyMs: 0 });
+      if (version === testVersion.current) setTestResult({ ok: false, message: String(e), latencyMs: 0 });
     } finally {
-      setTesting(false);
+      if (version === testVersion.current) setTesting(false);
     }
   };
 
   const saveUntestedKey = async () => {
     const key = keyInput.trim();
     if (!key) return;
-    const next = { ...latest.current, enabled: true };
+    const next = latest.current;
     if (await save(next, key, uiText("决策模型配置已保存"))) {
-      setDraft((d) => ({ ...d, enabled: true }));
       setKeyInput("");
       setTestResult(null);
     }
@@ -187,7 +227,9 @@ export function DecisionSettings() {
   const status = saving
     ? { tone: "quiet", text: uiText("保存中…") }
     : !draft.enabled
-      ? { tone: "quiet", text: uiText("粘贴密钥后会自动测试并保存，修改即生效") }
+      ? { tone: "quiet", text: hasKey
+        ? uiText("密钥已保存。开启后自动分拣新邮件")
+        : uiText("粘贴密钥后会自动测试并保存，修改即生效") }
       : gap === "address"
         ? { tone: "todo", text: uiText("还差服务地址，填好后开始工作") }
         : gap === "model"
@@ -208,6 +250,19 @@ export function DecisionSettings() {
             if (enabled && gap === "key") window.requestAnimationFrame(() => keyField.current?.focus());
           }}
         />
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[var(--waftmail-border-subtle)] px-4 py-3">
+          <div className="min-w-0 flex-1 basis-48">
+            <div className="text-[13px] text-[var(--waftmail-ink)]">{uiText("补分拣已有邮件")}</div>
+            <div className="mt-0.5 text-[11px] text-[var(--waftmail-ink-3)]">
+              {uiText("处理最近 300 个收件箱会话中的未分拣邮件。")}
+            </div>
+          </div>
+          <PressButton variant="subtle" size="sm"
+            disabled={stopping || (!backfilling && (saving || !draft.enabled || !!gap || !(draft.reply || draft.categories || draft.phishing)))}
+            onClick={() => void toggleBackfill()}>
+            {stopping ? uiText("正在停止…") : backfilling ? uiText("停止补分拣") : uiText("开始补分拣")}
+          </PressButton>
+        </div>
       </SettingsCard>
 
       <SettingsCard>

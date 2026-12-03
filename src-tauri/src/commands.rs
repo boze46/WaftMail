@@ -7,7 +7,7 @@ use crate::credentials::{
 use crate::db::{Database, UpsertMessageInput};
 use crate::mail::{gmail, graph, imap, oauth, pop3, smtp, sync};
 use crate::models::{
-    Account, AddPasswordAccountRequest, AiConfig, AiPolishRequest, AiPolishResponse,
+    Account, AddPasswordAccountRequest, AiConfig, AiPolishRequest, AiPolishResponse, AttachmentInfo,
     AiReplyRequest, AiReplyResponse, AiTestResult, AppSettings, AuthMethod, AutoconfigResult,
     ComposeRequest, ContactSuggestion, Folder, FolderReadResult, MessageBody, MessageDetail, Participant, ProviderKind,
     ProviderPreset, SaveAiConfigRequest, SaveTranslationConfigRequest, SearchRequest,
@@ -509,10 +509,16 @@ pub fn save_decision_config(
     }
     cfg.has_api_key = load_decision_api_key(&cfg.provider, &cfg.base_url).is_some();
     state.db.save_decision_config(&cfg)?;
-    // Turning it on (or changing what it does) starts on the newest inbox mail right away.
-    crate::decision::schedule(&app, &state.db);
+    crate::decision::config_changed(&app, &state.db);
     let _ = app.emit("waftmail://data-changed", ());
     Ok(cfg)
+}
+
+#[tauri::command]
+pub fn decision_backfill(
+    app: AppHandle, state: State<'_, AppState>, start: Option<bool>,
+) -> Result<bool, String> {
+    crate::decision::backfill(&app, &state.db, start)
 }
 
 #[tauri::command]
@@ -588,6 +594,69 @@ pub fn get_message_body(
     body_version: i64,
 ) -> Result<Option<MessageBody>, String> {
     state.db.get_message_body(&message_id, body_version)
+}
+
+#[tauri::command]
+pub async fn load_inline_images(
+    state: State<'_, AppState>,
+    message_id: String,
+    body_version: i64,
+    attachment_ids: Vec<String>,
+) -> Result<Vec<AttachmentInfo>, String> {
+    use futures::StreamExt;
+
+    let db = &state.db;
+    let mut images = Vec::new();
+    let mut requests = Vec::new();
+    let mut account_id = None;
+    let mut remaining = 4 * 1024 * 1024;
+    let mut seen = std::collections::HashSet::new();
+    for id in attachment_ids.into_iter().take(8) {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some((image, account, Some(remote))) = db.get_attachment_for_open(&id)? else { continue };
+        let Some(provider_attachment) = id.strip_prefix(&format!("{message_id}:att:")) else { continue };
+        if !message_id.starts_with(&format!("{account}:graph:")) || message_id != image.message_id
+            || !image.is_inline || graph::inline_image_type(&image.mime_type).is_none()
+            || image.size <= 0 || image.size > graph::INLINE_IMAGE_LIMIT as i64 || image.size > remaining
+        {
+            continue;
+        }
+        remaining -= image.size;
+        if image.preview_data_url.is_some() && image.content_id.is_some() {
+            images.push(image);
+            continue;
+        }
+        account_id = Some(account);
+        requests.push((image, remote, provider_attachment.to_owned()));
+    }
+
+    if let Some(account_id) = account_id {
+        let account = db.get_account(&account_id)?.ok_or("找不到所属账号")?;
+        if account.provider != ProviderKind::Outlook || account.auth_method != AuthMethod::Oauth {
+            return Ok(images);
+        }
+        let mut secret = load_secret(&account_id)?;
+        let token = oauth::ensure_fresh_access_token(db, &account_id, &account.provider, &mut secret).await?;
+        let mut downloads = futures::stream::iter(requests.into_iter().map(|(mut image, remote, attachment)| {
+            let token = &token;
+            async move {
+                let (content_id, preview) = graph::inline_image(token, &remote, &attachment).await.ok()?;
+                image.content_id = Some(content_id);
+                image.preview_data_url = Some(preview);
+                Some(image)
+            }
+        })).buffer_unordered(2);
+        while let Some(image) = downloads.next().await {
+            if let Some(image) = image {
+                if db.cache_inline_preview(&image, body_version)? {
+                    images.push(image);
+                }
+            }
+        }
+    }
+    Ok(images)
 }
 
 #[tauri::command(async)]
@@ -1245,6 +1314,10 @@ async fn resolve_attachment_file(
     let (att, account_id, provider_msg_id) = db
         .get_attachment_for_open(attachment_id)?
         .ok_or_else(|| "未找到该附件记录".to_string())?;
+    let owned = dir.join(crate::mail::files::cache_key(&account_id));
+    let declared_eml = att.mime_type.eq_ignore_ascii_case("message/rfc822");
+    let unnamed_opaque = att.mime_type.eq_ignore_ascii_case("application/octet-stream")
+        && matches!(att.filename.as_str(), "" | "attachment" | "attachment.bin");
 
     if let Some(p) = att
         .local_path
@@ -1252,10 +1325,37 @@ async fn resolve_attachment_file(
         .and_then(|s| std::path::Path::new(s).canonicalize().ok())
     {
         if p.is_file() && dir.canonicalize().is_ok_and(|root| p.starts_with(root)) {
+            if declared_eml && !p.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("eml"))
+                || unnamed_opaque
+            {
+                let original = att.filename.clone();
+                let owned = owned.clone();
+                let p = p.clone();
+                let recovered = tokio::task::spawn_blocking(move || -> Result<Option<_>, String> {
+                    use std::io::{Read, Seek};
+                    let mut source = std::fs::File::open(p).map_err(|e| e.to_string())?;
+                    let mut head = Vec::new();
+                    if unnamed_opaque {
+                        (&mut source).take(8192).read_to_end(&mut head).map_err(|e| e.to_string())?;
+                        source.rewind().map_err(|e| e.to_string())?;
+                    }
+                    let detected = crate::mail::mime::forwarded_header(&head);
+                    if !declared_eml && detected.is_none() {
+                        return Ok(None);
+                    }
+                    let name = crate::mail::mime::eml_filename(detected.as_ref()
+                        .and_then(|mail| mail.subject()).unwrap_or(&original));
+                    let path = crate::mail::files::write_new(&owned, &name, source).map_err(|e| e.to_string())?;
+                    Ok(Some((name, path)))
+                }).await.map_err(|e| e.to_string())??;
+                if let Some((name, path)) = recovered {
+                    db.cache_eml_attachment(&att.id, &name, &path)?;
+                    return Ok((name, path));
+                }
+            }
             return Ok((att.filename, p));
         }
     }
-    let owned = dir.join(crate::mail::files::cache_key(&account_id));
     if att.id.starts_with(&format!("{}:part:", att.message_id)) {
         use base64::Engine;
         let data = att
@@ -1353,10 +1453,21 @@ async fn resolve_attachment_file(
             .map_err(|_| "下载附件超时")??
         }
     };
-    let dest = crate::mail::files::write_new(&owned, &att.filename, bytes.as_slice())
+    let detected = unnamed_opaque.then(|| crate::mail::mime::forwarded_header(&bytes)).flatten();
+    let is_eml = declared_eml || detected.is_some();
+    let name = if is_eml {
+        crate::mail::mime::eml_filename(detected.as_ref().and_then(|mail| mail.subject()).unwrap_or(&att.filename))
+    } else {
+        att.filename
+    };
+    let dest = crate::mail::files::write_new(&owned, &name, bytes.as_slice())
         .map_err(|e| e.to_string())?;
-    db.update_attachment_local_path(&att.id, &dest.to_string_lossy())?;
-    Ok((att.filename, dest))
+    if is_eml {
+        db.cache_eml_attachment(&att.id, &name, &dest)?;
+    } else {
+        db.update_attachment_local_path(&att.id, &dest.to_string_lossy())?;
+    }
+    Ok((name, dest))
 }
 
 pub(crate) async fn stage_message_files(

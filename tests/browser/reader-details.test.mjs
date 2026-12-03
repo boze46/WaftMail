@@ -73,6 +73,75 @@ for (const engine of availableEngines()) {
       await until("!!document.querySelector('[role=dialog]')");
       assert.ok(await read("document.querySelectorAll('article')[1].querySelector('button[aria-label=\"折叠这封邮件\"]')?.getAttribute('aria-expanded') === 'true'"));
       assert.equal(await read("!!document.querySelector('article').querySelector('button[title=\"收件人详情\"]')"), false);
+
+      await read('fixture.open("reader","manual",{layout:true}); void 0');
+      const doc = "document.querySelector('iframe').contentDocument";
+      await until("!!document.querySelector('iframe')?.contentDocument?.getElementById('low-contrast')");
+      await t.test("wide mail can scroll to its final column", async () => {
+        const metrics = await read(`(() => {
+          const d = ${doc};
+          return [d.defaultView.getComputedStyle(d.documentElement).overflowX, d.documentElement.scrollWidth, d.documentElement.clientWidth, d.documentElement.style.zoom];
+        })()`);
+        assert.ok(metrics[1] > metrics[2]);
+        assert.equal(metrics[0], "auto");
+        assert.equal(metrics[3], "1");
+        await read(doc + ".scrollingElement.scrollLeft = " + doc + ".documentElement.scrollWidth");
+        assert.ok(await read(doc + ".scrollingElement.scrollLeft > 0"));
+        assert.ok(await read(`(() => {
+          const d = ${doc};
+          const range = d.createRange();
+          range.selectNodeContents(d.querySelector('[data-waftmail-link="https://example.test/tail"]'));
+          const bounds = range.getBoundingClientRect();
+          return bounds.left >= 0 && bounds.right <= d.defaultView.innerWidth + 1;
+        })()`));
+      });
+      await t.test("a mail with its own dark scheme keeps readable colors and corrects dark ink", async () => {
+        const colors = await read(`(() => {
+          const d = ${doc};
+          return ["low-contrast", "good-contrast"].map(id => d.defaultView.getComputedStyle(d.getElementById(id)).color);
+        })()`);
+        assert.notEqual(colors[0], "rgb(7, 7, 7)");
+        assert.equal(colors[1], "rgb(236, 236, 236)");
+      });
+      await t.test("attachments are visible on collapsed messages and reachable before the body", async () => {
+        assert.ok(await read('!!document.querySelector("article header [title=\\"1 个附件\\"]")'));
+        const beforeBody = await read(`(() => {
+          const att = document.querySelector('[title="review-summary.pdf"]');
+          return !!att && !!(att.compareDocumentPosition(document.querySelector('iframe')) & Node.DOCUMENT_POSITION_FOLLOWING);
+        })()`);
+        assert.ok(beforeBody);
+      });
+      await t.test("a history block is excluded from translation", async () => {
+        await read("document.querySelector('button[aria-label=\"翻译邮件\"]').click()");
+        await until("fixture.translationInput().some(html => html.includes('latest figures'))");
+        assert.equal(await read("fixture.translationInput().some(html => html.includes('previous discussion'))"), false);
+      });
+      await t.test("an inline preview arrives without delaying the message body", async () => {
+        for (const view of ["reader", "flow"]) {
+          await read('fixture.open(' + JSON.stringify(view) + ',"manual",{inline:true}); void 0');
+          await until("fixture.fetchingInline() && !!document.querySelector('iframe')?.contentDocument?.body?.textContent.includes('Welcome to the meeting')");
+          assert.equal(await read(doc + ".getElementById('meeting-screenshot').getAttribute('src')"), "cid:screen@example.test");
+          await read("window.inlineDocument = " + doc + "; void 0");
+          await read("fixture.resolveInline(); void 0");
+          await until(doc + ".getElementById('meeting-screenshot')?.src.startsWith('data:image/png;')");
+          assert.ok(await read(doc + " === window.inlineDocument"));
+          await read("delete window.inlineDocument");
+        }
+      });
+      await t.test("rapidly leaving mail drops queued previews and prioritizes the current reader", async () => {
+        await read('fixture.open("reader","manual",{inline:true}); void 0');
+        await until("fixture.inlineRequests().length === 1");
+        for (let index = 1; index <= 8; index++) {
+          await read("fixture.selectInline(" + index + "); void 0");
+          await until("document.querySelector('iframe')?.contentDocument?.body?.textContent.includes('example:graph:inline:" + index + "')");
+        }
+        assert.deepEqual(await read("fixture.inlineRequests()"), ["example:graph:inline", "example:graph:inline:1"]);
+        await read("fixture.resolveInline(); void 0");
+        await until("fixture.inlineRequests().length === 3");
+        assert.equal(await read("fixture.inlineRequests()[2]"), "example:graph:inline:8");
+        await read("fixture.resolveInline(); void 0");
+        await until(doc + ".getElementById('meeting-screenshot')?.src.startsWith('data:image/png;')");
+      });
     } finally {
       await browser.close();
     }

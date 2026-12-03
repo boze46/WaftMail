@@ -555,12 +555,17 @@ export function applyDarkLuminanceInversion(
   declaresDarkScheme: boolean,
   options: { plainAncestorWalk?: boolean } = {}
 ): void {
-  if (declaresDarkScheme) return;
   const win = doc.defaultView;
   if (!win || !doc.body) return;
 
-  doc.body.style.backgroundColor = "transparent";
-  doc.body.style.color = "#eceef2";
+  if (!declaresDarkScheme) {
+    doc.body.style.backgroundColor = "transparent";
+    doc.body.style.color = "#eceef2";
+  }
+  const rootBackground = declaresDarkScheme
+    ? parseCssColor(win.getComputedStyle(doc.documentElement).backgroundColor)
+    : null;
+  const canvas = rootBackground ? compositeOver(rootBackground, DEFAULT_DARK_CANVAS) : DEFAULT_DARK_CANVAS;
 
   // The background an element without its own sits on: the nearest ancestor, below the
   // document element, whose computed background is opaque enough.
@@ -578,7 +583,7 @@ export function applyDarkLuminanceInversion(
     isBoundary: (el: Element) => el === doc.documentElement,
     valueOf: (el: Element): Rgba | null => {
       const pbg = parseCssColor(win.getComputedStyle(el).backgroundColor);
-      return pbg && pbg.a > 0.25 ? compositeOver(pbg, DEFAULT_DARK_CANVAS) : null;
+      return pbg && pbg.a > 0.25 ? compositeOver(pbg, canvas) : null;
     },
   };
   const nearestOpaqueBackground = options.plainAncestorWalk || styleSheetsMayUseHas(doc)
@@ -593,14 +598,14 @@ export function applyDarkLuminanceInversion(
 
     const style = win.getComputedStyle(htmlEl);
     const bg = parseCssColor(style.backgroundColor);
-    let effBg = DEFAULT_DARK_CANVAS;
+    let effBg = canvas;
 
     if (bg && bg.a > 0.15) {
-      const darkened = darkenLightBackground(bg);
+      const darkened = declaresDarkScheme ? bg : darkenLightBackground(bg);
       if (darkened.r !== bg.r || darkened.g !== bg.g || darkened.b !== bg.b) {
         htmlEl.style.setProperty("background-color", formatCssColor(darkened), "important");
       }
-      effBg = compositeOver(darkened, DEFAULT_DARK_CANVAS);
+      effBg = compositeOver(darkened, canvas);
     } else {
       // Check nearest opaque ancestor background so white text on dark badges stays untouched
       const inherited = nearestOpaqueBackground(htmlEl.parentElement);
@@ -608,14 +613,14 @@ export function applyDarkLuminanceInversion(
     }
 
     const fg = parseCssColor(style.color);
-    if (fg && fg.a > 0.15) {
+    if (fg && fg.a > 0.15 && (!declaresDarkScheme || contrastRatio(compositeOver(fg, effBg), effBg) < 4.5)) {
       const lifted = liftForegroundForBackground(fg, effBg);
       if (lifted.r !== fg.r || lifted.g !== fg.g || lifted.b !== fg.b) {
         htmlEl.style.setProperty("color", formatCssColor(lifted), "important");
       }
     }
 
-    const border = parseCssColor(style.borderTopColor);
+    const border = declaresDarkScheme ? null : parseCssColor(style.borderTopColor);
     if (border && border.a > 0.12 && relativeLuminance(border) > 0.55) {
       htmlEl.style.setProperty("border-color", "rgba(255, 255, 255, 0.14)", "important");
     }

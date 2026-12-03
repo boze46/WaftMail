@@ -178,7 +178,7 @@ export function FlowView() {
     detail && current && detail.summary.id === current.id && detail.summary.lastDate === current.lastDate && detail.summary.messageCount === current.messageCount
       ? latestReplyMessage(detail.messages)
       : null;
-  const { message: rendered, error: bodyError } = useMessageBody(lastMessage, true);
+  const { message: rendered, error: bodyError, inlineImages } = useMessageBody(lastMessage, true);
   const translationTarget = translation && translation.messageId === lastMessage?.id ? translation.target : null;
   const imageKey = lastMessage && JSON.stringify([lastMessage.id, lastMessage.bodyVersion]);
 
@@ -502,6 +502,7 @@ export function FlowView() {
                   darken={settings.darkenMessages}
                   isDark={isDark}
                   declaresDarkScheme={sanitized.declaresDarkScheme}
+                  inlineImages={inlineImages}
                   textZoom={settings.textZoom}
                   messageId={lastMessage?.id}
                   translationTarget={translationTarget}

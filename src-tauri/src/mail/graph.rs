@@ -800,3 +800,56 @@ pub async fn download_graph_attachment(
         .decode(&b64)
         .map_err(|e| format!("解码 Outlook 附件失败: {e}"))
 }
+
+pub(crate) const INLINE_IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+
+pub(crate) fn inline_image_type(value: &str) -> Option<&'static str> {
+    ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]
+        .into_iter().find(|kind| kind.eq_ignore_ascii_case(value.trim()))
+}
+
+pub(crate) async fn inline_image(
+    access_token: &str,
+    message_id: &str,
+    attachment_id: &str,
+) -> Result<(String, String), String> {
+    fetch_inline_image(crate::http::mail_api()?, GRAPH_BASE, access_token, message_id, attachment_id).await
+}
+
+pub(crate) async fn fetch_inline_image(
+    client: &Client,
+    base: &str,
+    access_token: &str,
+    message_id: &str,
+    attachment_id: &str,
+) -> Result<(String, String), String> {
+    let mut url = url::Url::parse(base).map_err(|e| e.to_string())?;
+    url.path_segments_mut().map_err(|_| "Outlook 附件地址无效")?
+        .extend(["me", "messages", message_id, "attachments", attachment_id]);
+    let mut response = graph_get(client, access_token, url.as_str())
+        .timeout(std::time::Duration::from_secs(12)).send().await
+        .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?;
+    // Bound the response as it streams, even when the server supplies no Content-Length.
+    let max_json = INLINE_IMAGE_LIMIT.div_ceil(3) * 4 + 16 * 1024;
+    if response.content_length().is_some_and(|len| len > max_json as u64) {
+        return Err("内嵌图片超过预览大小".into());
+    }
+    let mut json = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if json.len() + chunk.len() > max_json {
+            return Err("内嵌图片超过预览大小".into());
+        }
+        json.extend_from_slice(&chunk);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    let mime = value["contentType"].as_str().and_then(inline_image_type)
+        .ok_or("内嵌附件不是可预览的图片")?;
+    let cid = value["contentId"].as_str().map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 998).ok_or("内嵌图片缺少 Content-ID")?;
+    let data = BASE64.decode(value["contentBytes"].as_str().ok_or("内嵌图片没有内容")?)
+        .map_err(|e| e.to_string())?;
+    if data.is_empty() || data.len() > INLINE_IMAGE_LIMIT {
+        return Err("内嵌图片大小无效".into());
+    }
+    Ok((cid.to_owned(), format!("data:{mime};base64,{}", BASE64.encode(data))))
+}

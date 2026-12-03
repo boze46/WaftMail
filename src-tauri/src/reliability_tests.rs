@@ -144,6 +144,151 @@ fn thread_cursor_preserves_order_and_filters_across_equal_dates() {
 }
 
 #[test]
+fn sent_rows_follow_the_last_outgoing_message_and_keep_the_conversation() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let sent = db.upsert_folder(&account, "Sent", "Sent", "sent", None, 2).unwrap();
+    let inbox = db.upsert_folder(&account, "Inbox", "INBOX", "inbox", None, 1).unwrap();
+    let mut first = source(&account, &sent, 1, "outgoing-first");
+    first.is_sent = true;
+    first.is_unread = false;
+    first.in_inbox = false;
+    let first_id = db.upsert_message(first.clone()).unwrap();
+    let mut second = source(&account, &sent, 1, "outgoing-second");
+    second.remote_uid = Some(8);
+    second.id.push_str("-second");
+    second.is_sent = true;
+    second.is_unread = false;
+    second.date = 200;
+    second.in_inbox = false;
+    let second_id = db.upsert_message(second).unwrap();
+    let mut reply = source(&account, &inbox, 1, "incoming-reply");
+    reply.in_reply_to = first.rfc_message_id;
+    reply.date = 300;
+    assert_eq!(db.upsert_message(reply).unwrap(), first_id);
+
+    let list = |before| db.list_threads(Some(&account), "sent", None, false, false, 1, before).unwrap();
+    let page = list(None);
+    assert_eq!(page[0].id, second_id);
+    let cursor = ThreadCursor { last_date: page[0].last_date, id: page[0].id.clone() };
+    let next = list(Some(&cursor));
+    assert_eq!((next[0].id.as_str(), next[0].snippet.as_str(), next[0].last_date),
+        (first_id.as_str(), "outgoing-first", 100));
+    let unread = db.list_threads(Some(&account), "sent", None, true, false, 10, None).unwrap();
+    assert_eq!(unread.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [first_id.as_str()]);
+    assert!(unread[0].is_unread);
+    assert_eq!(db.get_thread_detail(&first_id).unwrap().unwrap().messages.len(), 2);
+}
+
+#[test]
+fn gmail_imap_copies_share_a_display_row_without_losing_folder_uids() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let inbox = db.upsert_folder(&account, "Inbox", "INBOX", "inbox", None, 1).unwrap();
+    let archive = db.upsert_folder(&account, "All Mail", "[Gmail]/All Mail", "archive", None, 2).unwrap();
+    let mut copy = source(&account, &archive, 1, "project-mail");
+    copy.provider_msg_id = Some("gmail-imap:18446744073709551615".into());
+    copy.in_inbox = false;
+    let thread = db.upsert_message(copy.clone()).unwrap();
+    let mut primary = source(&account, &inbox, 1, "project-mail");
+    primary.provider_msg_id = copy.provider_msg_id;
+    assert_eq!(db.upsert_message(primary.clone()).unwrap(), thread);
+
+    let result = db.get_thread_view(&thread, false).unwrap().unwrap();
+    assert_eq!(result.summary.message_count, 1);
+    assert_eq!(result.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [primary.id.as_str()]);
+    assert!(db.imap_flags(&inbox, 1).unwrap().contains_key(&7));
+    assert!(db.imap_flags(&archive, 1).unwrap().contains_key(&7));
+    let results = db.search_messages(&SearchRequest {
+        query: "project-mail".into(), account_id: Some(account),
+        only_unread: false, has_attachment: false, limit: Some(10),
+    }).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].message_id, primary.id);
+}
+
+#[test]
+fn automatic_decisions_start_after_initial_sync_and_also_respect_the_enable_time() {
+    let dir = scratch();
+    let path = dir.join("decisions.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = crate::perf_tests::add_account(&db, "decisions");
+    let folder = db.upsert_folder(&account, "Inbox", "INBOX", "inbox", None, 1).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let enable_time = now - 2000;
+    let baseline = now - 1000;
+    for (uid, subject, date) in [(1, "old", now - 3000), (2, "initial", now - 1500), (3, "new", now - 500)] {
+        let mut mail = source(&account, &folder, 1, subject);
+        mail.id.push_str(subject);
+        mail.remote_uid = Some(uid);
+        mail.date = date;
+        db.upsert_message(mail).unwrap();
+    }
+    assert_eq!(db.triage_candidates(10, None).unwrap().len(), 3);
+    assert!(db.triage_candidates(10, Some(enable_time)).unwrap().is_empty());
+    raw.execute("UPDATE accounts SET decision_baseline_at=?1 WHERE id=?2", rusqlite::params![baseline, account]).unwrap();
+    let automatic = db.triage_candidates(10, Some(enable_time)).unwrap();
+    assert_eq!(automatic.iter().map(|mail| mail.subject.as_str()).collect::<Vec<_>>(), ["new"]);
+    assert!(db.triage_candidates(10, Some(now)).unwrap().is_empty());
+    drop((db, raw));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_version_seven_mailbox_keeps_older_sent_rows_and_forwarded_attachments() {
+    let dir = scratch();
+    let path = dir.join("sent-upgrade.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = account(&db);
+    let sent = db.upsert_folder(&account, "Sent", "Sent", "sent", None, 2).unwrap();
+    let mut message = source(&account, &sent, 1, "sent-archive");
+    message.is_sent = true;
+    message.in_inbox = false;
+    message.attachments.push(AttachmentInfo {
+        id: "unnamed-eml".into(), message_id: message.id.clone(), filename: "attachment.bin".into(),
+        mime_type: "message/rfc822".into(), size: 50, is_inline: false, content_id: None,
+        local_path: None, preview_data_url: None,
+    });
+    let thread = db.upsert_message(message).unwrap();
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "DROP INDEX idx_threads_sent_account;
+         DROP INDEX idx_threads_sent_date;
+         ALTER TABLE threads DROP COLUMN last_sent_date;
+         ALTER TABLE threads DROP COLUMN last_sent_message_id;
+         ALTER TABLE accounts DROP COLUMN decision_baseline_at;
+         PRAGMA user_version=7;
+         CREATE TRIGGER interrupt_sent_upgrade BEFORE UPDATE OF is_sent ON threads
+         BEGIN SELECT RAISE(ABORT, 'interrupted sent upgrade'); END;",
+    ).unwrap();
+    assert!(Database::open(&path).is_err());
+    assert_eq!(
+        raw.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+        7,
+    );
+    let added_columns: i64 = raw.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('threads')
+         WHERE name IN ('last_sent_message_id','last_sent_date')",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(added_columns, 0);
+    raw.execute_batch("DROP TRIGGER interrupt_sent_upgrade;").unwrap();
+    drop(raw);
+    let db = Database::open(&path).unwrap();
+    let rows = db.list_threads(Some(&account), "sent", None, false, false, 10, None).unwrap();
+    assert_eq!(rows[0].id, thread);
+    assert_eq!(rows[0].subject, "sent-archive");
+    let detail = db.get_thread_detail(&thread).unwrap().unwrap();
+    assert_eq!(detail.messages[0].text_body, "sent-archive");
+    assert_eq!(db.get_attachment_for_open("unnamed-eml").unwrap().unwrap().0.filename, "message.eml");
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn sync_changes_are_drained_once_and_include_folder_and_uid_removals() {
     let db = Database::open_in_memory().unwrap();
     let account = account(&db);
@@ -171,7 +316,7 @@ fn sync_changes_are_drained_once_and_include_folder_and_uid_removals() {
     assert!(checkpoint.account_changed && !checkpoint.folders_changed);
     assert!(checkpoint.thread_ids.unwrap().is_empty());
 
-    tracked.finish_imap_folder(&folder, 2, 1, &[], &[]).unwrap();
+    tracked.finish_imap_folder(&folder, 2, 1, &[], &[], &[]).unwrap();
     assert_eq!(tracked.take_sync_changes().unwrap().thread_ids.unwrap().into_iter().collect::<Vec<_>>(), [thread]);
     tracked.reconcile_provider_folders(&account, &[], ProviderKind::Gmail).unwrap();
     assert!(tracked.take_sync_changes().unwrap().folders_changed);
@@ -332,7 +477,7 @@ fn imap_folders_epochs_and_failed_upsert_keep_independent_messages() {
     let newer = db
         .upsert_message(source(&a, &inbox, 52, "replacement"))
         .unwrap();
-    db.finish_imap_folder(&inbox, 52, 8, &[], &[(7, (false, true, false))])
+    db.finish_imap_folder(&inbox, 52, 8, &[], &[(7, (false, true, false))], &[])
         .unwrap();
     assert!(db.get_thread_detail(&t1).unwrap().is_none());
     let now = db.get_thread_detail(&newer).unwrap().unwrap();
@@ -473,6 +618,64 @@ async fn server(
         }
     });
     (base, task)
+}
+
+#[tokio::test]
+async fn graph_inline_images_are_loaded_from_validated_attachment_metadata() {
+    let (base, task) = server(|path, _| match path {
+        "/me/messages/mail/attachments/inline" => (200, json!({
+            "contentId": "<fixture@example.invalid>", "contentType": "image/png", "contentBytes": "Zml4dHVyZQ=="
+        })),
+        "/me/messages/mail/attachments/other" => (200, json!({
+            "contentId": "other", "contentType": "text/html", "contentBytes": "Zml4dHVyZQ=="
+        })),
+        _ => (404, json!({})),
+    }).await;
+    let client = reqwest::Client::new();
+    let preview = graph::fetch_inline_image(&client, &base, "fixture-token", "mail", "inline").await.unwrap();
+    assert_eq!(preview, ("<fixture@example.invalid>".into(), "data:image/png;base64,Zml4dHVyZQ==".into()));
+    assert!(graph::fetch_inline_image(&client, &base, "fixture-token", "mail", "other").await.is_err());
+    task.abort();
+}
+
+#[test]
+fn outlook_inline_preview_survives_a_flag_refresh_but_is_versioned_with_the_attachment() {
+    let dir = scratch();
+    let path = dir.join("inline-preview.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = account(&db);
+    let folder = db.upsert_folder(&account, "Inbox", "INBOX", "inbox", None, 1).unwrap();
+    let mut input = source(&account, &folder, 1, "inline-preview");
+    input.id = format!("{account}:graph:mail");
+    input.remote_uid = None;
+    input.provider_msg_id = Some("mail".into());
+    let mut image = AttachmentInfo {
+        id: format!("{}:att:1", input.id), message_id: input.id.clone(), filename: "screen.png".into(),
+        mime_type: "image/png".into(), size: 7, is_inline: true, content_id: None, local_path: None, preview_data_url: None,
+    };
+    input.attachments.push(image.clone());
+    let thread = db.upsert_message(input.clone()).unwrap();
+    let version = db.get_thread_view(&thread, false).unwrap().unwrap().messages[0].body_version.unwrap();
+    image.content_id = Some("screen@example.invalid".into());
+    image.preview_data_url = Some("data:image/png;base64,Zml4dHVyZQ==".into());
+    assert!(db.cache_inline_preview(&image, version).unwrap());
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER detect_preview_rewrite BEFORE DELETE ON attachments
+         WHEN OLD.preview_data_url IS NOT NULL
+         BEGIN SELECT RAISE(ABORT,'flag change rewrote the cached preview'); END;",
+    ).unwrap();
+    input.is_unread = false;
+    db.upsert_message(input.clone()).unwrap();
+    raw.execute_batch("DROP TRIGGER detect_preview_rewrite;").unwrap();
+    assert_eq!(db.get_message_body(&input.id, version).unwrap().unwrap().inline_previews[&image.id],
+        image.preview_data_url.as_ref().unwrap().as_str());
+    input.attachments[0].size += 1;
+    db.upsert_message(input).unwrap();
+    assert!(!db.cache_inline_preview(&image, version).unwrap());
+    assert!(db.get_attachment_for_open(&image.id).unwrap().unwrap().0.preview_data_url.is_none());
+    drop((db, raw));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -1001,6 +1204,9 @@ fn cached_otp_migration_updates_messages_and_thread_summaries_atomically() {
     .unwrap();
     drop(db);
     let conn = rusqlite::Connection::open(&path).unwrap();
+    let schema_version = conn
+        .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+        .unwrap();
     for (message, thread, incorrect_code) in [
         (&notice.id, &notice_thread, "4711"),
         (&follow_up.id, &login_thread, "0000"),
@@ -1017,8 +1223,7 @@ fn cached_otp_migration_updates_messages_and_thread_summaries_atomically() {
         .unwrap();
     }
     conn.execute_batch(
-        "PRAGMA user_version=7;
-         DELETE FROM kv_settings WHERE key = 'otp_ruleset_version';
+        "DELETE FROM kv_settings WHERE key = 'otp_ruleset_version';
          CREATE TRIGGER fail_otp_upgrade BEFORE UPDATE OF otp_code ON threads
          BEGIN SELECT RAISE(ABORT, 'interrupted OTP upgrade'); END;",
     )
@@ -1027,7 +1232,7 @@ fn cached_otp_migration_updates_messages_and_thread_summaries_atomically() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        7,
+        schema_version,
     );
     assert_eq!(
         conn.query_row(
@@ -1072,7 +1277,7 @@ fn cached_otp_migration_updates_messages_and_thread_summaries_atomically() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        7,
+        schema_version,
     );
     drop(conn);
     std::fs::remove_dir_all(dir).unwrap();
@@ -2101,6 +2306,7 @@ async fn same_mail_corpus_across_gmail_outlook_and_imap() {
         "",
         false,
         &dir,
+        |_| {},
     )
     .await
     .unwrap();
@@ -2302,7 +2508,7 @@ async fn archiving_without_a_server_archive_folder_creates_one_and_keeps_using_i
     db.complete_pending_op(&third.op_id).unwrap();
     let config = db.get_account(&a).unwrap().unwrap().server_config;
     let dir = scratch();
-    imap::sync_imap_account(Some(session), &db, &a, "reader@example.invalid", &config, "", false, &dir)
+    imap::sync_imap_account(Some(session), &db, &a, "reader@example.invalid", &config, "", false, &dir, |_| {})
         .await
         .unwrap();
     let commands = server.await.unwrap();
