@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +52,7 @@ async function waitFor(read, accepts, description) {
 }
 
 let route;
+let windowId;
 const command = (method, endpoint, body) => request(method, route + endpoint, body);
 const evaluate = (code) => command("POST", "/execute/sync", { script: "return " + code, args: [] });
 const inboxRow = '[data-tour="list"] [role="button"]';
@@ -77,9 +78,13 @@ const inspect = String.raw`(() => {
 })()`;
 
 async function capture(filename) {
-  const png = Buffer.from(await command("GET", "/screenshot"), "base64");
+  // Take the real X11 window's pixels. The GTK WebDriver snapshot can stall during
+  // a page refresh even when the visible window has already painted the new theme.
+  await delay(120);
+  const path = join(directory, filename);
+  execFileSync("import", ["-silent", "-window", "0x" + Number(windowId).toString(16), path], { timeout: 10_000 });
+  const png = readFileSync(path);
   assert.ok(png.length > 4_096 && png.subarray(1, 4).toString() === "PNG", "Expected a rendered WebKitGTK screenshot.");
-  writeFileSync(join(directory, filename), png);
 }
 
 try {
@@ -90,7 +95,7 @@ try {
   assert.ok(session.sessionId, "Open a session in the installed Waft executable.");
   route = "/session/" + session.sessionId;
   await waitFor(() => evaluate("!!window.__TAURI_INTERNALS__?.invoke"), Boolean, "Start the native Waft WebView");
-  const windowId = await waitFor(() => execFileSync("xdotool", ["search", "--onlyvisible", "--name", "^Waft$"], {
+  windowId = await waitFor(() => execFileSync("xdotool", ["search", "--onlyvisible", "--name", "^Waft$"], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
   }).trim(), (value) => /^\d+$/.test(value), "Locate the native Waft window");
 
@@ -138,7 +143,7 @@ try {
     console.log(`Installed WebKitGTK layout passed in ${language}, ${theme}, ${width}px.`);
   }
 } catch (error) {
-  if (route) await capture("failure.png").catch(() => {});
+  if (windowId) await capture("failure.png").catch(() => {});
   throw error;
 } finally {
   if (route) await command("DELETE", "").catch(() => {});
