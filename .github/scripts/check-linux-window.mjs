@@ -53,6 +53,7 @@ async function waitFor(read, accepts, description) {
 
 let route;
 let windowId;
+let lastScreenshot;
 const command = (method, endpoint, body) => request(method, route + endpoint, body);
 const evaluate = (code) => command("POST", "/execute/sync", { script: "return " + code, args: [] });
 const inboxRow = '[data-tour="list"] [role="button"]';
@@ -77,14 +78,26 @@ const inspect = String.raw`(() => {
   };
 })()`;
 
-async function capture(filename) {
-  // Take the real X11 window's pixels. The GTK WebDriver snapshot can stall during
-  // a page refresh even when the visible window has already painted the new theme.
-  await delay(120);
+function snapshot(filename) {
   const path = join(directory, filename);
-  execFileSync("import", ["-silent", "-window", "0x" + Number(windowId).toString(16), path], { timeout: 10_000 });
-  const png = readFileSync(path);
-  assert.ok(png.length > 4_096 && png.subarray(1, 4).toString() === "PNG", "Expected a rendered WebKitGTK screenshot.");
+  execFileSync("import", ["-silent", "-window", "0x" + Number(windowId).toString(16), "-strip", path], { timeout: 10_000 });
+  return readFileSync(path);
+}
+
+async function capture(filename) {
+  // X11 can display the previous frame after WebKit has updated the DOM.
+  let previous;
+  await waitFor(() => {
+    const png = snapshot(filename);
+    if (png.length <= 4_096 || png.subarray(1, 4).toString() !== "PNG" || lastScreenshot?.equals(png)) {
+      previous = undefined;
+      return false;
+    }
+    const settled = previous?.equals(png);
+    previous = png;
+    if (settled) lastScreenshot = png;
+    return settled;
+  }, Boolean, "Render the native window for " + filename);
 }
 
 try {
@@ -143,7 +156,9 @@ try {
     console.log(`Installed WebKitGTK layout passed in ${language}, ${theme}, ${width}px.`);
   }
 } catch (error) {
-  if (windowId) await capture("failure.png").catch(() => {});
+  if (windowId) {
+    try { snapshot("failure.png"); } catch {}
+  }
   throw error;
 } finally {
   if (route) await command("DELETE", "").catch(() => {});
