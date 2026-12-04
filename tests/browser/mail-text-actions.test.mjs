@@ -90,9 +90,19 @@ for (const engine of availableEngines()) {
         await page.pointer("down", x + 5, y, "right", 2);
         await page.pointer("up", x + 5, y, "right", 0);
       };
-      const positioned = () => read("(() => { const reader=document.querySelector('[data-tour=reader]').getBoundingClientRect()," +
-        "card=document.querySelector('" + overlay + "').getBoundingClientRect();" +
-        "return card.left>=reader.left-1 && card.right<=reader.right+1 && card.top>=reader.top-1 && card.bottom<=reader.bottom+1; })()");
+      const placement = "(() => { const reader=document.querySelector('[data-tour=reader]').getBoundingClientRect()," +
+        "card=document.querySelector('" + overlay + "')?.getBoundingClientRect();" +
+        "return {reader:reader.toJSON(),card:card?.toJSON(),fits:!!card && card.width>0 && card.height>0" +
+        " && card.left>=reader.left-1 && card.right<=reader.right+1 && card.top>=reader.top-1 && card.bottom<=reader.bottom+1}; })()";
+      const checkPlacement = async (stage) => {
+        // Reading the result can beat the popover's next positioning frame on CI.
+        try {
+          await until(placement + ".fits");
+        } catch {
+          await screenshot("failure-" + stage);
+          assert.fail(stage + " outside the reader: " + JSON.stringify(await read(placement)));
+        }
+      };
       const result = (text) => "document.querySelector('[data-mail-text-result]')?.textContent === " + JSON.stringify(text);
 
       await until("!!" + frameDoc + "?.getElementById('passage')");
@@ -103,7 +113,7 @@ for (const engine of availableEngines()) {
       const dragged = await dragPassage();
       assert.equal(dragged, passage, JSON.stringify(await read("({active:document.activeElement?.tagName, width:innerWidth, height:innerHeight})")));
       await until(visible("toolbar"));
-      assert.ok(await positioned());
+      await checkPlacement("selection-toolbar");
       assert.deepEqual(await read("qa.requests()"), { translationRequests: [], aiRequests: [], clipboard: [] });
       await screenshot("00-selection-toolbar");
 
@@ -133,7 +143,7 @@ for (const engine of availableEngines()) {
         { messageId: "message-0", segments: [passage], targetLang: "zh-CN" },
       ]);
       assert.equal(await read(frameDoc + ".body.innerText"), original);
-      assert.ok(await positioned());
+      await checkPlacement("selection-translation");
       await screenshot("02-selection-translation");
       await read("document.querySelector('" + part("translate") + " button[aria-label=复制结果]').click(); void 0");
       await until("qa.requests().clipboard[1] === '请在周五前确认交付日期。'");
@@ -188,7 +198,7 @@ for (const engine of availableEngines()) {
       await clickAt("document.querySelector('[data-reader-translate]')");
       await until(visible("translate"));
       assert.deepEqual(await read("qa.requests().translationRequests.at(-1).segments"), ["请查看下周的项目安排。"]);
-      assert.ok(await positioned());
+      await checkPlacement("plain-text-translation");
       await close();
       await clear();
       await delay(180);
@@ -201,7 +211,7 @@ for (const engine of availableEngines()) {
       await until(visible("toolbar"));
       await click(part("toolbar") + " button", "翻译");
       await until(result("请在周五前确认交付日期。"));
-      assert.ok(await positioned());
+      await checkPlacement("compact-dark-translation");
       await screenshot("04-selection-compact-dark");
       await close();
       await clear();
