@@ -884,6 +884,7 @@ async fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request() {
 async fn automatic_todos_respect_opt_in_lookback_and_retry_once_per_unscanned_mail() {
     let db = Database::open_in_memory().unwrap();
     let account = account(&db);
+    assert_eq!(db.remove_demo_data().unwrap(), ["demo-waftmail".to_string()]);
     let mut mail = source(&account, &format!("{account}:inbox"), 32, "Review schedule");
     mail.date = chrono::Utc::now().timestamp_millis() - 36 * 3_600_000;
     db.upsert_message(mail).unwrap();
