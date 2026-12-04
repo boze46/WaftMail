@@ -161,6 +161,10 @@ public static class WaftWindowFrame {
         }
     }
 
+    $app.Refresh()
+    & (Join-Path $PSScriptRoot 'check-windows-icons.ps1') -Installer $installers[0].FullName `
+        -Executable $binary -WindowHandle $app.MainWindowHandle -VisualDirectory $VisualDirectory
+
     # Closing the window keeps Waft running in the notification area, and launching it again
     # brings the same window back instead of starting a second copy.
     Add-Type -TypeDefinition @'
