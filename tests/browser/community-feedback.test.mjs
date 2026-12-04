@@ -67,8 +67,9 @@ test("community feedback in the full desktop UI", async (t) => {
     await read("[...document.querySelectorAll('[role=dialog] button')].find(x=>x.innerText.includes('team@example.test')).click(); void 0");
     await until("!document.querySelector('[role=dialog]')");
     await screenshot("gmail-label-tree");
-    await run("click", "待办", "[data-tour=sidebar]");
-    await until("document.body.innerText.includes('暂无待办')");
+    await until("document.querySelector('[data-tour=sidebar] button[aria-label=待办事项]')?.textContent.trim() === '待办事项'");
+    await run("click", "待办事项", "[data-tour=sidebar]");
+    await until("document.querySelector('[role=dialog] h2')?.textContent.trim() === '待办事项' && document.body.innerText.includes('暂无待办')");
     assert.deepEqual(await read("community.state().requests"), []);
     await run("click", "扫描近 48 小时未读", "[role=dialog]");
     await until("document.body.innerText.includes('确认合同的交付日期') && document.body.innerText.includes('提交项目评审反馈')");

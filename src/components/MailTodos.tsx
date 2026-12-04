@@ -86,14 +86,14 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
   const action = message ? uiText("提取这封邮件") : uiText("扫描近 48 小时未读");
 
   return (
-    <ModalDialog open onOpenChange={(open) => { if (!open) onClose(); }} label={uiText("待办")}
+    <ModalDialog open onOpenChange={(open) => { if (!open) onClose(); }} label={uiText("待办事项")}
       backdropClassName="z-[220] bg-black/30"
       panelClassName="flex max-h-[min(610px,calc(100dvh-32px))] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-surface-elevated)] shadow-[var(--waftmail-modal-shadow)]">
       <header className="flex items-start justify-between gap-3 border-b border-[var(--waftmail-border-subtle)] px-5 py-4">
         <div className="min-w-0">
           <h2 className="flex items-center gap-2 text-[17px] font-semibold">
             <ListTodo className="h-[18px] w-[18px] text-[var(--waftmail-accent)]" />
-            {uiText("待办")}
+            {uiText("待办事项")}
           </h2>
           <p className="mt-1 truncate text-xs text-[var(--waftmail-ink-2)]" title={message?.subject ?? scope}>{message?.subject ?? scope}</p>
         </div>

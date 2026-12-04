@@ -440,13 +440,13 @@ export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onO
             <Fragment key={item.role}>
               {"startsGroup" in item && onOpenTodos && (
                 <button type="button" onClick={onOpenTodos}
-                  aria-label={uiText("待办")} title={sidebarCollapsed ? uiText("待办") : undefined}
+                  aria-label={uiText("待办事项")} title={sidebarCollapsed ? uiText("待办事项") : undefined}
                   className={cn(
                     "flex h-[30px] w-full items-center gap-2.5 rounded-[7px] text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
                     sidebarCollapsed ? "justify-center" : "pl-[10px] pr-2",
                   )}>
                   <ListTodo className="h-[15px] w-[15px] shrink-0 text-[var(--waftmail-ink-3)]" />
-                  {!sidebarCollapsed && uiText("待办")}
+                  {!sidebarCollapsed && uiText("待办事项")}
                 </button>
               )}
               {"startsGroup" in item && (
