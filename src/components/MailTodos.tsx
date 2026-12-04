@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CalendarDays, Check, ListTodo, Mail, Sparkles, X } from "lucide-react";
+import { toast } from "sonner";
 import { ModalDialog } from "@/components/ModalDialog";
 import { PressButton } from "@/components/motion/PressButton";
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
@@ -16,6 +17,7 @@ export interface TodoSelection {
 
 export function MailTodos({ selection, onClose }: { selection: TodoSelection; onClose: () => void }) {
   const { accountId, message } = selection;
+  const messageId = message?.id ?? null;
   const language = useUiLanguage();
   const { aiConfig, accounts, settings } = useWaftmailSelect("aiConfig", "accounts", "settings");
   const [todos, setTodos] = useState<MailTodo[] | null>(null);
@@ -27,18 +29,18 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
 
   useEffect(() => {
     let cancelled = false;
-    void api.listMailTodos(accountId).then((items) => {
+    void api.listMailTodos(accountId, messageId).then((items) => {
       if (!cancelled) setTodos(items);
     }, (reason) => {
       if (!cancelled) setError(uiDiagnostic(reason));
     });
     return () => { cancelled = true; };
-  }, [accountId]);
+  }, [accountId, messageId]);
 
   const account = accounts.find((item) => item.id === accountId);
   const scope = account ? mailboxName(account, settings.accountOrganization) : uiText("全部邮箱");
   const visible = todos?.filter((item) => item.completed === completed) ?? [];
-  const refresh = async () => setTodos(await api.listMailTodos(accountId));
+  const refresh = async () => setTodos(await api.listMailTodos(accountId, messageId));
 
   const extract = async () => {
     if (scanning || changing) return;
@@ -46,7 +48,7 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
     setError("");
     setFeedback("");
     try {
-      const result = await api.extractMailTodos(accountId, message?.id ?? null);
+      const result = await api.extractMailTodos(accountId, messageId);
       await refresh();
       setCompleted(false);
       setFeedback(result.scanned === 0
@@ -79,7 +81,7 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
     const showInbox = store.activeFolderRole === "spam" || store.viewMode === "flow";
     void (showInbox ? store.selectFolder("inbox", null) : Promise.resolve())
       .then(() => store.selectThread(threadId))
-      .catch((reason) => setError(uiDiagnostic(reason)));
+      .catch((reason) => toast.error(uiDiagnostic(reason)));
   };
   const action = message ? uiText("提取这封邮件") : uiText("扫描近 48 小时未读");
 

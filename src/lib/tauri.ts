@@ -273,8 +273,8 @@ export const api = {
   getTriageCounts: (accountId: string | null) =>
     invoke<TriageCounts>("get_triage_counts", { accountId }),
   getAiConfig: () => invoke<AiConfig>("get_ai_config"),
-  listMailTodos: (accountId: string | null) =>
-    invoke<MailTodo[]>("list_mail_todos", { accountId }),
+  listMailTodos: (accountId: string | null, messageId: string | null) =>
+    invoke<MailTodo[]>("list_mail_todos", { accountId, messageId }),
   extractMailTodos: (accountId: string | null, messageId: string | null) =>
     invoke<{ scanned: number; added: number }>("extract_mail_todos", { accountId, messageId }),
   updateMailTodo: (id: string, completed: boolean | null) =>

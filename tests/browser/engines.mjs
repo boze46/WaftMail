@@ -155,8 +155,13 @@ export async function launchChromium(executable) {
     );
     let serial = 0;
     const waiting = new Map();
+    const applicationErrors = [];
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
+      if (message.method === "Runtime.exceptionThrown") {
+        const error = message.params.exceptionDetails;
+        applicationErrors.push(error.exception?.description || error.text);
+      }
       const answer = waiting.get(message.id);
       if (!answer) return;
       waiting.delete(message.id);
@@ -171,6 +176,10 @@ export async function launchChromium(executable) {
       });
 
     const session = {
+      async startErrorCapture() {
+        await send("Runtime.enable");
+      },
+      getApplicationErrors: () => [...applicationErrors],
       setViewport: (width, height) => send("Emulation.setDeviceMetricsOverride", {
         width, height, deviceScaleFactor: 1, mobile: false,
       }),

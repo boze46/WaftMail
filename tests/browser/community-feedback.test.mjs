@@ -12,6 +12,7 @@ test("community feedback in the full desktop UI", async (t) => {
   const browser = await launchChromium(executable);
   try {
     const page = await browser.openPage();
+    await page.startErrorCapture();
     await page.setViewport(1280, 820);
     const read = (expr) => page.evaluate(expr);
     const run = (method, ...args) => read("community." + method + "(" + args.map((arg) => JSON.stringify(arg)).join(",") + "); void 0");
@@ -20,7 +21,8 @@ test("community feedback in the full desktop UI", async (t) => {
         if (await read(expr)) return;
         await delay(35);
       }
-      assert.fail("Expected " + expr + "\n" + (await read("document.body.innerText")).slice(0, 1000));
+      assert.fail("Expected " + expr + "\n" + (await read("document.body.innerText")).slice(0, 1000)
+        + "\n" + page.getApplicationErrors().join("\n").slice(0, 1400));
     };
     const screenshot = async (name) => {
       const directory = process.env.WAFT_VISUAL_DIRECTORY;

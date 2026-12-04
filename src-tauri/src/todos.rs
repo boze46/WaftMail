@@ -1,6 +1,8 @@
 use crate::commands::AppState;
 use crate::credentials::{load_ai_api_key, local_ai};
 use crate::db::todos::{MailTodo, ProposedTodo};
+use crate::db::Database;
+use crate::models::AiConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::State;
@@ -29,13 +31,13 @@ struct ExtractedSource {
 
 #[derive(Serialize)]
 pub(crate) struct ExtractionSummary {
-    scanned: usize,
-    added: usize,
+    pub(crate) scanned: usize,
+    pub(crate) added: usize,
 }
 
 fn parse_todos(raw: &str, count: usize) -> Result<Vec<Vec<ProposedTodo>>, String> {
-    let result: ExtractionResponse = serde_json::from_value(crate::ai::parse_json_value(raw)?)
-        .map_err(|_| BAD_RESULT)?;
+    let result: ExtractionResponse =
+        serde_json::from_value(crate::ai::parse_json_value(raw)?).map_err(|_| BAD_RESULT)?;
     let mut ordered = vec![None; count];
     for entry in result.sources {
         let slot = ordered.get_mut(entry.index).ok_or(BAD_RESULT)?;
@@ -59,15 +61,21 @@ fn parse_todos(raw: &str, count: usize) -> Result<Vec<Vec<ProposedTodo>>, String
         }
         *slot = Some(items);
     }
-    ordered.into_iter().collect::<Option<_>>().ok_or_else(|| BAD_RESULT.into())
+    ordered
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or_else(|| BAD_RESULT.into())
 }
 
 #[tauri::command(async)]
 pub(crate) fn list_mail_todos(
     state: State<'_, AppState>,
     account_id: Option<String>,
+    message_id: Option<String>,
 ) -> Result<Vec<MailTodo>, String> {
-    state.db.list_mail_todos(account_id.as_deref())
+    state
+        .db
+        .list_mail_todos(account_id.as_deref(), message_id.as_deref())
 }
 
 #[tauri::command(async)]
@@ -88,21 +96,46 @@ pub(crate) async fn extract_mail_todos(
     let _running = EXTRACTION.try_lock().map_err(|_| "正在提取待办，请稍候")?;
     let cfg = state.db.get_ai_config()?;
     let key = load_ai_api_key(&cfg.provider_preset, &cfg.base_url);
-    if !cfg.enabled || (key.is_none() && !local_ai(&cfg.base_url)) {
+    extract_todos(
+        &state.db,
+        &cfg,
+        key.as_deref(),
+        account_id.as_deref(),
+        message_id.as_deref(),
+    )
+    .await
+}
+
+pub(crate) async fn extract_todos(
+    db: &Database,
+    cfg: &AiConfig,
+    api_key: Option<&str>,
+    account_id: Option<&str>,
+    message_id: Option<&str>,
+) -> Result<ExtractionSummary, String> {
+    if !cfg.enabled || (api_key.is_none() && !local_ai(&cfg.base_url)) {
         return Err("请先在设置 → AI 助手中启用并配置 API Key".into());
     }
-    let sources = state.db.todo_sources(account_id.as_deref(), message_id.as_deref())?;
+    let sources = db.todo_sources(account_id, message_id)?;
     if sources.is_empty() {
-        return Ok(ExtractionSummary { scanned: 0, added: 0 });
+        return Ok(ExtractionSummary {
+            scanned: 0,
+            added: 0,
+        });
     }
-    let language = state.db.get_settings()?.language;
-    let inputs = sources.iter().enumerate().map(|(index, source)|
-        json!({"index":index, "subject":source.subject, "body":source.text})).collect::<Vec<_>>();
+    let language = db.get_settings()?.language;
+    let inputs = sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| json!({"index":index, "subject":source.subject, "body":source.text}))
+        .collect::<Vec<_>>();
     let payload = json!({"language":language,"sources":inputs}).to_string();
-    let raw = crate::ai::chat_completion(&cfg.base_url, key.as_deref(), &cfg.model, PROMPT, &payload, true).await?;
+    let raw =
+        crate::ai::chat_completion(&cfg.base_url, api_key, &cfg.model, PROMPT, &payload, true)
+            .await?;
     let scanned = sources.len();
     let items = parse_todos(&raw, scanned)?;
-    let added = state.db.save_todo_scans(sources.into_iter().map(|source| source.id).zip(items))?;
+    let added = db.save_todo_scans(sources.into_iter().map(|source| source.id).zip(items))?;
     Ok(ExtractionSummary { scanned, added })
 }
 
@@ -114,16 +147,27 @@ mod tests {
     fn requires_every_source_and_preserves_order() {
         let raw = r#"{"sources":[{"index":1,"items":[]},{"index":0,"items":[{"title":"Review  contract","dueOn":"2026-12-10"},{"title":"Review contract"}]}]}"#;
         let result = parse_todos(raw, 2).unwrap();
-        assert_eq!(result[0], vec![ProposedTodo { title: "Review contract".into(), due_on: Some("2026-12-10".into()) }]);
+        assert_eq!(
+            result[0],
+            vec![ProposedTodo {
+                title: "Review contract".into(),
+                due_on: Some("2026-12-10".into())
+            }]
+        );
         assert!(result[1].is_empty());
         assert!(parse_todos(raw, 3).is_err());
-        assert!(parse_todos(r#"{"sources":[{"index":0,"items":[]},{"index":0,"items":[]}]}"#, 2).is_err());
+        assert!(parse_todos(
+            r#"{"sources":[{"index":0,"items":[]},{"index":0,"items":[]}]}"#,
+            2
+        )
+        .is_err());
         assert!(parse_todos("an invalid response", 1).is_err());
     }
 
     #[test]
     fn impossible_dates_do_not_become_deadlines() {
-        let raw = r#"{"sources":[{"index":0,"items":[{"title":"Send receipt","dueOn":"2026-02-31"}]}]}"#;
+        let raw =
+            r#"{"sources":[{"index":0,"items":[{"title":"Send receipt","dueOn":"2026-02-31"}]}]}"#;
         assert!(parse_todos(raw, 1).unwrap()[0][0].due_on.is_none());
     }
 }

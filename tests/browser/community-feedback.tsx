@@ -76,10 +76,16 @@ export function mount() {
       case "list_accounts": return accounts;
       case "list_provider_presets": return [];
       case "list_folders": return folders;
+      case "list_allowed_image_senders":
+      case "review_sync_ops": return [];
+      case "get_cache_stats": return [0, 0];
       case "list_threads": return !args.accountId || args.accountId === work.id ? letters.map((letter) => letter.summary) : [];
       case "get_thread_detail": return letters.find((letter) => letter.summary.id === args.threadId) ?? null;
       case "get_ai_config": return { enabled: true, hasApiKey: true, providerPreset: "custom", baseUrl: "https://ai.example.test", model: "sample" };
-      case "list_mail_todos": return !args.accountId || args.accountId === work.id ? todos : [];
+      case "list_mail_todos":
+        return (!args.accountId || args.accountId === work.id) ? todos.filter((todo) =>
+          !args.messageId || letters.find((letter) => letter.summary.id === todo.threadId)?.messages[0].id === args.messageId
+        ) : [];
       case "extract_mail_todos": {
         requests.push({ accountId: args.accountId ?? null, messageId: args.messageId ?? null });
         const newest = actions.flatMap((title, index): MailTodo[] => {
