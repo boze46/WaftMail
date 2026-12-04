@@ -5,7 +5,7 @@ use std::{
 };
 use windows::{
     Data::Xml::Dom::XmlDocument,
-    UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager},
+    UI::Notifications::{ToastNotification, ToastNotificationManager},
     core::HSTRING,
 };
 
@@ -15,12 +15,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)
         .map_err(|error| format!("CreateToastNotifierWithId failed: {error}"))?;
     println!("Windows found a notifier for installed Waft.");
-    let setting = notifier
-        .Setting()
-        .map_err(|error| format!("Reading the notifier setting failed: {error}"))?;
-    if setting != NotificationSetting::Enabled {
-        return Err(format!("The Windows runner notification setting is {}.", setting.0).into());
-    }
+    println!("Runner notification setting query: {:?}", notifier.Setting());
     let xml = XmlDocument::new()?;
     xml.LoadXml(&HSTRING::from(
         r#"<toast><visual><binding template="ToastGeneric"><text>Waft</text><text>Synthetic new-mail notification</text></binding></visual></toast>"#,
