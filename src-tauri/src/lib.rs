@@ -385,6 +385,7 @@ pub fn run() {
             commands::save_ai_config,
             commands::test_ai_connection,
             commands::ai_generate_reply,
+            commands::ai_ask_mail_selection,
             commands::ai_polish_draft,
             commands::get_translation_config,
             commands::save_translation_config,

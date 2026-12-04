@@ -56,6 +56,7 @@ import { useJsonStable } from "@/hooks/useJsonStable";
 import { PressButton } from "@/components/motion/PressButton";
 import { DELETE_KEY, PRIMARY_MODIFIER } from "@/components/KeyCap";
 import { TranslateToggleIcon } from "@/components/motion/TranslateToggleIcon";
+import { MailTextActions } from "@/components/MailTextActions";
 import { SnoozePopover } from "@/components/SnoozePopover";
 import {
   SandboxedEmailFrame,
@@ -640,6 +641,7 @@ export const ThreadReader = memo(function ThreadReader({
   const [rawCopied, setRawCopied] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const readerRef = useRef<HTMLElement>(null);
 
   const [translation, setTranslation] = useState<{ threadId: string; target: string } | null>(null);
   const translationTarget = translation && translation.threadId === activeDetail?.summary.id ? translation.target : null;
@@ -654,6 +656,7 @@ export const ThreadReader = memo(function ThreadReader({
   const subjectReqRef = useRef(0);
   const autoCheckedThreadRef = useRef<string | null>(null);
   const toggleHandlerRef = useRef<() => void>(() => {});
+  const translateSelectionRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -720,6 +723,7 @@ export const ThreadReader = memo(function ThreadReader({
 
   toggleHandlerRef.current = () => {
     if (!activeDetail) return;
+    if (translateSelectionRef.current()) return;
     if (translationTarget) {
       showOriginal();
     } else {
@@ -1138,7 +1142,13 @@ export const ThreadReader = memo(function ThreadReader({
   const isSingleMessage = messages.length === 1;
 
   return (
-    <section data-tour="reader" className="@container/reader relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
+    <section ref={readerRef} tabIndex={-1} data-tour="reader" className="@container/reader relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden outline-none">
+      <MailTextActions
+        key={focusedSourceId ? `${summary.id}:${focusedSourceId}` : summary.id}
+        readerRef={readerRef}
+        translateSelectionRef={translateSelectionRef}
+        defaultTarget={defaultTargetLang}
+      />
       {/* Apple Mail Tahoe Liquid Glass Top Toolbar */}
       <div
         data-tauri-drag-region="deep"
@@ -1263,6 +1273,7 @@ export const ThreadReader = memo(function ThreadReader({
               shortcut="T"
               disabled={!lastMessage}
               onClick={() => toggleHandlerRef.current()}
+              data-reader-translate=""
               data-active={translationTarget ? "" : undefined}
               className="waftmail-liquid-seg w-[34px] p-0"
             >

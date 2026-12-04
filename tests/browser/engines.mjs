@@ -183,6 +183,10 @@ export async function launchChromium(executable) {
       setViewport: (width, height) => send("Emulation.setDeviceMetricsOverride", {
         width, height, deviceScaleFactor: 1, mobile: false,
       }),
+      pointer: (type, x, y, button, buttons) => send("Input.dispatchMouseEvent", {
+        type: { move: "mouseMoved", down: "mousePressed", up: "mouseReleased" }[type],
+        x, y, button, buttons, clickCount: type === "move" ? 0 : 1,
+      }),
       async screenshot() {
         const { data } = await send("Page.captureScreenshot", { format: "png" });
         return Buffer.from(data, "base64");
@@ -306,6 +310,12 @@ export async function launchWebKit(script) {
       if (isPaused) await send("Target.resume", { targetId }, { pageProxyId });
 
       return {
+        setViewport: (width, height) => send("Emulation.setDeviceMetricsOverride", {
+          width, height, fixedLayout: false, deviceScaleFactor: 1,
+        }, { pageProxyId }),
+        pointer: (type, x, y, button, buttons) => send("Input.dispatchMouseEvent", {
+          type, x, y, button, buttons, modifiers: 0, clickCount: type === "move" ? 0 : 1,
+        }, { pageProxyId }),
         async evaluate(expression) {
           const { result, wasThrown } = await sendToPage("Runtime.evaluate", { expression, returnByValue: true });
           if (wasThrown) throw new Error(result?.description || "evaluation failed");

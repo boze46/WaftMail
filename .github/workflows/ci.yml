@@ -69,6 +69,11 @@ jobs:
         env:
           WAFT_REQUIRE_BROWSER: "1"
         run: WAFT_VISUAL_DIRECTORY="$RUNNER_TEMP/waft-community-ui" node --test tests/browser/community-feedback.test.mjs
+      - name: Verify mail text selection, translation and Ask AI
+        shell: bash
+        env:
+          WAFT_REQUIRE_BROWSER: "1"
+        run: WAFT_QA_SCREENSHOT_DIR="$RUNNER_TEMP/waft-community-ui/text-selection" node --test --test-name-pattern '^Chromium:' tests/browser/mail-text-actions.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

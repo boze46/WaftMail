@@ -1122,6 +1122,27 @@ pub async fn ai_polish_draft(
     ai::polish_draft(&cfg, &req).await
 }
 
+#[tauri::command]
+pub async fn ai_ask_mail_selection(
+    state: State<'_, AppState>,
+    text: String,
+    question: String,
+    context_message_id: Option<String>,
+) -> Result<String, String> {
+    let cfg = state.db.get_ai_config()?;
+    let language = state.db.get_settings()?.language;
+    let context = match context_message_id {
+        Some(id) => Some(
+            state
+                .db
+                .get_message_for_security(&id)?
+                .ok_or("找不到原邮件")?,
+        ),
+        None => None,
+    };
+    ai::ask_mail_selection(&cfg, &text, &question, context.as_ref(), &language).await
+}
+
 #[tauri::command(async)]
 pub fn get_translation_config(state: State<'_, AppState>) -> Result<TranslationConfig, String> {
     state.db.get_translation_config()

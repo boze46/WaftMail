@@ -16,6 +16,7 @@ import {
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { toast } from "sonner";
 import { openMailLink } from "@/lib/mailConfirmation";
+import { MAIL_TEXT_ACTION, type MailTextAction } from "@/lib/mailTextSelection";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/cn";
 import type { AttachmentInfo } from "@/types/mail";
@@ -177,6 +178,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   }
   html { overflow-x: auto !important; overflow-y: hidden !important; }
   body { overflow: visible !important; }
+  ::selection { background-color: ${colorScheme === "dark" ? "rgba(89,143,255,0.40)" : "rgba(59,130,246,0.25)"}; }
   font.waftmail-tr { font: inherit; color: inherit; }
   table { max-width: 100%; }
   img { max-width: 100%; border-radius: 6px; }
@@ -400,6 +402,25 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
       const imgs = Array.from(doc.querySelectorAll("img"));
       // Link hit areas live outside the iframe, so horizontal scrolling moves them too.
       doc.addEventListener("scroll", () => measureHeight(doc), { passive: true });
+      // WebKit suppresses these callbacks in a script-disabled document. The reader
+      // also reads the native selection from its own document to offer the toolbar.
+      const textAction = (action: MailTextAction, event: Event, point?: { x: number; y: number }) => {
+        const allowed = iframe.dispatchEvent(new CustomEvent(MAIL_TEXT_ACTION, {
+          bubbles: true, cancelable: true, detail: { action, point },
+        }));
+        if (!allowed) event.preventDefault();
+      };
+      doc.addEventListener("contextmenu", (event) => {
+        textAction("menu", event, { x: event.clientX, y: event.clientY });
+      });
+      doc.addEventListener("keydown", (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          textAction("menu", event);
+        } else if (!event.shiftKey && event.key.toLowerCase() === "t") {
+          textAction("translate", event);
+        }
+      });
       for (const img of imgs) {
         if (!img.complete) {
           img.addEventListener("load", () => measureHeight(doc), { once: true });
@@ -513,6 +534,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
       <div className="relative isolate">
       <iframe
         ref={iframeRef}
+        data-mail-selection-source={messageId}
         title={uiText("邮件正文")}
         srcDoc={srcDoc}
         onLoad={() => {

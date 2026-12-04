@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { availableEngines, buildTestBundle } from "./engines.mjs";
+
+let bundle;
+for (const engine of availableEngines()) {
+  test(engine.name + ": selected mail text can be copied, translated, and sent to AI", async (t) => {
+    if (!engine.path) {
+      if (process.env.WAFT_REQUIRE_BROWSER === "1") assert.fail(engine.missing);
+      return t.skip(engine.missing);
+    }
+    const browser = await engine.launch();
+    try {
+      const page = await browser.openPage();
+      await page.setViewport?.(1280, 820);
+      await page.startErrorCapture?.();
+      const read = (expression) => page.evaluate(expression);
+      const until = async (expression) => {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          if (await read(expression)) return;
+          await delay(30);
+        }
+        assert.fail("Missing rendered state: " + expression);
+      };
+      const run = (fn, ...args) => read("qa." + fn + "(" + args.map((arg) => JSON.stringify(arg)).join(",") + "); void 0");
+      const click = (selector, text) => read(
+        "[...document.querySelectorAll(" + JSON.stringify(selector) + ")].find(b => b.textContent.trim() === " +
+        JSON.stringify(text) + ").click(); void 0"
+      );
+      const clickAt = async (expression) => {
+        const [x, y] = await read("(() => {const r=(" + expression + ").getBoundingClientRect();" +
+          "return [(r.left+r.right)/2,(r.top+r.bottom)/2];})()");
+        await page.pointer("move", x, y, "none", 0);
+        await page.pointer("down", x, y, "left", 1);
+        await page.pointer("up", x, y, "left", 0);
+      };
+      const screenshot = async (name) => {
+        const directory = process.env.WAFT_QA_SCREENSHOT_DIR;
+        if (engine.name !== "Chromium" || !directory) return;
+        mkdirSync(directory, { recursive: true });
+        await delay(160);
+        writeFileSync(path.join(directory, name + ".png"), await page.screenshot());
+      };
+      const cssDir = new URL("../../dist/assets/", import.meta.url);
+      const css = readdirSync(cssDir).filter((file) => file.endsWith(".css"))
+        .map((file) => readFileSync(new URL(file, cssDir), "utf8")).join("\n");
+      assert.ok(css.length > 10_000);
+      await read("document.head.appendChild(document.createElement('style')).textContent = " + JSON.stringify(css) + "; void 0");
+      await read((await (bundle ??= buildTestBundle("mail-text-actions.tsx", "qa"))) + "\n;void 0");
+      await run("mount");
+      await until("document.body.innerText.includes('交付时间确认')");
+      assert.equal(await read("document.title"), "WaftMail");
+      await run("readThread", 0);
+
+      const frame = "document.querySelector('iframe[data-mail-selection-source]')";
+      const frameDoc = frame + "?.contentDocument";
+      const overlay = "[data-mail-text-actions]";
+      const part = (kind) => "[data-mail-text-actions=" + kind + "]";
+      const visible = (kind) => "!!document.querySelector('" + part(kind) + "')";
+      const close = () => read("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); void 0");
+      const select = (whole = false) => read("(() => {" +
+        "const frame=" + frame + ",doc=frame.contentDocument,range=doc.createRange();" +
+        "frame.focus(); range.selectNodeContents(" + (whole ? "doc.body" : "doc.getElementById('passage')") + ");" +
+        "const selected=doc.getSelection(); selected.removeAllRanges(); selected.addRange(range);return selected.toString().trim();})()");
+      const clear = () => read(frameDoc + ".getSelection().removeAllRanges(); void 0");
+      const keyboard = (key, target = "document.activeElement") =>
+        read(target + ".dispatchEvent(new KeyboardEvent('keydown',{key:" + JSON.stringify(key) + ",bubbles:true,cancelable:true})); void 0");
+      const passagePoints = () => read("(() => {" +
+        "const frame=" + frame + ",element=frame.contentDocument.getElementById('passage');" +
+        "const bounds=frame.getBoundingClientRect(),range=element.ownerDocument.createRange();" +
+        "range.selectNodeContents(element); const rects=[...range.getClientRects()];" +
+        "const point=(rect,x)=>[bounds.left+x,bounds.top+(rect.top+rect.bottom)/2];" +
+        "return [point(rects[0],rects[0].left+0.5),point(rects.at(-1),rects.at(-1).right+0.5)];})()");
+      const dragPassage = async () => {
+        const [[startX, startY], [endX, endY]] = await passagePoints();
+        await page.pointer("move", startX, startY, "none", 0);
+        await page.pointer("down", startX, startY, "left", 1);
+        for (const part of [0.25, 0.5, 0.75, 1]) {
+          await page.pointer("move", startX + (endX - startX) * part, startY + (endY - startY) * part, "left", 1);
+        }
+        await page.pointer("up", endX, endY, "left", 0);
+        return read(frameDoc + ".getSelection().toString().trim()");
+      };
+      const rightClick = async () => {
+        const [[x, y]] = await passagePoints();
+        await page.pointer("move", x + 5, y, "none", 0);
+        await page.pointer("down", x + 5, y, "right", 2);
+        await page.pointer("up", x + 5, y, "right", 0);
+      };
+      const placement = "(() => { const reader=document.querySelector('[data-tour=reader]').getBoundingClientRect()," +
+        "card=document.querySelector('" + overlay + "')?.getBoundingClientRect();" +
+        "return {reader:reader.toJSON(),card:card?.toJSON(),fits:!!card && card.width>0 && card.height>0" +
+        " && card.left>=reader.left-1 && card.right<=reader.right+1 && card.top>=reader.top-1 && card.bottom<=reader.bottom+1}; })()";
+      const checkPlacement = async (stage) => {
+        // Reading the result can beat the popover's next positioning frame on CI.
+        try {
+          await until(placement + ".fits");
+        } catch {
+          await screenshot("failure-" + stage);
+          assert.fail(stage + " outside the reader: " + JSON.stringify(await read(placement)));
+        }
+      };
+      const result = (text) => "document.querySelector('[data-mail-text-result]')?.textContent === " + JSON.stringify(text);
+
+      await until("!!" + frameDoc + "?.getElementById('passage')");
+      await delay(360);
+      assert.equal(await read(frame + ".getAttribute('sandbox')"), "allow-same-origin");
+      const original = await read(frameDoc + ".body.innerText");
+      const passage = await read("qa.passage");
+      const dragged = await dragPassage();
+      assert.equal(dragged, passage, JSON.stringify(await read("({active:document.activeElement?.tagName, width:innerWidth, height:innerHeight})")));
+      await until(visible("toolbar"));
+      await checkPlacement("selection-toolbar");
+      assert.deepEqual(await read("qa.requests()"), { translationRequests: [], aiRequests: [], clipboard: [] });
+      await screenshot("00-selection-toolbar");
+
+      if (engine.name === "Chromium") {
+        await rightClick();
+        await until(visible("menu"));
+        await screenshot("01-selection-menu");
+        await keyboard("End");
+        assert.equal(await read("document.activeElement.innerText"), "问 AI");
+        await click(part("menu") + " button", "复制");
+      } else {
+        await click(part("toolbar") + " button", "复制");
+      }
+      await until("qa.requests().clipboard.length === 1");
+      assert.deepEqual(await read("qa.requests().clipboard"), [passage]);
+      await run("clearToasts");
+      await until("!document.querySelector('" + overlay + "')");
+      await clear();
+      await delay(180);
+
+      await select();
+      await until(visible("toolbar"));
+      if (engine.name === "Chromium") await keyboard("t", frameDoc + ".body");
+      else await clickAt("[...document.querySelectorAll('" + part("toolbar") + " button')].find(b=>b.innerText==='翻译')");
+      await until(result("请在周五前确认交付日期。"));
+      assert.deepEqual(await read("qa.requests().translationRequests"), [
+        { messageId: "message-0", segments: [passage], targetLang: "zh-CN" },
+      ]);
+      assert.equal(await read(frameDoc + ".body.innerText"), original);
+      await checkPlacement("selection-translation");
+      await screenshot("02-selection-translation");
+      await read("document.querySelector('" + part("translate") + " button[aria-label=复制结果]').click(); void 0");
+      await until("qa.requests().clipboard[1] === '请在周五前确认交付日期。'");
+      await run("clearToasts");
+
+      await run("fail");
+      await read("(() => {const languages=document.querySelector('" + part("translate") + " select');" +
+        "languages.value='fr'; languages.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await until("document.querySelector('" + part("translate") + " [role=alert]')?.innerText.includes('Temporary translation failure')");
+      await click(part("translate") + " button", "重试");
+      await until(result("Veuillez confirmer la date de livraison d’ici vendredi."));
+      await close();
+      await until("!document.querySelector('" + overlay + "')");
+      assert.equal(await read("document.activeElement === document.querySelector('[data-tour=reader]')"), true);
+      await read("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true})); void 0");
+      await until("!!document.querySelector('[cmdk-input]')");
+      await close();
+      await until("!document.querySelector('[cmdk-input]')");
+      await clear();
+      await delay(180);
+
+      await select();
+      await until(visible("toolbar"));
+      await click(part("toolbar") + " button", "问 AI");
+      await until(visible("ai"));
+      assert.deepEqual(await read("qa.requests().aiRequests"), []);
+      await click(part("ai") + " button", "解释这段");
+      await until(result("对方希望你在周五前确认交付日期。你需要回复具体的交付日期。"));
+      assert.deepEqual(await read("qa.requests().aiRequests"), [{ text: passage, question: "解释这段" }]);
+      await screenshot("03-selection-ai");
+
+      await read("document.querySelector('" + part("ai") + " input[type=checkbox]').click(); void 0");
+      await read("(() => {const input=document.querySelector('" + part("ai") + " input[maxlength]');" +
+        "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'什么时候要确认？');" +
+        "input.dispatchEvent(new Event('input',{bubbles:true}));})()");
+      await until("!document.querySelector('" + part("ai") + " button[type=submit]').disabled");
+      await read("document.querySelector('" + part("ai") + " button[type=submit]').click(); void 0");
+      await until("qa.requests().aiRequests.length===2");
+      assert.deepEqual(await read("qa.requests().aiRequests[1]"), {
+        text: passage, question: "什么时候要确认？", contextMessageId: "message-0",
+      });
+
+      await until(result("对方希望你在周五前确认交付日期。你需要回复具体的交付日期。"));
+      await run("defer");
+      await click(part("ai") + " button", "提炼要点");
+      await until("qa.requests().aiRequests.length === 3");
+      await run("readThread", 1);
+      await until(frame + "?.dataset.mailSelectionSource === 'message-1'");
+      assert.ok(!await read(visible("ai")));
+      await run("resolve");
+      await delay(150);
+      assert.ok(!await read("document.body.innerText.includes('Unrelated late response')"));
+
+      await until("!!" + frameDoc + "?.body?.textContent.trim()");
+      assert.equal(await select(true), "请查看下周的项目安排。");
+      await until(visible("toolbar"));
+      await clickAt("document.querySelector('[data-reader-translate]')");
+      await until(visible("translate"));
+      assert.deepEqual(await read("qa.requests().translationRequests.at(-1).segments"), ["请查看下周的项目安排。"]);
+      await checkPlacement("plain-text-translation");
+      await close();
+      await clear();
+      await delay(180);
+
+      await page.setViewport?.(740, 560);
+      await run("dark");
+      await run("readThread", 0);
+      await until("document.documentElement.classList.contains('dark') && !!" + frameDoc + "?.getElementById('passage')");
+      await select();
+      await until(visible("toolbar"));
+      await click(part("toolbar") + " button", "翻译");
+      await until(result("请在周五前确认交付日期。"));
+      await checkPlacement("compact-dark-translation");
+      await screenshot("04-selection-compact-dark");
+      await close();
+      await clear();
+      await delay(180);
+
+      await run("disableAi");
+      await select();
+      await until(visible("toolbar"));
+      await click(part("toolbar") + " button", "问 AI");
+      await until("document.querySelector('" + part("ai") + "')?.innerText.includes('配置 AI')");
+      assert.equal(await read("qa.requests().aiRequests.length"), 3);
+      await close();
+      await clear();
+      await until("!document.querySelector('" + overlay + "')");
+      await read("document.querySelector('[data-reader-translate]').focus(); void 0");
+      await keyboard("t");
+      await until("qa.requests().translationRequests.some(req => req.messageId === 'message-0' && req.segments.some(segment => segment.includes('Our warehouse team')))");
+      assert.deepEqual(page.getApplicationErrors?.() ?? [], []);
+    } finally {
+      await browser.close();
+    }
+  });
+}

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
+import { checkInstalledTextSelection } from "./desktop-text-selection-fixture.mjs";
 
 const [binary, directory] = process.argv.slice(2);
 assert.ok(binary && directory && process.env.XDG_DATA_HOME, "Provide a binary, screenshot directory and isolated profile.");
@@ -149,6 +150,11 @@ try {
     await waitFor(() => evaluate(inspect), (view) => view.readable && view.toolbarFits
       && view.list === (width === 1280), "Open mail with a visible body and unclipped toolbar");
     await capture(prefix + "-reader.png");
+    if (theme === "light") {
+      await checkInstalledTextSelection({
+        evaluate, waitFor, capture: (stage) => capture(prefix + "-" + stage + ".png"),
+      });
+    }
     if (wide) {
       await waitFor(() => evaluate(inspectWideMail), wideMailIsReadable, "Read the last column and dark text of a wide message");
       await capture(prefix + "-last-column.png");
