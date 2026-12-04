@@ -1,0 +1,24 @@
+name: Windows notification channel QA
+on:
+  push:
+    branches: [peng/waft-v0.2.13-notification-qa]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  native-notification:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47242516831
+          name: windows-x64-test-installer
+          path: ${{ runner.temp }}/waft-candidate
+      - name: Verify Windows notification delivery while installed Waft is minimized
+        shell: powershell
+        run: ./.github/scripts/qa-notification.ps1 (Join-Path $env:RUNNER_TEMP 'waft-candidate')
