@@ -78,9 +78,14 @@ try {
   await send("Page.reload");
 
   const listRow = '[data-tour="list"] [role="button"]';
-  await waitFor(() => evaluate("document.documentElement.lang === " + JSON.stringify(language)
-    + " && !!document.querySelector(" + JSON.stringify(listRow) + ")"),
-  Boolean, "Wait for the synthetic inbox in " + language);
+  await waitFor(() => evaluate(`({
+    language: document.documentElement.lang,
+    readyState: document.readyState,
+    listRow: !!document.querySelector(${JSON.stringify(listRow)}),
+    title: document.querySelector('[data-tour=list] h1')?.textContent ?? null,
+    dialog: document.querySelector('[role=dialog]')?.getAttribute('aria-label') ?? null,
+    text: document.body.innerText.slice(0, 240),
+  })`), (state) => state?.language === language && state.listRow, "Wait for the synthetic inbox in " + language);
   await evaluate("document.fonts.ready.then(() => true)");
   const capture = async (path) => {
     const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
