@@ -151,8 +151,13 @@ try {
       && view.list === (width === 1280), "Open mail with a visible body and unclipped toolbar");
     await capture(prefix + "-reader.png");
     if (theme === "light") {
+      const move = ({x, y}) => ["mousemove", "--window", windowId, String(Math.round(x)), String(Math.round(y))];
       await checkInstalledTextSelection({
         evaluate, waitFor, capture: (stage) => capture(prefix + "-" + stage + ".png"),
+        drag: (start, end) => execFileSync("xdotool", [
+          ...move(start), "mousedown", "1", "sleep", "0.08", ...move(end), "sleep", "0.08", "mouseup", "1",
+        ]),
+        rightClick: (point) => execFileSync("xdotool", [...move(point), "click", "3"]),
       });
     }
     if (wide) {

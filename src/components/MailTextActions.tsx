@@ -1,5 +1,5 @@
 import * as Popover from "@radix-ui/react-popover";
-import { Copy, Languages, LoaderCircle, Send, Sparkles, X } from "lucide-react";
+import { Check, Copy, Languages, LoaderCircle, Send, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
@@ -10,7 +10,7 @@ import { api } from "@/lib/tauri";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 
 type View = {
-  kind: "toolbar" | "menu" | "translate" | "ai";
+  kind: "menu" | "translate" | "ai";
   selection: MailTextSelection;
 };
 
@@ -20,9 +20,10 @@ const iconButtonStyle = cn(actionStyle, "size-7 min-h-0 justify-center p-0 text-
 async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text);
-    toast.success(uiText("已复制"));
+    return true;
   } catch (error) {
     toast.error(uiDiagnostic(error));
+    return false;
   }
 }
 
@@ -38,7 +39,6 @@ export function MailTextActions({
   useUiLanguage();
   const [view, setView] = useState<View | null>(null);
   const viewRef = useRef<View | null>(null);
-  const observed = useRef<MailTextSelection | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const show = (next: View | null) => {
     viewRef.current = next;
@@ -72,78 +72,55 @@ export function MailTextActions({
         point?: { x: number; y: number };
       }>).detail;
       const selection = read(event.target, point);
-      if (!selection) return;
+      if (!selection) {
+        if (action === "menu") dismiss();
+        return;
+      }
       event.preventDefault();
       show({ kind: action, selection });
     };
     translateSelectionRef.current = () => {
-      const frame = focusedFrame() ?? observed.current?.frame;
+      const frame = focusedFrame();
       const selection = frame && read(frame);
       if (!selection) return false;
       show({ kind: "translate", selection });
       return true;
     };
 
-    // A script-disabled WebKit document is readable by the app, but its event
-    // callbacks do not run. Only inspect the focused frame and wait one tick
-    // before showing the toolbar so it does not jump around while dragging.
-    let pending = false;
-    let previous: { anchor: Node; anchorOffset: number; focus: Node; focusOffset: number } | null = null;
-    const timer = window.setInterval(() => {
-      const current = viewRef.current;
-      if (current && !reader.contains(current.selection.frame)) dismiss();
-      const focused = focusedFrame();
-      const frame = focused ?? observed.current?.frame;
-      if (!frame) return;
-      const selected = frame.contentDocument?.getSelection();
-      if (!frame.isConnected || !selected?.anchorNode || !selected.focusNode || selected.isCollapsed) {
-        observed.current = null;
-        previous = null;
-        pending = false;
-        if (viewRef.current?.kind === "toolbar" || focused) dismiss();
-        return;
-      }
-      if (!focused) return;
-      if (previous?.anchor !== selected.anchorNode || previous.anchorOffset !== selected.anchorOffset ||
-          previous.focus !== selected.focusNode || previous.focusOffset !== selected.focusOffset) {
-        previous = {
-          anchor: selected.anchorNode,
-          anchorOffset: selected.anchorOffset,
-          focus: selected.focusNode,
-          focusOffset: selected.focusOffset,
-        };
-        const next = read(frame);
-        observed.current = next;
-        pending = true;
-        if (current && (current.kind === "toolbar" || current.selection.frame !== frame ||
-            current.selection.text !== next?.text || current.selection.anchor.top !== next.anchor.top)) {
-          dismiss();
-        }
-      } else if (pending) {
-        pending = false;
-        const selection = observed.current;
-        if (selection && !viewRef.current) show({ kind: "toolbar", selection });
-      }
-    }, 140);
-
     const onScroll = (event: Event) => {
       const target = event.target;
       if (viewRef.current && target instanceof Element && target.contains(viewRef.current.selection.frame)) {
-        pending = false;
         dismiss();
       }
     };
+    const onContextMenu = (event: MouseEvent) => {
+      if (event.target instanceof Node && !contentRef.current?.contains(event.target)) dismiss();
+    };
     reader.addEventListener(MAIL_TEXT_ACTION, onAction);
     reader.addEventListener("scroll", onScroll, true);
+    document.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("resize", dismiss);
     return () => {
-      window.clearInterval(timer);
       reader.removeEventListener(MAIL_TEXT_ACTION, onAction);
       reader.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("resize", dismiss);
       translateSelectionRef.current = () => false;
     };
   }, [readerRef, translateSelectionRef]);
+
+  useEffect(() => {
+    if (view?.kind !== "menu") return;
+    const { frame, text } = view.selection;
+    // Script-disabled WebKit frames don't relay selection changes to the app.
+    // Only watch an open menu so another drag or click can dismiss it.
+    const timer = window.setInterval(() => {
+      if (viewRef.current === view && (!frame.isConnected || frame.contentDocument?.getSelection()?.toString() !== text)) {
+        show(null);
+      }
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [view]);
 
   if (!view) return null;
   const { kind, selection } = view;
@@ -156,7 +133,10 @@ export function MailTextActions({
     readerRef.current?.focus({ preventScroll: true });
   };
   const actions = [
-    { icon: Copy, label: uiText("复制"), run: () => { void copyText(selection.text); closeAndFocus(); } },
+    { icon: Copy, label: uiText("复制"), run: () => {
+      void copyText(selection.text).then(ok => { if (ok) toast.success(uiText("已复制"), { duration: 1000 }); });
+      closeAndFocus();
+    } },
     { icon: Languages, label: uiText("翻译"), run: () => show({ kind: "translate", selection }) },
     { icon: Sparkles, label: uiText("问 AI"), run: () => show({ kind: "ai", selection }) },
   ];
@@ -178,7 +158,7 @@ export function MailTextActions({
           key={kind}
           ref={contentRef}
           aria-label={label}
-          role={menu ? "menu" : kind === "toolbar" ? "toolbar" : "dialog"}
+          role={menu ? "menu" : "dialog"}
           data-mail-text-actions={kind}
           data-ignore-keyboard=""
           align="start"
@@ -186,7 +166,6 @@ export function MailTextActions({
           collisionBoundary={readerRef.current}
           collisionPadding={8}
           onOpenAutoFocus={(event) => {
-            if (kind === "toolbar") event.preventDefault();
             if (panel) {
               event.preventDefault();
               contentRef.current?.focus({ preventScroll: true });
@@ -213,8 +192,7 @@ export function MailTextActions({
           }}
           className={cn(
             "z-[235] border border-[var(--waftmail-border)] bg-[var(--waftmail-surface-elevated)] text-[var(--waftmail-ink)] shadow-[var(--waftmail-menu-shadow)] outline-none",
-            panel ? "flex w-[332px] flex-col overflow-hidden rounded-xl" : "flex flex-wrap gap-0.5 rounded-lg p-1",
-            menu && "min-w-32 flex-col"
+            panel ? "flex w-[332px] flex-col overflow-hidden rounded-xl" : "flex min-w-32 flex-col gap-0.5 rounded-lg p-1"
           )}
           style={{ maxWidth: "var(--radix-popover-content-available-width)", maxHeight: "var(--radix-popover-content-available-height)" }}
         >
@@ -229,9 +207,8 @@ export function MailTextActions({
             <button
               key={actionLabel}
               type="button"
-              role={menu ? "menuitem" : undefined}
-              className={cn(actionStyle, menu && "focus-visible:bg-[var(--waftmail-wash-strong)] focus-visible:outline-none")}
-              onMouseDown={(event) => { if (!menu) event.preventDefault(); }}
+              role="menuitem"
+              className={cn(actionStyle, "focus-visible:bg-[var(--waftmail-wash-strong)] focus-visible:outline-none")}
               onClick={run}
             >
               <Icon className="size-3.5 shrink-0 text-[var(--waftmail-ink-2)]" aria-hidden />
@@ -263,7 +240,16 @@ function SelectionPanel({
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(kind === "translate");
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  const aiRequest = useRef<{ question: string; contextMessageId?: string } | undefined>(undefined);
+  const generation = useRef(0);
   const translating = kind === "translate";
+
+  useEffect(() => () => {
+    generation.current++;
+    window.clearTimeout(copiedTimer.current);
+  }, []);
 
   useEffect(() => {
     if (!translating) return;
@@ -292,20 +278,37 @@ function SelectionPanel({
   }, [translating, selection, target, retry]);
 
   const resetResult = () => {
+    generation.current++;
     setResult("");
     setError("");
     setBusy(true);
+    window.clearTimeout(copiedTimer.current);
+    setCopied(false);
   };
-  const ask = async (prompt: string) => {
-    if (!prompt.trim() || busy) return;
+  const ask = async (request: { question: string; contextMessageId?: string }) => {
+    if (!request.question || busy) return;
+    aiRequest.current = request;
     resetResult();
+    const attempt = generation.current;
     try {
-      setResult(await api.aiAskMailSelection(selection.text, prompt.trim(), includeContext ? selection.messageId : undefined));
+      const response = await api.aiAskMailSelection(selection.text, request.question, request.contextMessageId);
+      if (attempt === generation.current) setResult(response);
     } catch (cause) {
-      setError(uiDiagnostic(cause));
+      if (attempt === generation.current) setError(uiDiagnostic(cause));
     } finally {
-      setBusy(false);
+      if (attempt === generation.current) setBusy(false);
     }
+  };
+  const submit = (prompt: string) => ask({
+    question: prompt.trim(),
+    contextMessageId: includeContext ? selection.messageId : undefined,
+  });
+  const copyResult = async () => {
+    const attempt = generation.current;
+    if (!await copyText(result) || attempt !== generation.current) return;
+    setCopied(true);
+    window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopied(false), 1100);
   };
   const Icon = translating ? Languages : Sparkles;
   return (
@@ -329,9 +332,11 @@ function SelectionPanel({
           </select>
         )}
         {result && (
-          <button type="button" aria-label={uiText("复制结果")} title={uiText("复制结果")}
-            className={iconButtonStyle} onClick={() => void copyText(result)}>
-            <Copy className="size-3.5" aria-hidden />
+          <button type="button" aria-label={uiText(copied ? "已复制" : "复制结果")} title={uiText(copied ? "已复制" : "复制结果")}
+            className={iconButtonStyle} onClick={() => void copyResult()}>
+            {copied
+              ? <Check className="size-3.5 text-[var(--waftmail-green)]" aria-hidden />
+              : <Copy className="size-3.5" aria-hidden />}
           </button>
         )}
         <button type="button" aria-label={uiText("关闭")} className={iconButtonStyle} onClick={onClose}>
@@ -343,11 +348,11 @@ function SelectionPanel({
           <>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" disabled={busy} className={cn(actionStyle, "min-h-7 bg-[var(--waftmail-wash)]")}
-                onClick={() => void ask(uiText("解释这段"))}>{uiText("解释这段")}</button>
+                onClick={() => void submit(uiText("解释这段"))}>{uiText("解释这段")}</button>
               <button type="button" disabled={busy} className={cn(actionStyle, "min-h-7 bg-[var(--waftmail-wash)]")}
-                onClick={() => void ask(uiText("提炼要点"))}>{uiText("提炼要点")}</button>
+                onClick={() => void submit(uiText("提炼要点"))}>{uiText("提炼要点")}</button>
             </div>
-            <form className="flex gap-1.5" onSubmit={(event) => { event.preventDefault(); void ask(question); }}>
+            <form className="flex gap-1.5" onSubmit={(event) => { event.preventDefault(); void submit(question); }}>
               <input
                 aria-label={uiText("输入问题")}
                 placeholder={uiText("输入问题")}
@@ -382,9 +387,12 @@ function SelectionPanel({
         {error && (
           <div role="alert" className="space-y-1 text-xs text-[var(--waftmail-ink-2)]">
             <p className="break-words">{error}</p>
-            {translating && (
+            {(translating || aiRequest.current) && (
               <button type="button" className={cn(actionStyle, "bg-[var(--waftmail-wash)]")}
-                onClick={() => { resetResult(); setRetry((value) => value + 1); }}>{uiText("重试")}</button>
+                onClick={() => {
+                  if (translating) { resetResult(); setRetry((value) => value + 1); }
+                  else if (aiRequest.current) void ask(aiRequest.current);
+                }}>{uiText("重试")}</button>
             )}
           </div>
         )}

@@ -511,15 +511,14 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
     try {
       await saves.current.catch(() => undefined);
       const delaySeconds = settings.sendDelaySeconds;
-      const deliveryId = await api.queueDelivery(
+      const receipt = await api.queueDelivery(
         { ...request, subject: subject.trim() || uiText("(无主题)"), htmlBody, textBody },
         delaySeconds
       );
       // The main window offers the undo and archives the conversation if asked to.
       await reportComposeFinished({
-        kind: "sent",
-        deliveryId,
-        delaySeconds,
+        kind: "queued",
+        ...receipt,
         isReply: compose.mode === "reply" || compose.mode === "replyAll",
         threadId: request.threadId ?? null,
       }).catch(() => {});

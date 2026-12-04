@@ -249,8 +249,21 @@ try {
   assert.deepEqual(opened.schemes, [theme, theme]);
   await capture(screenshot);
   if (theme === "light") {
+    const mouse = (type, point, button, buttons) =>
+      send("Input.dispatchMouseEvent", { type, ...point, button, buttons, clickCount: 1 });
     await checkInstalledTextSelection({
       evaluate, waitFor, capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
+      drag: async (start, end) => {
+        await mouse("mouseMoved", start, "none", 0);
+        await mouse("mousePressed", start, "left", 1);
+        await mouse("mouseMoved", end, "left", 1);
+        await mouse("mouseReleased", end, "left", 0);
+      },
+      rightClick: async (point) => {
+        await mouse("mouseMoved", point, "none", 0);
+        await mouse("mousePressed", point, "right", 2);
+        await mouse("mouseReleased", point, "right", 0);
+      },
     });
   }
   if (wide) {

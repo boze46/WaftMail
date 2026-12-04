@@ -305,7 +305,8 @@ export const api = {
   saveDraft: (req: ComposeRequest, notify = true) =>
     invoke<string>("save_draft", { req, notify }),
   queueDelivery: (req: ComposeRequest, delaySeconds: number) =>
-    invoke<string>("queue_delivery", { req, delaySeconds }),
+    invoke<{ deliveryId: string; sendAt: number }>("queue_delivery", { req, delaySeconds }),
+  undoScheduledDelivery: (id: string) => invoke<ComposeRequest | null>("undo_scheduled_delivery", { id }),
   openComposeWindow: (draft: ComposeDraft, title: string) =>
     invoke<void>("open_compose_window", { draft, title }),
   composeWindowDraft: () => invoke<ComposeDraft | null>("compose_window_draft"),

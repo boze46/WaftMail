@@ -1353,12 +1353,7 @@ export const MessageList = memo(function MessageList() {
             ) : (
             <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
               <span
-                className={cn(
-                  "truncate",
-                  errorEntry && !syncingEntry
-                    ? "text-[var(--waftmail-red)]"
-                    : "text-[var(--waftmail-ink-3)]"
-                )}
+                className="truncate text-[var(--waftmail-ink-3)]"
                 role="status"
                 title={uiDiagnostic((syncingEntry || errorEntry || retryingEntry)?.detail ?? "")}
               >

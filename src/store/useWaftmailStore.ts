@@ -1462,30 +1462,48 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       toast.success(uiText("已保存至草稿箱"));
       return;
     }
-    const { deliveryId: id, delaySeconds: delay, isReply, threadId } = result;
+    const { deliveryId: id, sendAt, isReply, threadId } = result;
+    if (sendAt > Date.now()) {
+      const toastId = "delivery:" + id;
+      let timer: number | undefined;
+      let undoing = false;
+      const clearTimer = () => window.clearTimeout(timer);
+      const withdraw = async () => {
+        if (undoing) return;
+        undoing = true;
+        clearTimer();
+        toast.dismiss(toastId);
+        try {
+          const draft = await api.undoScheduledDelivery(id);
+          if (!draft) {
+            toast.info(uiText("邮件已进入投递流程"));
+            return;
+          }
+          get().openCompose({ ...draft, draftId: id });
+          toast.info(uiText("已撤销发送，返回草稿编辑"));
+        } catch (error) {
+          toast.error(uiDiagnostic(error));
+        }
+      };
+      const tick = () => {
+        const remaining = sendAt - Date.now();
+        if (remaining <= 0) {
+          toast.dismiss(toastId);
+          return;
+        }
+        toast(uiText("邮件将在 {0} 秒后发出", Math.ceil(remaining / 1000)), {
+          id: toastId,
+          duration: Infinity,
+          onDismiss: clearTimer,
+          action: { label: uiText("撤销发送"), onClick: withdraw },
+        });
+        timer = window.setTimeout(tick, remaining % 1000 || 1000);
+      };
+      tick();
+    }
     if (threadId && isReply && get().settings.archiveAfterReply) {
       await get().mutateThreads([threadId], "archive", { silent: true });
     }
-    if (delay > 0)
-      toast(uiText("邮件将在 {0} 秒后发出", delay), {
-        duration: delay * 1000,
-        action: {
-          label: uiText("撤销发送"),
-          onClick: async () => {
-            try {
-              const saved = await api.editLocalDraft(id);
-              if (!saved) {
-                toast.info(uiText("邮件已进入投递流程"));
-                return;
-              }
-              get().openCompose({ ...saved, draftId: id });
-              toast.info(uiText("已撤销发送，返回草稿编辑"));
-            } catch (e) {
-              toast.error(uiDiagnostic(e));
-            }
-          },
-        },
-      });
     void get()
       .refreshAll()
       .catch((e) => toast.error(uiDiagnostic(e)));

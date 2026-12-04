@@ -7,7 +7,7 @@ import { availableEngines, buildTestBundle } from "./engines.mjs";
 
 let bundle;
 for (const engine of availableEngines()) {
-  test(engine.name + ": selected mail text can be copied, translated, and sent to AI", async (t) => {
+  test(engine.name + ": selected mail text actions require a context click", async (t) => {
     if (!engine.path) {
       if (process.env.WAFT_REQUIRE_BROWSER === "1") assert.fail(engine.missing);
       return t.skip(engine.missing);
@@ -84,11 +84,21 @@ for (const engine of availableEngines()) {
         await page.pointer("up", endX, endY, "left", 0);
         return read(frameDoc + ".getSelection().toString().trim()");
       };
-      const rightClick = async () => {
+      const rightClickAt = async (x, y) => {
+        if (engine.name !== "Chromium") {
+          // The installed WebKit applications exercise the native entry point.
+          assert.equal(await read("window.__waftContextMenu(" + x + " / innerWidth, " + y + " / innerHeight)"), true);
+          return;
+        }
+        await page.pointer("move", x, y, "none", 0);
+        await page.pointer("down", x, y, "right", 2);
+        await page.pointer("up", x, y, "right", 0);
+      };
+      const openMenu = async () => {
         const [[x, y]] = await passagePoints();
-        await page.pointer("move", x + 5, y, "none", 0);
-        await page.pointer("down", x + 5, y, "right", 2);
-        await page.pointer("up", x + 5, y, "right", 0);
+        await rightClickAt(x + 5, y);
+        await until(visible("menu"));
+        assert.equal(await read("document.querySelectorAll('" + overlay + "').length"), 1);
       };
       const placement = "(() => { const reader=document.querySelector('[data-tour=reader]').getBoundingClientRect()," +
         "card=document.querySelector('" + overlay + "')?.getBoundingClientRect();" +
@@ -112,32 +122,48 @@ for (const engine of availableEngines()) {
       const passage = await read("qa.passage");
       const dragged = await dragPassage();
       assert.equal(dragged, passage, JSON.stringify(await read("({active:document.activeElement?.tagName, width:innerWidth, height:innerHeight})")));
-      await until(visible("toolbar"));
-      await checkPlacement("selection-toolbar");
+      await delay(320);
+      assert.ok(!await read("document.querySelector('" + overlay + "')"));
       assert.deepEqual(await read("qa.requests()"), { translationRequests: [], aiRequests: [], clipboard: [] });
-      await screenshot("00-selection-toolbar");
+      await screenshot("00-drag-selection");
 
-      if (engine.name === "Chromium") {
-        await rightClick();
-        await until(visible("menu"));
-        await screenshot("01-selection-menu");
-        await keyboard("End");
-        assert.equal(await read("document.activeElement.innerText"), "问 AI");
-        await click(part("menu") + " button", "复制");
-      } else {
-        await click(part("toolbar") + " button", "复制");
-      }
+      const [[x, y]] = await passagePoints();
+      await rightClickAt(x + 5, y - 24);
+      assert.ok(!await read("document.querySelector('" + overlay + "')"));
+      await select();
+      await openMenu();
+      await checkPlacement("selection-menu");
+      await screenshot("01-selection-menu");
+      await page.pointer("down", x + 5, y - 24, "left", 1);
+      await page.pointer("up", x + 5, y - 24, "left", 0);
+      await until("!(" + visible("menu") + ")");
+      await select();
+      await openMenu();
+      await keyboard("End");
+      assert.equal(await read("document.activeElement.innerText"), "问 AI");
+      await click(part("menu") + " button", "复制");
       await until("qa.requests().clipboard.length === 1");
       assert.deepEqual(await read("qa.requests().clipboard"), [passage]);
+      await until("document.body.innerText.includes('已复制')");
       await run("clearToasts");
-      await until("!document.querySelector('" + overlay + "')");
       await clear();
-      await delay(180);
+
+      assert.deepEqual(await read(`(() => {
+        const sidebar = document.querySelector('[data-tour=sidebar]');
+        const editable = document.body.appendChild(document.createElement('textarea'));
+        const allowed = [sidebar, editable].map(target => target.dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })
+        ));
+        editable.remove();
+        return allowed;
+      })()`), [false, true]);
 
       await select();
-      await until(visible("toolbar"));
-      if (engine.name === "Chromium") await keyboard("t", frameDoc + ".body");
-      else await clickAt("[...document.querySelectorAll('" + part("toolbar") + " button')].find(b=>b.innerText==='翻译')");
+      if (engine.name === "Chromium") {
+        await keyboard("ContextMenu", frameDoc + ".body");
+        await until(visible("menu"));
+      } else await openMenu();
+      await click(part("menu") + " button", "翻译");
       await until(result("请在周五前确认交付日期。"));
       assert.deepEqual(await read("qa.requests().translationRequests"), [
         { messageId: "message-0", segments: [passage], targetLang: "zh-CN" },
@@ -147,7 +173,7 @@ for (const engine of availableEngines()) {
       await screenshot("02-selection-translation");
       await read("document.querySelector('" + part("translate") + " button[aria-label=复制结果]').click(); void 0");
       await until("qa.requests().clipboard[1] === '请在周五前确认交付日期。'");
-      await run("clearToasts");
+      await until("!!document.querySelector('" + part("translate") + " button[aria-label=已复制]')");
 
       await run("fail");
       await read("(() => {const languages=document.querySelector('" + part("translate") + " select');" +
@@ -166,8 +192,8 @@ for (const engine of availableEngines()) {
       await delay(180);
 
       await select();
-      await until(visible("toolbar"));
-      await click(part("toolbar") + " button", "问 AI");
+      await openMenu();
+      await click(part("menu") + " button", "问 AI");
       await until(visible("ai"));
       assert.deepEqual(await read("qa.requests().aiRequests"), []);
       await click(part("ai") + " button", "解释这段");
@@ -180,16 +206,21 @@ for (const engine of availableEngines()) {
         "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'什么时候要确认？');" +
         "input.dispatchEvent(new Event('input',{bubbles:true}));})()");
       await until("!document.querySelector('" + part("ai") + " button[type=submit]').disabled");
+      await run("failAi");
       await read("document.querySelector('" + part("ai") + " button[type=submit]').click(); void 0");
       await until("qa.requests().aiRequests.length===2");
       assert.deepEqual(await read("qa.requests().aiRequests[1]"), {
         text: passage, question: "什么时候要确认？", contextMessageId: "message-0",
       });
 
+      await until("document.querySelector('" + part("ai") + " [role=alert]')?.innerText.includes('Temporary AI failure')");
+      await click(part("ai") + " button", "重试");
       await until(result("对方希望你在周五前确认交付日期。你需要回复具体的交付日期。"));
+      assert.deepEqual(await read("qa.requests().aiRequests[2]"), await read("qa.requests().aiRequests[1]"));
       await run("defer");
       await click(part("ai") + " button", "提炼要点");
-      await until("qa.requests().aiRequests.length === 3");
+      await until("qa.requests().aiRequests.length === 4");
+      await until("document.querySelector('" + part("ai") + " [role=status]')?.innerText.includes('生成中')");
       await run("readThread", 1);
       await until(frame + "?.dataset.mailSelectionSource === 'message-1'");
       assert.ok(!await read(visible("ai")));
@@ -199,7 +230,6 @@ for (const engine of availableEngines()) {
 
       await until("!!" + frameDoc + "?.body?.textContent.trim()");
       assert.equal(await select(true), "请查看下周的项目安排。");
-      await until(visible("toolbar"));
       await clickAt("document.querySelector('[data-reader-translate]')");
       await until(visible("translate"));
       assert.deepEqual(await read("qa.requests().translationRequests.at(-1).segments"), ["请查看下周的项目安排。"]);
@@ -213,8 +243,8 @@ for (const engine of availableEngines()) {
       await run("readThread", 0);
       await until("document.documentElement.classList.contains('dark') && !!" + frameDoc + "?.getElementById('passage')");
       await select();
-      await until(visible("toolbar"));
-      await click(part("toolbar") + " button", "翻译");
+      await openMenu();
+      await click(part("menu") + " button", "翻译");
       await until(result("请在周五前确认交付日期。"));
       await checkPlacement("compact-dark-translation");
       await screenshot("04-selection-compact-dark");
@@ -224,16 +254,42 @@ for (const engine of availableEngines()) {
 
       await run("disableAi");
       await select();
-      await until(visible("toolbar"));
-      await click(part("toolbar") + " button", "问 AI");
+      await openMenu();
+      await click(part("menu") + " button", "问 AI");
       await until("document.querySelector('" + part("ai") + "')?.innerText.includes('配置 AI')");
-      assert.equal(await read("qa.requests().aiRequests.length"), 3);
+      assert.equal(await read("qa.requests().aiRequests.length"), 4);
       await close();
       await clear();
       await until("!document.querySelector('" + overlay + "')");
       await read("document.querySelector('[data-reader-translate]').focus(); void 0");
       await keyboard("t");
       await until("qa.requests().translationRequests.some(req => req.messageId === 'message-0' && req.segments.some(segment => segment.includes('Our warehouse team')))");
+
+      await t.test("send undo follows the saved deadline and reopens the exact draft", async () => {
+        const notice = "[data-sonner-toast]";
+        const canUndo = "!![...document.querySelectorAll('" + notice + " button')].find(button => button.textContent === '撤销发送')";
+        await run("queued", "draft:instant", 0);
+        assert.equal(await read(canUndo), false);
+        await run("queued", "draft:expired", 1400);
+        await until("document.body.innerText.includes('邮件将在 2 秒后发出')");
+        await until("document.body.innerText.includes('邮件将在 1 秒后发出')");
+        await until("!(" + canUndo + ")");
+        await run("queued", "draft:undo", 3000);
+        await until(canUndo);
+        await click(notice + " button", "撤销发送");
+        await until("qa.undoResults().reopenedDrafts.length === 1");
+        const { cancellations, reopenedDrafts } = await read("qa.undoResults()");
+        assert.deepEqual(cancellations, ["draft:undo"]);
+        assert.equal(reopenedDrafts[0].draftId, "draft:undo");
+        assert.deepEqual(reopenedDrafts[0].to, ["maya@example.test"]);
+        await until("document.body.innerText.includes('已撤销发送，返回草稿编辑')");
+        await run("clearToasts");
+        await run("queued", "draft:claimed", 3000);
+        await until(canUndo);
+        await click(notice + " button", "撤销发送");
+        await until("document.body.innerText.includes('邮件已进入投递流程')");
+        assert.equal(await read("qa.undoResults().reopenedDrafts.length"), 1);
+      });
       assert.deepEqual(page.getApplicationErrors?.() ?? [], []);
     } finally {
       await browser.close();

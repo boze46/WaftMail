@@ -91,6 +91,13 @@ jobs:
         run: |
           pnpm tauri build --debug --target aarch64-apple-darwin --bundles app,dmg --ci --no-sign -- --locked
           bash .github/scripts/verify-macos-installer.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg --ci-install
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS' && (success() || failure())
+        with:
+          name: macos-arm64-appearance
+          path: ${{ runner.temp }}/waft-macos-appearance/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Test the Linux system credential store
         if: runner.os == 'Linux'
         shell: bash
