@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
 import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
+import { applyWindowsAppearance } from "@/lib/windowsAppearance";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { Account, AppSettings, Folder, MailTodo, ThreadDetail } from "@/types/mail";
 import { open as openComposer, paste, pasteImage, stagedImages } from "./mail-interactions";
@@ -90,6 +91,10 @@ export function deliverBackgroundTodos() {
 }
 
 export function mount() {
+  applyWindowsAppearance(document.documentElement, navigator.platform);
+  if (/^Linux/i.test(navigator.platform)) {
+    document.documentElement.dataset.windowPlatform = "linux";
+  }
   const storage = new Map([["waftmail.firstRun.intro", "1"], ["waftmail.firstRun.tour", "1"]]);
   Object.defineProperty(window, "localStorage", { configurable: true, value: {
     getItem: (key: string) => storage.get(key) ?? null,
