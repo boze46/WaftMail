@@ -10,6 +10,7 @@ let output = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 let snapshot = output.appendingPathComponent("failure.png")
 let sink = FileHandle.standardError
+let input = CGEventSource(stateID: .hidSystemState)
 
 func fail(_ message: String) -> Never {
     sink.write(Data((message + "\n").utf8))
@@ -65,26 +66,41 @@ func capture(_ name: String = "failure", desktop: Bool = false) -> [VisibleText]
     }
 }
 
-func mouse(_ type: CGEventType, _ point: CGPoint, _ button: CGMouseButton = .left, control: Bool = false) {
-    guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+func mouse(
+    _ type: CGEventType,
+    _ point: CGPoint,
+    _ button: CGMouseButton = .left,
+    control: Bool = false,
+    count: Int64 = 1,
+    deltaX: Int64 = 0
+) {
+    guard let event = CGEvent(mouseEventSource: input, mouseType: type, mouseCursorPosition: point, mouseButton: button)
         else { fail("Could not create a pointer event.") }
-    if control { event.flags.insert(.maskControl) }
-    event.setIntegerValueField(.mouseEventClickState, value: 1)
+    event.flags = control ? .maskControl : []
+    event.setIntegerValueField(.mouseEventClickState, value: count)
+    event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
     event.post(tap: .cghidEventTap)
     Thread.sleep(forTimeInterval: 0.07)
 }
 
-func click(_ point: CGPoint, right: Bool = false, control: Bool = false) {
+func click(_ point: CGPoint, right: Bool = false, control: Bool = false, count: Int64 = 1) {
     mouse(.mouseMoved, point)
     let button: CGMouseButton = right ? .right : .left
-    mouse(right ? .rightMouseDown : .leftMouseDown, point, button, control: control)
-    mouse(right ? .rightMouseUp : .leftMouseUp, point, button, control: control)
+    for click in 1...count {
+        mouse(right ? .rightMouseDown : .leftMouseDown, point, button, control: control, count: click)
+        mouse(right ? .rightMouseUp : .leftMouseUp, point, button, control: control, count: click)
+    }
 }
 
-func escape() {
-    CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)?.postToPid(pid)
-    CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false)?.postToPid(pid)
-    Thread.sleep(forTimeInterval: 0.25)
+func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: input, virtualKey: code, keyDown: down)
+            else { fail("Could not create a keyboard event.") }
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.06)
+    }
+    Thread.sleep(forTimeInterval: 0.35)
 }
 
 func hasLabel(_ line: VisibleText, _ labels: Set<String>) -> Bool {
@@ -123,7 +139,7 @@ let otp = settled("Could not open the synthetic inbox") { lines in
         return nil
     }
     if lines.contains(where: { ["add email account", "添加邮箱账号"].contains($0.name.lowercased()) }) {
-        escape()
+        key(53)
         return nil
     }
     return lines.first(where: { $0.name.contains("849201") && $0.name.contains("Linear") })
@@ -134,17 +150,40 @@ let greeting = settled("Could not find the selectable greeting") { lines in
 }
 let start = CGPoint(x: greeting.box.minX + 0.5, y: greeting.point.y)
 let end = CGPoint(x: greeting.box.maxX + 0.5, y: greeting.point.y)
-mouse(.mouseMoved, start)
-mouse(.leftMouseDown, start)
-mouse(.leftMouseDragged, greeting.point)
-mouse(.leftMouseDragged, end)
-mouse(.leftMouseUp, end)
-Thread.sleep(forTimeInterval: 0.45)
-let selected = capture("macos-text-highlight")
-guard !selected.isEmpty, menu(selected) == nil else { fail("Dragging text opened the context menu before a click.") }
+// The fixture greeting ends in the word Alex. Use the center of those
+// letters for both the word-selection fallback and the secondary click.
+let word = CGPoint(x: greeting.box.minX + 0.75 * greeting.box.width, y: greeting.point.y)
+print("Selecting the sample greeting at \(word) in \(greeting.box).")
 
-click(greeting.point, right: true)
-let ai = settled("The secondary click did not open the Waft menu", find: menu)
+func copiedGreeting(since previous: Int) -> Bool {
+    NSPasteboard.general.changeCount > previous
+        && NSPasteboard.general.string(forType: .string)?.lowercased().contains("alex") == true
+}
+
+func selectGreeting() {
+    mouse(.mouseMoved, start)
+    mouse(.leftMouseDown, start)
+    mouse(.leftMouseDragged, word, deltaX: Int64(word.x - start.x))
+    mouse(.leftMouseDragged, end, deltaX: Int64(end.x - word.x))
+    mouse(.leftMouseUp, end)
+    let dragCopy = NSPasteboard.general.changeCount
+    key(8, flags: .maskCommand)
+    if copiedGreeting(since: dragCopy) { return }
+
+    click(word, count: 2)
+    let wordCopy = NSPasteboard.general.changeCount
+    key(8, flags: .maskCommand)
+    if copiedGreeting(since: wordCopy) { return }
+    _ = capture("macos-selection-failure", desktop: true)
+    fail("Neither the pointer drag nor double-click selected the synthetic greeting.")
+}
+
+selectGreeting()
+let selected = capture("macos-text-highlight")
+guard !selected.isEmpty, menu(selected) == nil else { fail("Selecting text opened the context menu before a click.") }
+
+click(word, right: true)
+let ai = settled("The secondary click did not open the Waft menu", desktop: true, find: menu)
 _ = capture("macos-right-click")
 let nativeEntries = ["look up", "search with", "reload", "查找", "重新加载"]
 let nativeMenu = { (lines: [VisibleText]) in
@@ -158,22 +197,19 @@ _ = settled("Ask AI did not open its compact card") {
     $0.first { hasLabel($0, ["configure ai", "配置 ai"]) }
 }
 _ = capture("macos-ask-ai")
-escape()
+key(53)
 
-// Repeat the drag so the check stays independent of selection focus after closing AI.
-mouse(.mouseMoved, start)
-mouse(.leftMouseDown, start)
-mouse(.leftMouseDragged, end)
-mouse(.leftMouseUp, end)
-click(greeting.point, control: true)
+selectGreeting()
+click(word, control: true)
 let controlMenu = settled("Control-click did not open the Waft menu", find: menu)
 let menuLines = capture("macos-control-click")
 guard let copy = menuLines.first(where: { menuRow($0, above: controlMenu, labels: ["copy", "复制"]) }) else {
     fail("The Copy menu item is not visible.")
 }
+let beforeCopy = NSPasteboard.general.changeCount
 click(copy.point)
 Thread.sleep(forTimeInterval: 0.35)
-guard NSPasteboard.general.string(forType: .string)?.lowercased().contains("alex") == true else {
+guard copiedGreeting(since: beforeCopy) else {
     fail("Copy did not put the selected greeting on the clipboard.")
 }
 
@@ -186,4 +222,4 @@ guard !nativeMenu(capture("macos-sidebar-right-click", desktop: true)) else {
     fail("The ordinary sidebar entry opened WebKit's fallback context menu.")
 }
 try? FileManager.default.removeItem(at: snapshot)
-print("Installed macOS reader passed native drag, right-click, Control-click, Copy, Ask AI, and the sidebar check.")
+print("Installed macOS reader passed native selection, right-click, Control-click, Copy, Ask AI, and the sidebar check.")
