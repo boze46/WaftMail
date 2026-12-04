@@ -109,6 +109,19 @@ export function MailTextActions({
     };
   }, [readerRef, translateSelectionRef]);
 
+  useEffect(() => {
+    if (view?.kind !== "menu") return;
+    const { frame, text } = view.selection;
+    // Script-disabled WebKit frames don't relay selection changes to the app.
+    // Only watch an open menu so another drag or click can dismiss it.
+    const timer = window.setInterval(() => {
+      if (viewRef.current === view && (!frame.isConnected || frame.contentDocument?.getSelection()?.toString() !== text)) {
+        show(null);
+      }
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [view]);
+
   if (!view) return null;
   const { kind, selection } = view;
   const panel = kind === "translate" || kind === "ai";
@@ -265,16 +278,18 @@ function SelectionPanel({
   }, [translating, selection, target, retry]);
 
   const resetResult = () => {
+    generation.current++;
     setResult("");
     setError("");
     setBusy(true);
+    window.clearTimeout(copiedTimer.current);
     setCopied(false);
   };
   const ask = async (request: { question: string; contextMessageId?: string }) => {
     if (!request.question || busy) return;
-    const attempt = ++generation.current;
     aiRequest.current = request;
     resetResult();
+    const attempt = generation.current;
     try {
       const response = await api.aiAskMailSelection(selection.text, request.question, request.contextMessageId);
       if (attempt === generation.current) setResult(response);

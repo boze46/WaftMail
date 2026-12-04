@@ -134,6 +134,11 @@ for (const engine of availableEngines()) {
       await openMenu();
       await checkPlacement("selection-menu");
       await screenshot("01-selection-menu");
+      await page.pointer("down", x + 5, y - 24, "left", 1);
+      await page.pointer("up", x + 5, y - 24, "left", 0);
+      await until("!(" + visible("menu") + ")");
+      await select();
+      await openMenu();
       await keyboard("End");
       assert.equal(await read("document.activeElement.innerText"), "问 AI");
       await click(part("menu") + " button", "复制");
