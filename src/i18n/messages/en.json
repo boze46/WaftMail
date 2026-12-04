@@ -1145,5 +1145,17 @@
   "近 48 小时": "Last 48 hours",
   "近 7 天": "Last 7 days",
   "配置自动提取": "Set up automatic extraction",
-  "选择一项待办查看原邮件": "Select a to-do to view its original email"
+  "选择一项待办查看原邮件": "Select a to-do to view its original email",
+  "翻译所选文字": "Translate selection",
+  "译文语言": "Translation language",
+  "选中文字操作": "Selected text actions",
+  "问 AI": "Ask AI",
+  "解释这段": "Explain this passage",
+  "提炼要点": "Summarize key points",
+  "输入问题": "Ask a question",
+  "附上邮件正文": "Include email body",
+  "复制结果": "Copy result",
+  "正在翻译…": "Translating…",
+  "请选择邮件文字并输入问题": "Select email text and enter a question",
+  "选中文字或问题太长，请缩短后重试": "The selected text or question is too long. Shorten it and try again."
 }

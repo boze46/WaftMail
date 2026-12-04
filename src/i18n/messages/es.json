@@ -1145,5 +1145,17 @@
   "近 48 小时": "Últimas 48 horas",
   "近 7 天": "Últimos 7 días",
   "配置自动提取": "Configurar la extracción automática",
-  "选择一项待办查看原邮件": "Selecciona una tarea para ver el correo original"
+  "选择一项待办查看原邮件": "Selecciona una tarea para ver el correo original",
+  "翻译所选文字": "Traducir selección",
+  "译文语言": "Idioma de traducción",
+  "选中文字操作": "Acciones del texto seleccionado",
+  "问 AI": "Preguntar a la IA",
+  "解释这段": "Explicar este fragmento",
+  "提炼要点": "Resumir puntos clave",
+  "输入问题": "Escribe una pregunta",
+  "附上邮件正文": "Incluir el cuerpo del correo",
+  "复制结果": "Copiar resultado",
+  "正在翻译…": "Traduciendo…",
+  "请选择邮件文字并输入问题": "Selecciona texto del correo y escribe una pregunta",
+  "选中文字或问题太长，请缩短后重试": "El texto seleccionado o la pregunta es demasiado largo. Acórtalo y vuelve a intentarlo."
 }

@@ -287,6 +287,8 @@ export const api = {
     invoke<AiTestResult>("test_ai_connection", { req }),
   aiGenerateReply: (req: AiReplyRequest) =>
     invoke<AiReplyResponse>("ai_generate_reply", { req }),
+  aiAskMailSelection: (text: string, question: string, contextMessageId?: string) =>
+    invoke<string>("ai_ask_mail_selection", { text, question, contextMessageId }),
   aiPolishDraft: (req: AiPolishRequest) =>
     invoke<AiPolishResponse>("ai_polish_draft", { req }),
   getTranslationConfig: () =>

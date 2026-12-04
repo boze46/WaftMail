@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
+import { checkInstalledTextSelection } from "./desktop-text-selection-fixture.mjs";
 
 const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
 const width = Number(widthArg);
@@ -247,6 +248,11 @@ try {
   assertAppearance(opened);
   assert.deepEqual(opened.schemes, [theme, theme]);
   await capture(screenshot);
+  if (theme === "light") {
+    await checkInstalledTextSelection({
+      evaluate, waitFor, capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
+    });
+  }
   if (wide) {
     await waitFor(() => evaluate(inspectWideMail), wideMailIsReadable, "Read the last column and dark text of a wide message");
     await capture(screenshot.replace(/\.png$/, "-last-column.png"));
