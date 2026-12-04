@@ -1487,6 +1487,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quoted_imap_labels_sync_incrementally_without_rebinding_old_folders() {
+        let db = Database::open_in_memory().unwrap();
+        let account = crate::perf_tests::add_account(&db, "imap-quoted-labels");
+        let old_name = r#"Team\\A\"B"#;
+        let old_id = db.upsert_folder(&account, old_name, old_name, "label", Some("#E11D48"), 10).unwrap();
+        db.finish_imap_folder(&old_id, 9, 2, &[], &[], &[]).unwrap();
+        let other = crate::perf_tests::add_account(&db, "imap-other-labels");
+        let other_id = db.upsert_folder(&other, old_name, old_name, "label", None, 10).unwrap();
+
+        for expected_stored in [1, 0] {
+            let (session, server) = folder_session(|command| match command {
+                "LIST \"\" *" => (concat!(
+                    "* LIST () NIL INBOX\r\n",
+                    "* LIST () \"\\\\\" \"Team\\\\A\\\"B\"\r\n",
+                    "* LIST () \"/\" \"A\\\\\"\r\n",
+                    "* LIST () \"/\" {3}\r\nA\\\\\r\n",
+                    "* LIST () \"/\" \"&mHl27g-\\\\\"\r\n",
+                    "* LIST () \"\\\"\" \"Team\\\"Leaf\"\r\n",
+                ).into(), "OK"),
+                r#"EXAMINE "Team\\A\"B""# => (
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] epoch\r\n* OK [UIDNEXT 2] next\r\n* OK [HIGHESTMODSEQ 5] modseq\r\n".into(),
+                    "OK",
+                ),
+                r#"EXAMINE "INBOX""# | r#"EXAMINE "A\\""# | r#"EXAMINE "A\\\\""# |
+                r#"EXAMINE "&mHl27g-\\""# | r#"EXAMINE "Team\"Leaf""# => (
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n".into(), "OK",
+                ),
+                "UID FETCH 1:* (UID FLAGS)" => ("* 1 FETCH (UID 1 FLAGS ())\r\n".into(), "OK"),
+                cmd if cmd.starts_with("UID FETCH 1 ") && cmd.contains("BODY.PEEK") => {
+                    let body = "From: Sender <sender@example.invalid>\r\nTo: self@example.invalid\r\n\
+                        Subject: Quoted folder fixture\r\nMessage-ID: <quoted@example.invalid>\r\n\r\nBody\r\n";
+                    (format!("* 1 FETCH (UID 1 FLAGS () BODY[] {{{}}}\r\n{body})\r\n", body.len()), "OK")
+                }
+                "LOGOUT" => ("* BYE finished\r\n".into(), "OK"),
+                cmd if cmd.starts_with("EXAMINE ") => (String::new(), "NO"),
+                _ => panic!("unexpected command {command}"),
+            }).await;
+
+            let stored = sync_session(
+                session, &db, &account, "self@example.invalid", Path::new(""), false,
+                || async { Err("unexpected reconnect".into()) }, |_| {},
+            ).await.expect("the server accepts each exact mailbox name");
+            assert_eq!(stored, expected_stored);
+            let commands = server.await.unwrap();
+            assert_eq!(commands.iter().filter(|cmd| cmd.contains("BODY.PEEK")).count(), expected_stored);
+        }
+
+        let folders = db.list_folders(Some(&account)).unwrap();
+        for (remote, display) in [
+            (r#"Team\A"B"#, r#"A"B"#),
+            (r"A\", r"A\"),
+            (r"A\\", r"A\\"),
+            (r"&mHl27g-\", r"项目\"),
+            (r#"Team"Leaf"#, "Leaf"),
+        ] {
+            assert!(folders.iter().any(|f| f.remote_name == remote && f.name == display), "missing {remote:?}");
+        }
+        let corrected = folders.iter().find(|f| f.remote_name == r#"Team\A"B"#).unwrap();
+        assert_ne!(corrected.id, old_id);
+        assert_eq!(db.imap_flags(&corrected.id, 21).unwrap().len(), 1);
+        assert_eq!(db.get_folder_sync_info(&account, old_name).unwrap(), (9, 2));
+        assert!(db.remote_folder(&account, &old_id).unwrap().is_none());
+        assert_eq!(db.remote_folder(&other, &other_id).unwrap().as_deref(), Some(old_name));
+    }
+
+    #[tokio::test]
     async fn imap_folder_edit_preserves_hierarchy_and_refuses_system_folders() {
         let db = Database::open_in_memory().unwrap();
         db.seed_demo_if_empty().unwrap();
