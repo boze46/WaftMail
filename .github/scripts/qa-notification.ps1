@@ -34,18 +34,18 @@ public static class WaftNotificationWindow {
     $applicationId = 'app.waftmail.desktop'
     $startEntry = Get-StartApps | Where-Object AppID -eq $applicationId
     if (!$startEntry) { throw "The installer did not register application ID $applicationId with Start." }
+    Write-Host 'Verified the installed app identity and minimized Waft window.'
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
-    [Windows.UI.Notifications.ToastTemplateType, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
     [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
-    $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
-    $text = $xml.GetElementsByTagName('text')
-    $text.Item(0).AppendChild($xml.CreateTextNode('Waft')) | Out-Null
-    $text.Item(1).AppendChild($xml.CreateTextNode('Synthetic new-mail notification')) | Out-Null
+    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null
+    $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
+    $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Waft</text><text>Synthetic new-mail notification</text></binding></visual></toast>')
     $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
     $toast.Tag = 'waft-qa-0213'
     $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($applicationId)
-    if ($notifier.Setting.ToString() -ne 'Enabled') { throw "Windows toast setting is $($notifier.Setting)." }
+    if ([string]$notifier.Setting -ne 'Enabled') { throw "Windows toast setting is $($notifier.Setting)." }
     $notifier.Show($toast)
+    Write-Host 'The Windows shell accepted the synthetic Waft toast.'
     $history = [Windows.UI.Notifications.ToastNotificationManager]::History
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
@@ -55,6 +55,9 @@ public static class WaftNotificationWindow {
     if ($record.Count -ne 1) { throw 'The synthetic Waft toast did not arrive in Windows Notification Center.' }
     if (-not [WaftNotificationWindow]::IsIconic($window)) { throw 'Displaying a toast restored the Waft window.' }
     Write-Host 'Windows Notification Center received a synthetic toast for installed Waft while its window remained minimized.'
+} catch {
+    Write-Host $_.ScriptStackTrace
+    throw
 } finally {
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id }
     $uninstaller = Join-Path $installDir 'uninstall.exe'
