@@ -63,6 +63,7 @@ import {
   translationConfigRequest,
 } from "@/lib/emailTranslator";
 import { cn } from "@/lib/cn";
+import { mailboxGroups, mailboxName } from "@/lib/mailboxOrganization";
 import type {
   Account,
   AiTestResult,
@@ -902,6 +903,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [editingAccId, setEditingAccId] = useState<string | null>(null);
   const [passwordAccId, setPasswordAccId] = useState<string | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
+  const [editAlias, setEditAlias] = useState("");
+  const [editGroup, setEditGroup] = useState("");
+  const [profileSaving, setProfileSaving] = useState(false);
   const [editSignature, setEditSignature] = useState("");
 
   // Compose signature dedicated editor state
@@ -1677,6 +1681,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                         <SettingsCard>
                           {accounts.map((acc) => {
                             const isEditing = editingAccId === acc.id;
+                            const group = settings.accountOrganization?.[acc.id]?.group;
                             return (
                               <div key={acc.id} className="px-4 py-3 space-y-2.5">
                                 <div className="flex items-center justify-between gap-2">
@@ -1687,8 +1692,9 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5">
                                         <span className="text-[13px] font-medium text-[var(--waftmail-ink)] truncate">
-                                          {acc.displayName}
+                                          {mailboxName(acc, settings.accountOrganization)}
                                         </span>
+                                        {group && <span title={group} className="max-w-[45%] truncate rounded bg-[var(--waftmail-wash)] px-1.5 py-0.5 text-[10px] text-[var(--waftmail-ink-3)]">{group}</span>}
                                         {acc.needsReauth && (
                                           <span className="rounded bg-[rgba(217,119,6,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--waftmail-amber)]">
                                             {acc.authMethod === "password"
@@ -1746,7 +1752,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                     </PressButton>
                                     <PressButton
                                       size="icon"
-                                      tooltip={uiText("编辑资料与签名")}
+                                      tooltip={uiText("编辑邮箱")}
+                                      disabled={profileSaving}
                                       onClick={() => {
                                         if (isEditing) {
                                           setEditingAccId(null);
@@ -1754,6 +1761,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                           setEditingAccId(acc.id);
                                           setEditDisplayName(acc.displayName);
                                           setEditSignature(acc.signature);
+                                          setEditAlias(settings.accountOrganization?.[acc.id]?.alias ?? "");
+                                          setEditGroup(group ?? "");
                                         }
                                       }}
                                     >
@@ -1913,6 +1922,24 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                       className="overflow-hidden"
                                     >
                                       <div className="pt-2.5 border-t border-[var(--waftmail-border-subtle)] space-y-2.5">
+                                        <div className="grid grid-cols-2 gap-2.5">
+                                          <label className="min-w-0 space-y-1 text-[11px] text-[var(--waftmail-ink-3)]">
+                                            <span>{uiText("邮箱别名")}</span>
+                                            <input value={editAlias} onChange={(event) => setEditAlias(event.target.value)}
+                                              maxLength={60} placeholder={acc.displayName || acc.email}
+                                              className="h-8 w-full rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]" />
+                                          </label>
+                                          <label className="min-w-0 space-y-1 text-[11px] text-[var(--waftmail-ink-3)]">
+                                            <span>{uiText("邮箱分组")}</span>
+                                            <input value={editGroup} onChange={(event) => setEditGroup(event.target.value)}
+                                              maxLength={40} list="waft-mailbox-groups" placeholder={uiText("不分组")}
+                                              className="h-8 w-full rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]" />
+                                          </label>
+                                          <datalist id="waft-mailbox-groups">
+                                            {mailboxGroups(accounts, settings.accountOrganization).map(([name]) =>
+                                              name ? <option key={name} value={name} /> : null)}
+                                          </datalist>
+                                        </div>
                                         <div className="space-y-1">
                                           <label className="text-[11px] text-[var(--waftmail-ink-3)]">
                                             {uiText("发件人显示名称")}
@@ -1943,25 +1970,44 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                           <PressButton
                                             size="sm"
                                             onClick={() => setEditingAccId(null)}
+                                            disabled={profileSaving}
                                           >
                                             {uiText("取消")}
                                           </PressButton>
                                           <PressButton
                                             variant="primary"
                                             size="sm"
+                                            disabled={profileSaving}
                                             onClick={async () => {
-                                              await api.updateAccountProfile(
-                                                acc.id,
-                                                editDisplayName.trim() || acc.email,
-                                                acc.color,
-                                                editSignature
-                                              );
-                                              await refreshAll();
-                                              setEditingAccId(null);
-                                              toast.success(uiText("账号资料与签名已更新"));
+                                              if (profileSaving) return;
+                                              setProfileSaving(true);
+                                              try {
+                                                if (editDisplayName !== acc.displayName || editSignature !== acc.signature) {
+                                                  await api.updateAccountProfile(acc.id, editDisplayName.trim() || acc.email, acc.color, editSignature);
+                                                  await refreshAll();
+                                                }
+                                                const organization = { alias: editAlias.trim(), group: editGroup.trim() };
+                                                const original = settings.accountOrganization?.[acc.id];
+                                                if (organization.alias !== (original?.alias ?? "") || organization.group !== (original?.group ?? "")) {
+                                                  await updateSettings((saved) => {
+                                                    const accountOrganization = { ...saved.accountOrganization };
+                                                    if (organization.alias || organization.group) accountOrganization[acc.id] = organization;
+                                                    else delete accountOrganization[acc.id];
+                                                    return { accountOrganization };
+                                                  });
+                                                  const stored = useWaftmailStore.getState().settings.accountOrganization?.[acc.id];
+                                                  if ((stored?.alias ?? "") !== organization.alias || (stored?.group ?? "") !== organization.group) return;
+                                                }
+                                                setEditingAccId(null);
+                                                toast.success(uiText("已保存"));
+                                              } catch (error) {
+                                                toast.error(uiDiagnostic(error));
+                                              } finally {
+                                                setProfileSaving(false);
+                                              }
                                             }}
                                           >
-                                            {uiText("保存资料")}
+                                            {uiText(profileSaving ? "保存中…" : "保存资料")}
                                           </PressButton>
                                         </div>
                                       </div>

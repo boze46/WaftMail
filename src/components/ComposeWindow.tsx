@@ -170,6 +170,16 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       Placeholder.configure({ placeholder: uiText("输入正文内容…（支持 {0} 发送）", SEND_SHORTCUT) }),
     ],
+    editorProps: {
+      handlePaste: (_view, event) => {
+        const clipboard = event.clipboardData;
+        if (!clipboard) return false;
+        const images = Array.from(clipboard.files).filter((file) => file.type.startsWith("image/"));
+        if (images.length === 0) return false;
+        handleAttachFiles(images);
+        return !clipboard.types.includes("text/plain") && !clipboard.types.includes("text/html");
+      },
+    },
     content: compose.htmlBody || "",
     onUpdate: () => setRevision((n) => n + 1),
   });
@@ -375,18 +385,19 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
     toast.success(mode === "replace" ? uiText("已应用 AI 优化结果") : uiText("已追加到正文末尾"));
   };
 
-  const handleAttachFile = async (files: FileList | null) => {
+  function handleAttachFiles(files: ArrayLike<File> | null) {
     if (!files) return;
     for (const file of Array.from(files)) {
+      const filename = file.name || "image." + (file.type.match(/^image\/([a-z0-9]+)$/i)?.[1] ?? "png");
       if (file.size > 20 * 1024 * 1024) {
-        toast.error(uiText("附件 {0} 超过 20 MB 限制", file.name));
+        toast.error(uiText("附件 {0} 超过 20 MB 限制", filename));
         continue;
       }
       setReadingFiles((n) => n + 1);
       void readAsBase64(file)
         .then(async (b64) => {
           const base = {
-            filename: file.name,
+            filename,
             mimeType: file.type || "application/octet-stream",
           };
           try {
@@ -405,7 +416,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
         .catch(() => toast.error(uiText("附件读取失败，请重新选择")))
         .finally(() => setReadingFiles((n) => n - 1));
     }
-  };
+  }
 
   const handleSend = async () => {
     if (submitting.current || checkingDraft.current || readingFiles) return;
@@ -896,7 +907,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
             multiple
             hidden
             onChange={(event) => {
-              void handleAttachFile(event.currentTarget.files);
+              handleAttachFiles(event.currentTarget.files);
               event.currentTarget.value = "";
             }}
           />

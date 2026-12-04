@@ -85,6 +85,7 @@ export interface Folder {
   accountId: string;
   name: string;
   remoteName: string;
+  imapPath?: string;
   role: string;
   color?: string | null;
   unreadCount: number;
@@ -314,6 +315,21 @@ export interface AppSettings {
   closeToTray: boolean;
   /** Absent until the user changes an AI reply choice; the built-in choices apply until then. */
   aiReply?: AiReplySettings | null;
+  accountOrganization?: Record<string, AccountOrganization>;
+}
+
+export interface AccountOrganization {
+  alias: string;
+  group: string;
+}
+
+export interface MailTodo {
+  id: string;
+  threadId: string;
+  sourceSubject: string;
+  title: string;
+  dueOn: string | null;
+  completed: boolean;
 }
 
 /** A quick reply (what to say) or a tone (how to say it) offered when drafting with AI. */

@@ -21,6 +21,7 @@ mod reliability_tests;
 pub mod security;
 pub mod translate;
 mod tray;
+mod todos;
 mod mail_notifications;
 #[cfg(target_os = "windows")]
 mod windows_appearance;
@@ -377,6 +378,9 @@ pub fn run() {
             commands::analyze_email_security,
             commands::verify_sender_domain,
             commands::get_ai_config,
+            todos::list_mail_todos,
+            todos::extract_mail_todos,
+            todos::update_mail_todo,
             commands::save_ai_config,
             commands::test_ai_connection,
             commands::ai_generate_reply,

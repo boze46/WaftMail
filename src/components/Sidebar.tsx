@@ -27,6 +27,7 @@ import {
   Pencil,
   Eye,
   EyeOff,
+  ListTodo,
 } from "lucide-react";
 import { SIDEBAR_WIDTH, useWaftmailSelect } from "@/store/useWaftmailStore";
 import { AccountIcon } from "@/components/ProviderIcon";
@@ -40,6 +41,7 @@ import { EASE_APPLE, SPRING_GENTLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { loadDomainIcon } from "@/lib/domainIcon";
 import { cn } from "@/lib/cn";
+import { labelRows, mailboxGroups, mailboxName, usesGmailLabels } from "@/lib/mailboxOrganization";
 import { confirmMailAction } from "@/lib/mailConfirmation";
 import type { Account, Folder } from "@/types/mail";
 import { toast } from "sonner";
@@ -77,13 +79,7 @@ const LABEL_COLORS = [
 const LABEL_MENU_ITEM =
   "flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12.5px] outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-wash)] data-[disabled]:opacity-50";
 
-function usesGmailLabels(account: Account) {
-  const host = account.serverConfig.imapHost.trim().toLowerCase().replace(/\.+$/, "");
-  return (account.provider === "gmail" && account.authMethod === "oauth") ||
-    host === "imap.gmail.com" || host === "imap.googlemail.com";
-}
-
-export function Sidebar({ updater }: { updater: DesktopUpdater }) {
+export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onOpenTodos?: () => void }) {
   useUiLanguage();
   const {
     accounts,
@@ -122,6 +118,26 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
   );
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [collapsedLabels, setCollapsedLabels] = useState<Set<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem("waftmail.collapsedLabels") ?? "[]");
+      if (Array.isArray(saved)) return new Set(saved.filter((item): item is string => typeof item === "string"));
+    } catch {
+      // Sidebar remains usable when local preferences are unavailable.
+    }
+    return new Set();
+  });
+  const toggleLabelChildren = (key: string) => {
+    const next = new Set(collapsedLabels);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setCollapsedLabels(next);
+    try {
+      localStorage.setItem("waftmail.collapsedLabels", JSON.stringify([...next]));
+    } catch {
+      // Still remember the change for this session.
+    }
+  };
   const [editingLabel, setEditingLabel] = useState<Folder | null>(null);
   const [labelName, setLabelName] = useState("");
   const [labelError, setLabelError] = useState("");
@@ -162,7 +178,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
       f.role === "label" &&
       (!activeAccountId || f.accountId === activeAccountId)
   );
-  const visibleLabels = labelFolders.filter((folder) => !folder.isHidden);
+  const visibleLabels = labelRows(labelFolders.filter((folder) => !folder.isHidden), accounts, collapsedLabels);
   const hiddenLabels = labelFolders.filter((folder) => folder.isHidden);
 
   const startRenameLabel = (folder: Folder, account: Account) => {
@@ -268,7 +284,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
           <Popover.Trigger asChild>
             <button
               type="button"
-              aria-label={sidebarCollapsed ? currentAccount?.displayName || currentAccount?.email || uiText("全部邮箱") : undefined}
+              aria-label={sidebarCollapsed ? (currentAccount ? mailboxName(currentAccount, settings.accountOrganization) : uiText("全部邮箱")) : undefined}
               className={cn(
                 "[grid-area:account] self-center w-full min-w-0 flex items-center gap-2 rounded-[8px] py-1.5 text-left transition-colors duration-120 hover:bg-[var(--waftmail-wash)] press-scale cursor-default",
                 sidebarCollapsed ? "justify-center px-0" : "px-2"
@@ -296,7 +312,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-semibold text-[var(--waftmail-ink)] leading-tight">
-                    {currentAccount ? currentAccount.displayName : uiText("全部邮箱")}
+                    {currentAccount ? mailboxName(currentAccount, settings.accountOrganization) : uiText("全部邮箱")}
                   </div>
                   <div className="truncate text-[10.5px] text-[var(--waftmail-ink-3)] leading-tight mt-0.5 tabular-nums">
                     {currentAccount
@@ -313,7 +329,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
             <Popover.Content
               align="start"
               sideOffset={6}
-              className="waftmail-popover-content z-[150] w-64 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1.5 shadow-[var(--waftmail-modal-shadow)]"
+              className="waftmail-popover-content z-[150] w-64 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1.5 shadow-[var(--waftmail-modal-shadow)]"
             >
               <button
                 type="button"
@@ -339,7 +355,10 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
 
               <div className="my-1 h-px bg-[var(--waftmail-border)]" />
 
-              {accounts.map((acc) => {
+              {mailboxGroups(accounts, settings.accountOrganization).map(([group, members]) => (
+                <div key={group}>
+                  {group && <div className="truncate px-2.5 pb-0.5 pt-2 text-[10.5px] font-semibold text-[var(--waftmail-ink-3)]" title={group}>{group}</div>}
+                  {members.map((acc) => {
                 const st = syncStatus[acc.id];
                 return (
                   <button
@@ -358,7 +377,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-[12.5px] font-medium text-[var(--waftmail-ink)]">
-                          {acc.displayName}
+                          {mailboxName(acc, settings.accountOrganization)}
                         </span>
                         {acc.needsReauth && (
                           <span className="w-1.5 h-1.5 rounded-full bg-[var(--waftmail-amber)] shrink-0" title={uiText("需要重新授权")} />
@@ -376,7 +395,9 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                     )}
                   </button>
                 );
-              })}
+                  })}
+                </div>
+              ))}
 
               <div className="my-1 h-px bg-[var(--waftmail-border)]" />
 
@@ -417,6 +438,17 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
 
           return (
             <Fragment key={item.role}>
+              {"startsGroup" in item && onOpenTodos && (
+                <button type="button" onClick={onOpenTodos}
+                  aria-label={uiText("待办")} title={sidebarCollapsed ? uiText("待办") : undefined}
+                  className={cn(
+                    "flex h-[30px] w-full items-center gap-2.5 rounded-[7px] text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
+                    sidebarCollapsed ? "justify-center" : "pl-[10px] pr-2",
+                  )}>
+                  <ListTodo className="h-[15px] w-[15px] shrink-0 text-[var(--waftmail-ink-3)]" />
+                  {!sidebarCollapsed && uiText("待办")}
+                </button>
+              )}
               {"startsGroup" in item && (
                 <div className="my-1.5 h-px bg-[var(--waftmail-border-subtle)] mx-1" />
               )}
@@ -471,13 +503,37 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
               {uiText("文件夹 / 标签")}
             </div>
             <div className="space-y-0.5">
-              {visibleLabels.map((folder) => {
+              {visibleLabels.map(({ key, label, folder, depth, hasChildren }) => {
+                const expanded = !collapsedLabels.has(key);
+                const indent = 10 + Math.min(depth, 5) * 14;
+                const chevron = expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />;
+                if (!folder) {
+                  return (
+                    <button key={key} type="button" aria-expanded={expanded} onClick={() => toggleLabelChildren(key)}
+                      style={{ paddingLeft: indent }}
+                      className="flex h-[30px] w-full items-center gap-1.5 rounded-[8px] pr-2 text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)]">
+                      {chevron}
+                      <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--waftmail-ink-3)]" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                }
                 const active = activeFolderId === folder.id;
                 const account = accounts.find((item) => item.id === folder.accountId);
                 const editable = !folder.isSystem && account &&
                   account.provider !== "demo" && !account.serverConfig.pop3;
                 return (
-                  <ContextMenu.Root key={folder.id}>
+                  <div key={key} className="relative">
+                    {hasChildren && (
+                      <button type="button" aria-expanded={expanded}
+                        aria-label={uiText(expanded ? "收起 {0}" : "展开 {0}", label)}
+                        onClick={() => toggleLabelChildren(key)}
+                        style={{ left: indent - 4 }}
+                        className="absolute top-1 z-20 grid h-[22px] w-5 place-items-center rounded text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash-strong)]">
+                        {chevron}
+                      </button>
+                    )}
+                  <ContextMenu.Root>
                     <ContextMenu.Trigger asChild>
                       <button
                         type="button"
@@ -485,6 +541,8 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                         data-drop-folder={folder.id}
                         data-drop-account={folder.accountId}
                         data-drop-name={folder.name}
+                        style={{ paddingLeft: indent + (hasChildren || depth > 0 ? 18 : 0) }}
+                        title={folder.imapPath ?? folder.name}
                         className={cn(
                           "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[8px] pl-[10px] pr-2 text-[12.5px] transition-colors duration-120 cursor-default",
                           active
@@ -507,7 +565,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                           }}
                         />
                         <span className="truncate flex-1 text-left">
-                          {folder.name}
+                          {label}
                         </span>
                         {folder.unreadCount > 0 && (
                           <AnimatedNumber
@@ -561,6 +619,7 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
+                  </div>
                 );
               })}
             </div>

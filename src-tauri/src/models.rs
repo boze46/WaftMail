@@ -189,6 +189,8 @@ pub struct Folder {
     pub account_id: String,
     pub name: String,
     pub remote_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imap_path: Option<String>,
     pub role: String, // "inbox" | "starred" | "snoozed" | "sent" | "drafts" | "archive" | "spam" | "trash" | "label"
     pub color: Option<String>,
     pub unread_count: i64,
@@ -519,6 +521,14 @@ pub struct AppSettings {
     /// on macOS) instead of quitting.
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_organization: std::collections::BTreeMap<String, AccountOrganization>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountOrganization {
+    pub alias: String,
+    pub group: String,
 }
 
 /// On by default where the app stays reachable after its window closes: the Dock on
@@ -580,6 +590,7 @@ impl Default for AppSettings {
             ai_reply: None,
             sync_window_days: None,
             close_to_tray: default_close_to_tray(),
+            account_organization: Default::default(),
         }
     }
 }

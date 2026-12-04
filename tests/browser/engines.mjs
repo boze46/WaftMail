@@ -171,6 +171,13 @@ export async function launchChromium(executable) {
       });
 
     const session = {
+      setViewport: (width, height) => send("Emulation.setDeviceMetricsOverride", {
+        width, height, deviceScaleFactor: 1, mobile: false,
+      }),
+      async screenshot() {
+        const { data } = await send("Page.captureScreenshot", { format: "png" });
+        return Buffer.from(data, "base64");
+      },
       async evaluate(expression) {
         const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true });
         if (exceptionDetails) {
