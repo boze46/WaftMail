@@ -35,6 +35,9 @@ public static class WaftNotificationWindow {
     $startEntry = Get-StartApps | Where-Object AppID -eq $applicationId
     if (!$startEntry) { throw "The installer did not register application ID $applicationId with Start." }
     Write-Host 'Verified the installed app identity and minimized Waft window.'
+    Write-Host "Waft session $($app.SessionId), QA session $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+    Get-Process explorer -ErrorAction SilentlyContinue | Select-Object Id, SessionId | Out-Host
+    Get-Service -Name WpnService,WpnUserService* -ErrorAction SilentlyContinue | Select-Object Name, Status | Out-Host
     $probe = Join-Path $PSScriptRoot 'windows-notification-probe/Cargo.toml'
     cargo run --manifest-path $probe --target-dir (Join-Path $env:RUNNER_TEMP 'waft-notification-target')
     if ($LASTEXITCODE -ne 0) { throw 'The native notification probe failed.' }
