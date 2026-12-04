@@ -781,10 +781,11 @@ fn recipient_encodings_and_download_collision() {
 async fn server(
     handler: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    provider_server(move |_, path, _, base| handler(path, base)).await
+    provider_server(Some("Bearer fixture-token"), move |_, path, _, base| handler(path, base)).await
 }
 
 async fn provider_server(
+    expected_authorization: Option<&'static str>,
     handler: impl Fn(&str, &str, &[u8], &str) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -813,9 +814,11 @@ async fn provider_server(
                 let mut command = request.split_whitespace();
                 let method = command.next().unwrap();
                 let path = command.next().unwrap();
-                assert!(request
-                    .to_lowercase()
-                    .contains("authorization: bearer fixture-token"));
+                let authorization = request.lines().skip(1).find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("authorization").then(|| value.trim())
+                });
+                assert_eq!(authorization, expected_authorization);
                 let content_length = request
                     .lines()
                     .filter_map(|line| line.split_once(':'))
@@ -848,7 +851,7 @@ async fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request() {
     db.upsert_message(mail).unwrap();
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = requests.clone();
-    let (url, provider) = provider_server(move |method, path, body, _| {
+    let (url, provider) = provider_server(Some("Bearer fixture-token"), move |method, path, body, _| {
         assert_eq!((method, path), ("POST", "/v1/chat/completions"));
         let data: Value = serde_json::from_slice(body).unwrap();
         assert_eq!(data["model"], "sample-todo-model");
@@ -887,7 +890,7 @@ async fn automatic_todos_respect_opt_in_lookback_and_retry_once_per_unscanned_ma
 
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = requests.clone();
-    let (url, provider) = provider_server(move |method, path, body, _| {
+    let (url, provider) = provider_server(None, move |method, path, body, _| {
         assert_eq!((method, path), ("POST", "/v1/chat/completions"));
         let data: Value = serde_json::from_slice(body).unwrap();
         let input: Value = serde_json::from_str(data["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -927,7 +930,7 @@ async fn automatic_todos_respect_opt_in_lookback_and_retry_once_per_unscanned_ma
 async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail() {
     let listed = Arc::new(Mutex::new(Some("Parent/Old".to_owned())));
     let remote = listed.clone();
-    let (base, task) = provider_server(move |method, path, body, _| match (method, path) {
+    let (base, task) = provider_server(Some("Bearer fixture-token"), move |method, path, body, _| match (method, path) {
         ("GET", "/labels") => {
             let labels = remote.lock().unwrap().iter().map(|name| json!({
                 "id": "Label_child", "type": "user", "name": name,
@@ -983,7 +986,7 @@ async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail(
 
 #[tokio::test]
 async fn graph_folder_edits_check_the_server_ids_of_system_folders() {
-    let (base, task) = provider_server(|method, path, body, _| match (method, path) {
+    let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| match (method, path) {
         ("GET", "/me/mailFolders/outbox?$select=id") => (200, json!({"id":"protected"})),
         ("GET", path) if path.ends_with("?$select=id") => (404, json!({})),
         ("PATCH", "/me/mailFolders/custom") => {
