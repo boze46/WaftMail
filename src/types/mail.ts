@@ -316,6 +316,8 @@ export interface AppSettings {
   /** Absent until the user changes an AI reply choice; the built-in choices apply until then. */
   aiReply?: AiReplySettings | null;
   accountOrganization?: Record<string, AccountOrganization>;
+  autoExtractTodos: boolean;
+  todoScanHours: number;
 }
 
 export interface AccountOrganization {
@@ -325,6 +327,7 @@ export interface AccountOrganization {
 
 export interface MailTodo {
   id: string;
+  messageId: string;
   threadId: string;
   sourceSubject: string;
   title: string;

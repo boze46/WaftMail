@@ -100,7 +100,7 @@ export function useHotkeys(paused = false) {
       // Selection keys only while the list is on screen: in the narrow layout an open
       // thread covers it, and an unseen selection would turn E or ⌫ into a surprise.
       const inList =
-        state.viewMode !== "flow" &&
+        state.viewMode === "inbox" &&
         topFocus !== "flow" &&
         !(state.viewportWidth < NARROW_BREAKPOINT && state.selectedThreadId !== null);
 
@@ -136,6 +136,9 @@ export function useHotkeys(paused = false) {
         state.openCompose();
         return;
       }
+
+      // The middle pane is a to-do list here. Email shortcuts must not act on its hidden inbox list.
+      if (state.viewMode === "todos") return;
 
       // Flow mode shortcuts (isolated strictly to current flow item)
       if (state.viewMode === "flow" || topFocus === "flow") {

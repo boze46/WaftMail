@@ -294,6 +294,7 @@ pub fn run() {
             }
 
             tauri::async_runtime::spawn(mail::sync::background_sync(app.handle().clone(), db.clone()));
+            tauri::async_runtime::spawn(todos::background_scan(app.handle().clone(), db.clone()));
             // Mail that arrived while the decision model was off or unreachable is caught up
             // on shortly after launch.
             let (decision_app, decision_db) = (app.handle().clone(), db.clone());

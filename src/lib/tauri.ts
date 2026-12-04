@@ -273,12 +273,14 @@ export const api = {
   getTriageCounts: (accountId: string | null) =>
     invoke<TriageCounts>("get_triage_counts", { accountId }),
   getAiConfig: () => invoke<AiConfig>("get_ai_config"),
-  listMailTodos: (accountId: string | null, messageId: string | null) =>
-    invoke<MailTodo[]>("list_mail_todos", { accountId, messageId }),
-  extractMailTodos: (accountId: string | null, messageId: string | null) =>
+  listMailTodos: (accountId: string | null) =>
+    invoke<MailTodo[]>("list_mail_todos", { accountId }),
+  extractMailTodos: (accountId: string, messageId: string) =>
     invoke<{ scanned: number; added: number }>("extract_mail_todos", { accountId, messageId }),
   updateMailTodo: (id: string, completed: boolean | null) =>
     invoke<void>("update_mail_todo", { id, completed }),
+  onMailTodosChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("waftmail://todos-changed", cb),
   saveAiConfig: (req: SaveAiConfigRequest) =>
     invoke<AiConfig>("save_ai_config", { req }),
   testAiConnection: (req: SaveAiConfigRequest) =>

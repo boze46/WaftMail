@@ -1,4 +1,5 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
@@ -47,6 +48,16 @@ const letters = subjects.map((subject, index): ThreadDetail => {
     }],
   };
 });
+letters[0].messages.push({
+  ...letters[0].messages[0],
+  id: "message-0-follow-up",
+  subject: "交付安排补充",
+  date: letters[0].messages[0].date + 60_000,
+  snippet: "补充了交付地点，请查看项目群通知。",
+  htmlBody: "<p>补充了交付地点，请查看项目群通知。</p>",
+  textBody: "补充了交付地点，请查看项目群通知。",
+});
+letters[0].summary.messageCount = 2;
 
 let root: Root | undefined;
 let settings: AppSettings = {
@@ -57,8 +68,26 @@ let settings: AppSettings = {
   },
 };
 let todos: MailTodo[] = [];
-const requests: { accountId: string | null; messageId: string | null }[] = [];
+const requests: { accountId?: string; messageId?: string }[] = [];
 const profileUpdates: unknown[] = [];
+
+function addTodos(items: MailTodo[]) {
+  const additions = items.filter((row) => !todos.some((saved) => saved.id === row.id));
+  todos = [...todos, ...additions];
+  if (additions.length > 0) void emit("waftmail://todos-changed");
+  return additions.length;
+}
+
+function sampleTodo(index: number): MailTodo {
+  return {
+    id: "todo-" + index, messageId: "message-" + index, threadId: "thread-" + index, sourceSubject: subjects[index],
+    title: actions[index], dueOn: index ? null : "2026-12-10", completed: false,
+  };
+}
+
+export function deliverBackgroundTodos() {
+  if (settings.autoExtractTodos) addTodos(actions.map((_, index) => sampleTodo(index)));
+}
 
 export function mount() {
   const storage = new Map([["waftmail.firstRun.intro", "1"], ["waftmail.firstRun.tour", "1"]]);
@@ -84,23 +113,15 @@ export function mount() {
       case "get_thread_detail": return letters.find((letter) => letter.summary.id === args.threadId) ?? null;
       case "get_ai_config": return { enabled: true, hasApiKey: true, providerPreset: "custom", baseUrl: "https://ai.example.test", model: "sample" };
       case "list_mail_todos":
-        return (!args.accountId || args.accountId === work.id) ? todos.filter((todo) =>
-          !args.messageId || letters.find((letter) => letter.summary.id === todo.threadId)?.messages[0].id === args.messageId
-        ) : [];
+        return (!args.accountId || args.accountId === work.id) ? todos : [];
       case "extract_mail_todos": {
-        requests.push({ accountId: args.accountId ?? null, messageId: args.messageId ?? null });
-        const newest = actions.flatMap((title, index): MailTodo[] => {
-          if (args.messageId && args.messageId !== letters[index].messages[0].id) return [];
-          return [{ id: "todo-" + index, threadId: "thread-" + index, sourceSubject: subjects[index],
-            title, dueOn: index ? null : "2026-12-10", completed: false }];
-        });
-        const additions = newest.filter((row) => !todos.some((saved) => saved.id === row.id));
-        todos = [...todos, ...additions];
-        return { scanned: args.messageId ? 1 : 3, added: additions.length };
+        requests.push({ accountId: args.accountId, messageId: args.messageId });
+        return { scanned: 1, added: 0 };
       }
       case "update_mail_todo":
         todos = args.completed == null ? todos.filter((row) => row.id !== args.id) :
           todos.map((row) => row.id === args.id ? { ...row, completed: Boolean(args.completed) } : row);
+        void emit("waftmail://todos-changed");
         return null;
       case "update_account_profile": profileUpdates.push(args); return null;
       default: return null;
@@ -125,10 +146,41 @@ export function edit(label: string, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function settingsControl<T extends HTMLElement>(label: string) {
+  const target = [...document.querySelectorAll("label")].find((item) => item.textContent?.trim() === label);
+  const control = target?.control;
+  if (!control) throw new Error("Missing settings control " + label);
+  return control as unknown as T;
+}
+
+export function choose(label: string, value: string) {
+  const select = settingsControl<HTMLSelectElement>(label);
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+export function toggle(label: string) {
+  const button = settingsControl<HTMLButtonElement>(label);
+  button.focus();
+  button.click();
+}
+
+export function clickTodo(title: string) {
+  const label = [...document.querySelectorAll("[data-mail-todos] li button > span")].find((item) => item.textContent === title);
+  if (!label) throw new Error("Missing task " + title);
+  const button = label.closest("button");
+  button?.focus();
+  button?.click();
+}
+
 export const openAccounts = () => useWaftmailStore.getState().setSettingsOpen(true, "accounts");
 export const darkMode = () => useWaftmailStore.getState().updateSettings({ theme: "dark" });
 export const clearToasts = () => toast.dismiss();
-export const state = () => ({ requests, profileUpdates, settings, selected: useWaftmailStore.getState().selectedThreadId });
+export const state = () => ({
+  requests, profileUpdates, settings,
+  selected: useWaftmailStore.getState().selectedThreadId,
+  todo: useWaftmailStore.getState().todoSelection,
+});
 
 export function compose() {
   root?.unmount();
