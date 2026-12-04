@@ -7,7 +7,7 @@ db="$XDG_DATA_HOME/app.waftmail.desktop/waftmail.sqlite"
 test ! -e "$db"
 sudo apt-get update -q
 sudo apt-get install -y xvfb xauth xdotool
-for version in 0.2.12 0.2.13; do
+for version in 0.2.13 0.2.14; do
     deb="$qa_dir/Waft_${version}_amd64.deb"
     curl -fsSL --retry 3 "https://github.com/peng2132/WaftMail/releases/download/v$version/Waft_${version}_amd64.deb" -o "$deb"
     package=$(dpkg-deb -f "$deb" Package)
@@ -15,12 +15,10 @@ for version in 0.2.12 0.2.13; do
     test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
     binary=$(dpkg -L "$package" | awk '/^\/usr\/bin\/[^/]+$/ {print; exit}')
     test -x "$binary"
-    if [[ "$version" == 0.2.12 ]]; then
+    if [[ "$version" == 0.2.13 ]]; then
         mode=before
-        schema=10
     else
         mode=after
-        schema=11
     fi
     GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a dbus-run-session -- bash -euo pipefail -c '
         "$1" >"$4" 2>&1 &
@@ -48,6 +46,6 @@ raise SystemExit(schema != int(sys.argv[2]) or messages < 6)
         echo "Waft did not open its window with database schema $5" >&2
         cat "$4"
         exit 1
-    ' waft-upgrade "$binary" "$db" "$mode" "$qa_dir/$version.log" "$schema"
+    ' waft-upgrade "$binary" "$db" "$mode" "$qa_dir/$version.log" 11
 done
 echo 'Both public DEBs launched and the same synthetic mailbox, draft and cached bodies survived.'

@@ -1,8 +1,8 @@
-name: WaftMail v0.2.13 upgrade QA
+name: WaftMail v0.2.14 upgrade QA
 
 on:
   push:
-    branches: [peng/waftmail-v0.2.13-upgrade-qa]
+    branches: [peng/waftmail-v0.2.14-upgrade-qa]
 
 permissions:
   contents: read
