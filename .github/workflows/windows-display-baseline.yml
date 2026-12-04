@@ -1,0 +1,48 @@
+name: WaftMail v0.2.14 Windows display baseline
+
+on:
+  push:
+    branches: [peng/windows-display-baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Download the exact published installer
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'Waft_0.2.14_x64-setup.exe'
+          curl.exe --fail --silent --show-error --location --retry 3 'https://github.com/peng2132/WaftMail/releases/download/v0.2.14/Waft_0.2.14_x64-setup.exe' -o $path
+          if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne 'c1b041537d31c06a88e3e02da8169f93db20f585aade0b6673eb7c0dd0939ba1') { throw 'The public installer did not match the baseline digest.' }
+      - name: Measure the published Windows icon artwork
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'Waft_0.2.14_x64-setup.exe'
+          $extract = Join-Path $env:RUNNER_TEMP 'waft-extracted'
+          $visual = Join-Path $env:RUNNER_TEMP 'waft-windows-display-baseline'
+          New-Item -ItemType Directory -Force -Path $visual | Out-Null
+          7z x -y "-o$extract" $path Waft.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract baseline Waft.exe.' }
+          ./.github/scripts/check-windows-icons.ps1 -Installer $path -Executable (Join-Path $extract 'Waft.exe') -VisualDirectory $visual
+      - name: Reproduce empty-inbox movement in the installed app
+        shell: pwsh
+        run: ./.github/scripts/smoke-windows-installer.ps1 -BundleDirectory $env:RUNNER_TEMP -VisualDirectory (Join-Path $env:RUNNER_TEMP 'waft-windows-display-baseline')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-display-baseline
+          path: ${{ runner.temp }}/waft-windows-display-baseline/*.png
+          if-no-files-found: ignore
+          retention-days: 3
