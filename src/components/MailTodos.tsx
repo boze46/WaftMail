@@ -95,7 +95,7 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
             <ListTodo className="h-[18px] w-[18px] text-[var(--waftmail-accent)]" />
             {uiText("待办")}
           </h2>
-          <p className="mt-1 truncate text-xs text-[var(--waftmail-ink-3)]" title={message?.subject ?? scope}>{message?.subject ?? scope}</p>
+          <p className="mt-1 truncate text-xs text-[var(--waftmail-ink-2)]" title={message?.subject ?? scope}>{message?.subject ?? scope}</p>
         </div>
         <PressButton size="icon" tooltip={uiText("关闭")} onClick={onClose}>
           <X className="h-4 w-4" />
@@ -109,7 +109,7 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
               className={cn("rounded-md px-2.5 py-1 text-xs font-medium",
                 completed === value
                   ? "bg-[var(--waftmail-surface-elevated)] text-[var(--waftmail-ink)] shadow-sm"
-                  : "text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)]")}>
+                  : "text-[var(--waftmail-ink-2)] hover:text-[var(--waftmail-ink)]")}>
               {value ? uiText("已完成") : uiText("待处理")}
             </button>
           ))}
@@ -128,7 +128,7 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
           </PressButton>
         )}
       </div>
-      <p className="px-5 pt-2 text-[11px] leading-relaxed text-[var(--waftmail-ink-3)]">
+      <p className="px-5 pt-2 text-xs leading-relaxed text-[var(--waftmail-ink-2)]">
         {uiText("提取时，邮件主题和正文片段会发送给你配置的 AI 服务。")}
       </p>
       {feedback && <p role="status" className="px-5 pt-2 text-xs text-[var(--waftmail-ink-2)]">{feedback}</p>}
@@ -148,7 +148,7 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
                 </button>
                 <div className="min-w-0 flex-1">
                   <div className={cn("break-words text-[13px] font-medium", todo.completed && "text-[var(--waftmail-ink-3)] line-through")}>{todo.title}</div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--waftmail-ink-3)]">
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--waftmail-ink-2)]">
                     <button type="button" onClick={() => openSource(todo.threadId)}
                       title={todo.sourceSubject} className="flex min-w-0 max-w-full items-center gap-1 hover:text-[var(--waftmail-accent-text)]">
                       <Mail className="h-3.5 w-3.5 shrink-0" />
@@ -172,7 +172,12 @@ export function MailTodos({ selection, onClose }: { selection: TodoSelection; on
         ) : (
           <div className="flex min-h-[152px] flex-col items-center justify-center gap-2 text-sm text-[var(--waftmail-ink-3)]">
             <ListTodo className="h-6 w-6" />
-            {todos === null && !error ? uiText("正在加载…") : completed ? uiText("还没有已完成的待办") : uiText("暂无待办")}
+            {todos === null && error ? (
+              <PressButton variant="subtle" onClick={() => {
+                setError("");
+                void refresh().catch((reason) => setError(uiDiagnostic(reason)));
+              }}>{uiText("重试")}</PressButton>
+            ) : todos === null ? uiText("正在加载…") : completed ? uiText("还没有已完成的待办") : uiText("暂无待办")}
           </div>
         )}
       </div>

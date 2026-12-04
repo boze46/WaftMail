@@ -542,7 +542,7 @@ export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onO
                         data-drop-account={folder.accountId}
                         data-drop-name={folder.name}
                         style={{ paddingLeft: indent + (hasChildren || depth > 0 ? 18 : 0) }}
-                        title={folder.imapPath ?? folder.name}
+                        title={depth > 0 || hasChildren ? folder.imapPath ?? folder.name : undefined}
                         className={cn(
                           "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[8px] pl-[10px] pr-2 text-[12.5px] transition-colors duration-120 cursor-default",
                           active

@@ -1,6 +1,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
@@ -126,6 +127,7 @@ export function edit(label: string, value: string) {
 
 export const openAccounts = () => useWaftmailStore.getState().setSettingsOpen(true, "accounts");
 export const darkMode = () => useWaftmailStore.getState().updateSettings({ theme: "dark" });
+export const clearToasts = () => toast.dismiss();
 export const state = () => ({ requests, profileUpdates, settings, selected: useWaftmailStore.getState().selectedThreadId });
 
 export function compose() {

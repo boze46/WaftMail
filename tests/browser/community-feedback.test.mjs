@@ -57,6 +57,7 @@ test("community feedback in the full desktop UI", async (t) => {
     await run("click", "保存资料");
     await until("community.state().settings.accountOrganization.work.alias === '项目邮箱' && !document.body.innerText.includes('保存资料')");
     assert.deepEqual(await read("community.state().profileUpdates"), []);
+    await run("clearToasts");
     await run("click", "关闭设置");
     await until("!document.querySelector('[role=dialog]')");
 
