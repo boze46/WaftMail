@@ -35,6 +35,7 @@ export type SettingsTab =
   | "accounts"
   | "reading"
   | "compose"
+  | "contacts"
   | "ai"
   | "translation"
   | "shortcuts"
@@ -191,12 +192,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   blockRemoteImages: true,
   blockTrackers: true,
   darkenMessages: true,
-  sendDelaySeconds: 5,
+  sendDelaySeconds: 0,
   markReadOnOpen: true,
   archiveAfterReply: false,
   confirmBeforeTrash: false,
   textZoom: 1.0,
   syncWindowDays: null,
+  newMailNotifications: true,
   // As on the Rust side: off on Linux, where not every desktop shows tray icons.
   closeToTray: typeof navigator === "undefined" || !/^Linux/i.test(navigator.platform),
 };
@@ -415,9 +417,9 @@ function prefetchNeighbours(threads: ThreadSummary[], threadId: string, spam: bo
   }, 160);
 }
 
-// A thread opened from search may live outside the current folder; keep it open across
-// refreshes instead of jumping back to the first row of the list.
-let detachedSelection: string | null = null;
+// Keep search results open across refreshes. An unread letter that just became read
+// stays open only in the list scope where the user selected it.
+let detachedSelection: { id: string; scope?: number } | null = null;
 
 function threadListQuery(state: WaftmailState) {
   return {
@@ -513,7 +515,7 @@ async function refreshOpenThread(id: string, spam: boolean) {
   if (request !== detailVersion || id !== state.selectedThreadId) return;
   if (!detail) {
     detailCache.delete(detailKey(id, spam));
-    if (id === detachedSelection) {
+    if (id === detachedSelection?.id) {
       // The detached thread is gone for good; fall back to the list.
       detachedSelection = null;
       useWaftmailStore.setState({ selectedThreadId: null, activeDetail: null });
@@ -766,7 +768,8 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const keepSelected =
       selected !== null &&
       (threads.some((t) => t.id === selected) ||
-        selected === detachedSelection);
+        (selected === detachedSelection?.id &&
+          (detachedSelection.scope === undefined || detachedSelection.scope === scope)));
     const id = keepSelected
       ? selected
       : get().viewportWidth < NARROW_BREAKPOINT
@@ -800,7 +803,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const current = get().activeDetail;
     detachedSelection =
       threadId && !get().threads.some((t) => t.id === threadId)
-        ? threadId
+        ? { id: threadId }
         : null;
     set({
       selectedThreadId: threadId,
@@ -830,6 +833,9 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     prefetchNeighbours(get().threads, threadId, spam);
 
     if (detail?.summary.isUnread && get().settings.markReadOnOpen) {
+      if (get().onlyUnread && detachedSelection?.id !== threadId) {
+        detachedSelection = { id: threadId, scope: listScopeVersion };
+      }
       // Clear the unread dot right away; the write and the count refresh follow.
       set((s) => ({
         threads: s.threads.map((t) =>

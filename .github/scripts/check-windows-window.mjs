@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
+import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
 
 const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
 const width = Number(widthArg);
@@ -241,6 +242,11 @@ try {
   if (database) {
     await checkInstalledLabels({
       evaluate, waitFor, database, reload: () => send("Page.reload"),
+      capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
+    });
+  }
+  if (width === 740 && language === "zh-CN") {
+    await checkInstalledContacts({ evaluate, waitFor,
       capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
     });
   }

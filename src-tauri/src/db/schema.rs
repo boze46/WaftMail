@@ -369,7 +369,22 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     upgrade_to_v8(conn)?;
     upgrade_to_v9(conn)?;
     upgrade_to_v10(conn)?;
+    upgrade_to_v11(conn)?;
     revalidate_cached_otp(conn)
+}
+
+fn upgrade_to_v11(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= 11 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS address_book (
+             email TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL
+         ) WITHOUT ROWID;
+         PRAGMA user_version=11;",
+    )?;
+    tx.commit()
 }
 
 fn upgrade_to_v10(conn: &Connection) -> rusqlite::Result<()> {

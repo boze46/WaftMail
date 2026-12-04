@@ -1,4 +1,6 @@
 pub mod schema;
+mod contacts;
+pub(crate) use contacts::ContactImportSummary;
 mod folders;
 pub mod seed;
 pub mod triage;
@@ -8,7 +10,7 @@ mod agent;
 
 use crate::credentials::{load_ai_api_key, load_translation_api_key, local_ai};
 use crate::models::{
-    Account, AiConfig, AppSettings, AttachmentInfo, AuthMethod, ComposeRequest, ContactSuggestion,
+    Account, AiConfig, AppSettings, AttachmentInfo, AuthMethod, ComposeRequest,
     Folder, FolderReadResult, MessageBody, MessageDetail, Participant, PendingOp, ProviderKind, SearchRequest, SearchResultItem,
     SecurityAnalysis, SendOutcome, SendResponse, ServerConfig, ThreadCursor, ThreadDetail,
     ThreadMutationRequest, ThreadSummary, TranslationConfig,
@@ -158,6 +160,12 @@ pub struct Database {
     quick: Arc<Mutex<Connection>>,
     // Only the clone used by one sync records its committed changes.
     sync_changes: Option<Arc<Mutex<SyncDataChange>>>,
+    new_inbox: Option<Arc<NewInbox>>,
+}
+
+struct NewInbox {
+    since: i64,
+    count: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -198,6 +206,7 @@ impl Database {
             read: Arc::new(Mutex::new(read)),
             quick: Arc::new(Mutex::new(quick)),
             sync_changes: None,
+            new_inbox: None,
         })
     }
 
@@ -210,6 +219,7 @@ impl Database {
             quick: conn.clone(),
             conn,
             sync_changes: None,
+            new_inbox: None,
         })
     }
 
@@ -217,6 +227,25 @@ impl Database {
         Self {
             sync_changes: Some(Arc::new(Mutex::new(SyncDataChange::new(account_id.into())))),
             ..self.clone()
+        }
+    }
+
+    pub(crate) fn track_new_inbox(mut self, since: Option<i64>) -> Self {
+        self.new_inbox = since.map(|since| Arc::new(NewInbox { since, count: 0.into() }));
+        self
+    }
+
+    pub(crate) fn take_new_inbox_count(&self) -> usize {
+        self.new_inbox.as_ref().map_or(0, |inbox| {
+            inbox.count.swap(0, std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+
+    fn record_new_inbox(&self, date: Option<i64>) {
+        if let (Some(inbox), Some(date)) = (&self.new_inbox, date) {
+            if date >= inbox.since {
+                inbox.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 
@@ -979,10 +1008,17 @@ impl Database {
     }
 
     pub fn upsert_message(&self, input: UpsertMessageInput) -> Result<String, String> {
+        self.upsert_received_message(input, None)
+    }
+
+    pub(crate) fn upsert_received_message(
+        &self, input: UpsertMessageInput, received_at: Option<i64>,
+    ) -> Result<String, String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = guard.unchecked_transaction().map_err(|e| e.to_string())?;
-        let (thread, previous_thread) = Self::write_message(&conn, input)?;
+        let (thread, previous_thread, new_inbox_date) = Self::write_message(&conn, input)?;
         conn.commit().map_err(|e| e.to_string())?;
+        self.record_new_inbox(new_inbox_date.map(|date| received_at.unwrap_or(date)));
         self.record_sync_threads(std::iter::once(&thread).chain(previous_thread.as_ref()));
         Ok(thread)
     }
@@ -1009,8 +1045,9 @@ impl Database {
         ).map_err(|e| e.to_string())? == 0 {
             return Ok(false);
         }
-        let (thread, previous_thread) = Self::write_message(&tx, input)?;
+        let (thread, previous_thread, new_inbox_date) = Self::write_message(&tx, input)?;
         tx.commit().map_err(|e| e.to_string())?;
+        self.record_new_inbox(new_inbox_date.map(|_| Utc::now().timestamp_millis()));
         self.record_sync_threads(std::iter::once(&thread).chain(previous_thread.as_ref()));
         Ok(true)
     }
@@ -1018,7 +1055,7 @@ impl Database {
     fn write_message(
         conn: &Connection,
         mut input: UpsertMessageInput,
-    ) -> Result<(String, Option<String>), String> {
+    ) -> Result<(String, Option<String>, Option<i64>), String> {
         let now = Utc::now().timestamp_millis();
         let previous: Option<(String, String)> = if let Some(uid) = input.remote_uid {
             conn.query_row(
@@ -1075,6 +1112,9 @@ impl Database {
         } else {
             None
         };
+        let new_inbox_date = (previous.is_none() && gmail_thread.is_none() && input.in_inbox
+            && input.is_unread && !input.is_spam && !input.is_trash && !input.is_sent && !input.is_draft)
+            .then_some(input.date);
         let thread_id = match gmail_thread {
             Some(thread) => thread,
             None => resolve_thread_id(
@@ -1478,7 +1518,7 @@ impl Database {
             recompute_thread_aggregates(conn, old, &[])?;
             triage::refresh_thread_triage(conn, old)?;
         }
-        Ok((thread_id, previous_thread))
+        Ok((thread_id, previous_thread, new_inbox_date))
     }
 
     pub fn save_local_draft(
@@ -2692,37 +2732,6 @@ impl Database {
             results.push(item.map_err(|e| e.to_string())?);
         }
         Ok(results)
-    }
-
-    pub fn suggest_contacts(&self, query: &str) -> Result<Vec<ContactSuggestion>, String> {
-        let conn = self.read.lock().map_err(|e| e.to_string())?;
-        let pattern = format!("%{}%", query.trim().to_lowercase());
-        let mut stmt = conn
-            .prepare(
-                r#"
-                SELECT email, name, (sent_count * 3 + received_count) AS score
-                FROM contacts
-                WHERE lower(email) LIKE ?1 OR lower(name) LIKE ?1
-                ORDER BY score DESC, last_used_at DESC
-                LIMIT 12
-                "#,
-            )
-            .map_err(|e| e.to_string())?;
-
-        let rows = stmt
-            .query_map(params![pattern], |r| {
-                Ok(ContactSuggestion {
-                    email: r.get(0)?,
-                    name: r.get(1)?,
-                    score: r.get(2)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item.map_err(|e| e.to_string())?);
-        }
-        Ok(out)
     }
 
     pub fn allow_image_sender(&self, sender_email: &str) -> Result<(), String> {

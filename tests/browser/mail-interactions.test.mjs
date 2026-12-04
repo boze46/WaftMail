@@ -59,6 +59,7 @@ for (const engine of availableEngines()) {
       await run("click", "发送");
       await run("click", "确认发送");
       await until("fixture.deliveries().length === 1");
+      assert.deepEqual(await read("fixture.deliveryDelays()"), [0]);
       const sent = (await read("fixture.deliveries()"))[0];
       assert.deepEqual([sent.to, sent.cc, sent.bcc], [["lin1@example.test"], ["lin2@example.test"], ["lin1@example.test", "extra@example.test"]]);
 

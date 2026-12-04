@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
+import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
 
 const [binary, directory] = process.argv.slice(2);
 assert.ok(binary && directory && process.env.XDG_DATA_HOME, "Provide a binary, screenshot directory and isolated profile.");
@@ -158,6 +159,11 @@ try {
       reload: () => command("POST", "/refresh", {}),
       capture: (stage) => capture(prefix + "-" + stage + ".png"),
     });
+    if (width === 740 && language === "zh-CN") {
+      await checkInstalledContacts({
+        evaluate, waitFor, capture: (stage) => capture(prefix + "-" + stage + ".png"),
+      });
+    }
     console.log(`Installed WebKitGTK layout passed in ${language}, ${theme}, ${width}px.`);
   }
 } catch (error) {

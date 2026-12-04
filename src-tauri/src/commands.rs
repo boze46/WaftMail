@@ -874,6 +874,34 @@ pub fn suggest_contacts(
     state.db.suggest_contacts(&query)
 }
 
+#[tauri::command(async)]
+pub(crate) fn preview_contact_import(
+    state: State<'_, AppState>, content: String,
+) -> Result<crate::db::ContactImportSummary, String> {
+    state.db.preview_contact_import(&content)
+}
+
+#[tauri::command(async)]
+pub(crate) fn import_contacts_csv(
+    state: State<'_, AppState>, content: String,
+) -> Result<crate::db::ContactImportSummary, String> {
+    state.db.import_contacts_csv(&content)
+}
+
+#[tauri::command(async)]
+pub(crate) fn export_contacts_csv(app: AppHandle, state: State<'_, AppState>) -> Result<SavedFile, String> {
+    let csv = state.db.export_contacts_csv()?;
+    let downloads = app.path().download_dir()
+        .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
+        .map_err(|e| e.to_string())?;
+    let dest = crate::mail::files::write_new(&downloads, "Waft Contacts.csv", csv.as_slice())
+        .map_err(|e| e.to_string())?;
+    Ok(SavedFile {
+        name: dest.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: dest.to_string_lossy().into_owned(),
+    })
+}
+
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,

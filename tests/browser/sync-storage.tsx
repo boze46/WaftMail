@@ -20,6 +20,7 @@ const gmail: Account = {
 const other = { ...gmail, id: "other", email: "other@example.test", provider: "customImap" as const };
 const updater = { version: "0.2.12", supported: false } as DesktopUpdater;
 const cleanups: unknown[] = [];
+const contactCalls: string[] = [];
 let attachmentBytes = 458_752;
 let olderBodies = 2;
 
@@ -27,6 +28,16 @@ export function mount() {
   applyUiLanguage("zh-CN");
   mockWindows("main");
   mockIPC(async (command, args) => {
+    if (command === "preview_contact_import" || command === "import_contacts_csv") {
+      const content = (args as { content: string }).content;
+      if (!content.includes("person@example.test")) throw new Error("Expected the chosen CSV");
+      contactCalls.push(command);
+      return { added: 1, duplicates: 1, invalid: 0 };
+    }
+    if (command === "export_contacts_csv") {
+      contactCalls.push(command);
+      return { name: "Waft Contacts.csv", path: "fixture/Waft Contacts.csv" };
+    }
     if (command === "local_storage_info") return { canClear: true, attachmentBytes, olderBodies, olderBodyBytes: 2048 };
     if (command === "clear_local_storage") {
       cleanups.push(args);
@@ -56,6 +67,14 @@ export function setStatus(state: SyncStatusPayload["state"], count: number) {
 export function selectOther() { useWaftmailStore.setState({ activeAccountId: other.id }); }
 export function openSettings() { useWaftmailStore.getState().setSettingsOpen(true, "accounts"); }
 export function cleanupCalls() { return cleanups; }
+export function contactActions() { return contactCalls; }
+export function chooseContactFile() {
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="导入联系人"]')!;
+  const data = new DataTransfer();
+  data.items.add(new File(["Name,Email\r\nPerson,person@example.test\r\n"], "fixture.csv", { type: "text/csv" }));
+  input.files = data.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
 export function click(text: string) {
   const button = [...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === text);
   if (!button) throw new Error("Missing button " + text);

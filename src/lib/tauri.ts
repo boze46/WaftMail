@@ -20,6 +20,7 @@ import type {
   ComposeDraft,
   ComposeRequest,
   ContactSuggestion,
+  ContactImportSummary,
   Folder,
   MessageBody,
   ProviderKind,
@@ -219,6 +220,11 @@ export const api = {
   }) => invoke<SearchResultItem[]>("search_messages", { req }),
   suggestContacts: (query: string) =>
     invoke<ContactSuggestion[]>("suggest_contacts", { query }),
+  previewContactImport: (content: string) =>
+    invoke<ContactImportSummary>("preview_contact_import", { content }),
+  importContactsCsv: (content: string) =>
+    invoke<ContactImportSummary>("import_contacts_csv", { content }),
+  exportContactsCsv: () => invoke<SavedFile>("export_contacts_csv"),
   sendMessage: (req: ComposeRequest) =>
     invoke<SendResponse>("send_message", { req }),
   allowImageSender: (senderEmail: string) =>

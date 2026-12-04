@@ -717,6 +717,7 @@ async fn fetch_and_store_sequence(
         {
             let Some(parsed) = parser.parse(raw_bytes) else { continue };
             let msg_id = format!("{folder_id}:imap:{uid_validity}:{uid}");
+            let received_at = fetch.internal_date().map(|date| date.timestamp_millis());
             let mut input = super::mime::incoming_message(
                 &parsed,
                 msg_id,
@@ -724,7 +725,7 @@ async fn fetch_and_store_sequence(
                 folder_id,
                 attachments_dir,
                 25 * 1024 * 1024,
-                fetch.internal_date().map(|date| date.timestamp_millis()),
+                received_at,
             )?;
 
             note_account_name(&input, role, account_email, sent_name, fallback_name);
@@ -734,7 +735,7 @@ async fn fetch_and_store_sequence(
             input.provider_msg_id = Some(gmail_ids.get(&uid).map(|(key, _)| key.clone())
                 .unwrap_or_else(|| format!("{folder_id}:{uid_validity}:{uid}")));
             apply_imap_location_flags(&mut input, role, (!is_seen, is_flagged, is_draft_flag));
-            db.upsert_message(input)?;
+            db.upsert_received_message(input, received_at)?;
             stored.insert(uid);
         }
     }

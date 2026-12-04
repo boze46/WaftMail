@@ -48,6 +48,20 @@ for (const engine of availableEngines()) {
       await until("document.body.textContent.includes('保留邮件列表和主题搜索')");
       await read("fixture.click('取消'); void 0");
       assert.equal(await read("fixture.cleanupCalls().length"), 1);
+      await read("fixture.click('联系人'); void 0");
+      await until("document.body.textContent.includes('导入联系人')");
+      await read("fixture.chooseContactFile(); void 0");
+      await until("document.body.textContent.includes('将导入 1 位，重复 1 位，无效 0 项')");
+      assert.deepEqual(await read("fixture.contactActions()"), ["preview_contact_import"]);
+      await read("fixture.click('取消'); void 0");
+      await until("!document.body.textContent.includes('确认导入')");
+      await read("fixture.chooseContactFile(); void 0");
+      await until("document.body.textContent.includes('确认导入')");
+      await read("fixture.click('确认导入'); void 0");
+      await until("fixture.contactActions().includes('import_contacts_csv')");
+      await until("!document.body.textContent.includes('确认导入')");
+      await read("fixture.click('导出联系人'); void 0");
+      await until("fixture.contactActions().includes('export_contacts_csv')");
     } finally {
       await browser.close();
     }

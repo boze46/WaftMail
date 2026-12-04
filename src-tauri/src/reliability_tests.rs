@@ -610,6 +610,94 @@ fn draft_reopen_undo_and_crash_recovery_preserve_addresses_and_attachments() {
 }
 
 #[test]
+fn new_settings_send_immediately_while_saved_undo_delays_are_retained() {
+    let db = Database::open_in_memory().unwrap();
+    let mut settings = db.get_settings().unwrap();
+    assert_eq!(settings.send_delay_seconds, 0);
+    assert!(settings.new_mail_notifications);
+    settings.send_delay_seconds = 10;
+    settings.new_mail_notifications = false;
+    db.save_settings(&settings).unwrap();
+    let saved = db.get_settings().unwrap();
+    assert_eq!(saved.send_delay_seconds, 10);
+    assert!(!saved.new_mail_notifications);
+    let mut legacy = serde_json::to_value(saved).unwrap();
+    legacy.as_object_mut().unwrap().remove("newMailNotifications");
+    let restored: crate::models::AppSettings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.send_delay_seconds, 10);
+    assert!(restored.new_mail_notifications);
+}
+
+#[test]
+fn incoming_notification_counts_only_new_unread_inbox_mail() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let inbox = format!("{account}:inbox");
+    let initial = db.clone().track_new_inbox(None);
+    initial.upsert_message(source(&account, &inbox, 42, "initial")).unwrap();
+    assert_eq!(initial.take_new_inbox_count(), 0);
+
+    let tracked = db.track_sync_changes(&account).track_new_inbox(Some(200));
+    let input = |uid: i64, date: i64, subject: &str| {
+        let mut mail = source(&account, &inbox, 42, subject);
+        mail.remote_uid = Some(uid);
+        mail.id = format!("{account}:notification:{uid}");
+        mail.provider_msg_id = Some(format!("fixture:{uid}"));
+        mail.date = date;
+        mail
+    };
+    tracked.upsert_message(input(10, 199, "backfill")).unwrap();
+    let mut read = input(11, 201, "already-read");
+    read.is_unread = false;
+    tracked.upsert_message(read).unwrap();
+    let mut archived = input(12, 201, "archived");
+    archived.in_inbox = false;
+    tracked.upsert_message(archived).unwrap();
+    let mut junk = input(13, 201, "spam");
+    junk.is_spam = true;
+    tracked.upsert_message(junk).unwrap();
+    let new = input(14, 150, "new");
+    tracked.upsert_received_message(new.clone(), Some(201)).unwrap();
+    tracked.upsert_received_message(new, Some(201)).unwrap();
+    assert!(tracked.take_sync_changes().is_some());
+    assert_eq!(tracked.take_new_inbox_count(), 1);
+    assert_eq!(tracked.take_new_inbox_count(), 0);
+}
+
+#[test]
+fn contacts_csv_is_previewed_deduplicated_and_preserved_independently_of_mail() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "csv-test", ProviderKind::CustomImap, AuthMethod::Password).id;
+    let inbox = format!("{account}:inbox");
+    db.upsert_message(source(&account, &inbox, 42, "historical")).unwrap();
+    let csv = "\u{feff}First Name,Last Name,E-mail 1 - Value,E-mail 2 - Value\r\n\
+               \"小,张\",测试,Person@Example.test,alternate@example.test\r\n\
+               重复,,person@example.test,\r\n\
+               无效,,missing-domain,\r\n\
+               =1+2,,formula@example.test,\r\n";
+    let preview = db.preview_contact_import(csv).unwrap();
+    assert_eq!((preview.added, preview.duplicates, preview.invalid), (3, 1, 1));
+    assert!(db.suggest_contacts("person@").unwrap().is_empty());
+    let imported = db.import_contacts_csv(csv).unwrap();
+    assert_eq!(imported, preview);
+    assert_eq!(db.import_contacts_csv(csv).unwrap().added, 0);
+    let suggestion = db.suggest_contacts("person@").unwrap();
+    assert_eq!(suggestion.len(), 1);
+    assert_eq!(suggestion[0].name, "小,张 测试");
+    assert_eq!(suggestion[0].score, 0);
+    let export = String::from_utf8(db.export_contacts_csv().unwrap()).unwrap();
+    assert!(export.contains("historical@example.invalid"));
+    assert!(export.contains("'=1+2"));
+    let round_trip = Database::open_in_memory().unwrap();
+    assert_eq!(round_trip.import_contacts_csv(&export).unwrap().added, 4);
+    assert_eq!(round_trip.suggest_contacts("formula@").unwrap()[0].name, "=1+2");
+    db.delete_account(&account).unwrap();
+    assert_eq!(db.suggest_contacts("person@").unwrap().len(), 1);
+    assert!(!String::from_utf8(db.export_contacts_csv().unwrap()).unwrap().contains("historical@"));
+    assert!(db.import_contacts_csv("Notes\nnot a contact").is_err());
+}
+
+#[test]
 fn recipient_encodings_and_download_collision() {
     let q = req("test");
     let m = smtp::build_rfc5322_message("Sender", "sender@example.invalid", &q).unwrap();

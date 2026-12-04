@@ -201,6 +201,12 @@ export interface ContactSuggestion {
   score: number;
 }
 
+export interface ContactImportSummary {
+  added: number;
+  duplicates: number;
+  invalid: number;
+}
+
 export interface SearchResultItem {
   threadId: string;
   messageId: string;
@@ -297,6 +303,7 @@ export interface AppSettings {
   blockTrackers: boolean;
   darkenMessages: boolean;
   sendDelaySeconds: number;
+  newMailNotifications: boolean;
   markReadOnOpen: boolean;
   archiveAfterReply: boolean;
   confirmBeforeTrash: boolean;

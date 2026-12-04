@@ -21,6 +21,7 @@ mod reliability_tests;
 pub mod security;
 pub mod translate;
 mod tray;
+mod mail_notifications;
 #[cfg(target_os = "windows")]
 mod windows_appearance;
 
@@ -138,7 +139,9 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         tray::show_main(app);
     }));
-    let builder = builder.plugin(tauri_plugin_opener::init());
+    let builder = builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init());
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -360,6 +363,9 @@ pub fn run() {
             commands::sync_account,
             commands::search_messages,
             commands::suggest_contacts,
+            commands::preview_contact_import,
+            commands::import_contacts_csv,
+            commands::export_contacts_csv,
             commands::send_message,
             commands::allow_image_sender,
             commands::revoke_image_sender,

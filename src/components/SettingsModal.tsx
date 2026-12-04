@@ -17,6 +17,7 @@ import {
   Sliders,
   Terminal,
   User,
+  Users,
   Eye,
   PenLine,
   Sparkles,
@@ -48,6 +49,7 @@ import {
   SettingsToggleRow,
 } from "@/components/SettingsRows";
 import { AccountPasswordForm } from "@/components/AccountPasswordForm";
+import { ContactSettings } from "@/components/ContactSettings";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
@@ -174,6 +176,7 @@ function AccountStoragePanel({ accounts, days }: { accounts: Account[]; days?: n
 type NavId =
   | "general"
   | "accounts"
+  | "contacts"
   | "reading"
   | "compose"
   | "ai"
@@ -229,6 +232,7 @@ function normalizeTab(t: SettingsTab): NavId {
   if (
     t === "general" ||
     t === "accounts" ||
+    t === "contacts" ||
     t === "reading" ||
     t === "compose" ||
     t === "ai" ||
@@ -1022,6 +1026,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const navItems: Array<{ id: NavId; label: string; icon: typeof Sliders }> = [
     { id: "general", label: uiText("通用"), icon: Sliders },
     { id: "accounts", label: uiText("账号"), icon: User },
+    { id: "contacts", label: uiText("联系人"), icon: Users },
     { id: "reading", label: uiText("阅读"), icon: Eye },
     { id: "compose", label: uiText("撰写与签名"), icon: PenLine },
     { id: "ai", label: uiText("AI 与安全"), icon: Sparkles },
@@ -1201,6 +1206,12 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                               void updateSettings({ markReadOnOpen: v })
                             }
                           />
+                          <SettingsToggleRow
+                            title={uiText("新邮件通知")}
+                            description={uiText("Waft 在后台时通过系统提醒新邮件")}
+                            checked={settings.newMailNotifications}
+                            onChange={(v) => void updateSettings({ newMailNotifications: v })}
+                          />
                         </SettingsCard>
 
                         <SettingsCard>
@@ -1325,6 +1336,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                         )}
                       </>
                     )}
+
+                    {tab === "contacts" && <ContactSettings />}
 
                     {tab === "compose" && (
                       <>

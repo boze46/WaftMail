@@ -18,6 +18,7 @@ const preset = { id: "customImap", name: "自定义邮箱", authMethod: "passwor
 const draft = { accountId: "demo", mode: "new", to: [], cc: [], bcc: [], subject: "", htmlBody: "<p>请查阅附件。</p>", attachments: [] };
 let root: Root | undefined;
 const sent: unknown[] = [];
+const sendDelays: number[] = [];
 const reminders: number[] = [];
 const accountRequests: { command: string; args: unknown }[] = [];
 const decisions: boolean[] = [];
@@ -25,12 +26,14 @@ const backfills: boolean[] = [];
 export const decisionSaves = () => decisions;
 export const backfillActions = () => backfills;
 export const deliveries = () => sent;
+export const deliveryDelays = () => sendDelays;
 export const pickedTimes = () => reminders;
 export const accountsSubmitted = () => accountRequests;
 
 export function open(view: "compose" | "snooze" | "account" | "decision", language: UiLanguage = "zh-CN") {
   root?.unmount();
   sent.length = reminders.length = 0;
+  sendDelays.length = 0;
   accountRequests.length = 0;
   decisions.length = 0;
   backfills.length = 0;
@@ -52,7 +55,12 @@ export function open(view: "compose" | "snooze" | "account" | "decision", langua
         if (query === "old") await new Promise((resolve) => setTimeout(resolve, 300));
         return [1, 2].map(n => ({ name: "林", email: address + n + "@example.test", score: 3 - n }));
       }
-      case "queue_delivery": sent.push((args as { req: unknown }).req); return "demo-id";
+      case "queue_delivery": {
+        const { req, delaySeconds } = args as { req: unknown; delaySeconds: number };
+        sent.push(req);
+        sendDelays.push(delaySeconds);
+        return "demo-id";
+      }
       case "discover_email_autoconfig": {
         const { email } = args as { email: string };
         if (email.endsWith("@imap-only.example.test")) {
