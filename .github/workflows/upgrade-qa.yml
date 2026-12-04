@@ -24,14 +24,14 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/qa-upgrade.ps1
   macos:
-    name: macOS installed upgrade
+    name: macOS in-app update and installation
     runs-on: macos-26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install both public DMGs and verify mailbox retention
+      - name: Verify the public update and its retained mailbox
         shell: bash
         run: bash .github/scripts/qa-upgrade-mac.sh
   linux:

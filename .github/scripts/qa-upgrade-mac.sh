@@ -5,6 +5,7 @@ mkdir -p "$qa_dir/mount"
 db="$HOME/Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
 app="$qa_dir/Waft.app"
 test ! -e "$db"
+xcrun swiftc .github/scripts/qa-mac-restart.swift -o "$qa_dir/press-update"
 for version in 0.2.14 0.3.0; do
     dmg="$qa_dir/Waft-$version.dmg"
     curl -fsSL --retry 3 "https://github.com/peng2132/WaftMail/releases/download/v$version/Waft_${version}_aarch64.dmg" -o "$dmg"
@@ -25,6 +26,30 @@ for version in 0.2.14 0.3.0; do
     kill -0 "$app_pid"
     if [[ $version == 0.2.14 ]]; then mode=before; else mode=after; fi
     python3 .github/scripts/qa-storage.py "$mode" "$db"
+    if [[ $mode == before ]]; then
+        if "$qa_dir/press-update" "$app_pid"; then
+            for ((n=0; n<55; n++)); do
+                fresh_pid=$(pgrep -nx Waft || true)
+                observed=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)
+                if [[ $observed == 0.3.0 && -n $fresh_pid && $fresh_pid != "$app_pid" ]]; then
+                    sleep 3
+                    kill -0 "$fresh_pid"
+                    codesign --verify --deep --strict "$app"
+                    python3 .github/scripts/qa-storage.py after "$db"
+                    echo 'MACOS_PUBLIC_IN_APP_UPDATE verified from 0.2.14 to 0.3.0 with automatic relaunch and retained mailbox, draft and body cache.'
+                    kill "$fresh_pid"
+                    exit 0
+                fi
+                sleep 1
+            done
+            echo 'The native updater accepted the accessibility press but the new running version was not confirmed.' >&2
+            exit 1
+        else
+            result=$?
+            if [[ $result != 77 ]]; then exit "$result"; fi
+            echo 'MACOS_IN_PLACE_ONLY; verifying installation of the new official DMG over the previous copy.'
+        fi
+    fi
     kill "$app_pid"
     wait "$app_pid" || true
 done
