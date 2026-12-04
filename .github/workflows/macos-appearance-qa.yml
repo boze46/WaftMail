@@ -1,0 +1,38 @@
+name: macOS release appearance QA
+
+on:
+  push:
+    branches: [peng/waftmail-v0.2.14-mac-appearance-qa]
+
+permissions:
+  contents: read
+
+jobs:
+  native-titlebar:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Build the isolated macOS test app
+        run: |
+          printf '%s\n' '{"identifier":"app.waftmail.appearance.qa","productName":"Waft Appearance QA"}' > "$RUNNER_TEMP/titlebar-qa.json"
+          pnpm tauri build --debug --target aarch64-apple-darwin --bundles app --ci --no-sign --config "$RUNNER_TEMP/titlebar-qa.json" -- --locked
+          ditto -c -k --keepParent 'src-tauri/target/aarch64-apple-darwin/debug/bundle/macos/Waft Appearance QA.app' "$RUNNER_TEMP/waft-appearance-qa.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: waft-appearance-qa
+          path: ${{ runner.temp }}/waft-appearance-qa.zip
+          if-no-files-found: error
+          retention-days: 1
