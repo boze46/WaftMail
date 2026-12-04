@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 const [port,phase,dbPath]=process.argv.slice(2);
@@ -86,7 +87,11 @@ try {
     await waitFor(() => evaluate("document.querySelector('[data-desktop-update]')?.innerText"), s=>s?.includes("0.3.3"), "Wait for the public 0.3.3 offer");
     await waitFor(() => evaluate("!!document.querySelector('[data-desktop-update] button:not(:disabled) .lucide-rotate-cw') && !document.querySelector('[data-desktop-update] p[role=status]')"), Boolean,"Wait for the verified update download");
     await evaluate("document.querySelector('[data-desktop-update] > button').click(); true");
-    const notes = await waitFor(() => evaluate("document.querySelector('[data-update-notes]')?.innerText"),s=>s?.includes("三栏") && s.includes("自动提取"),"Read the published update notes");
+    const expectedNotes = readFileSync(new URL("../../docs/releases/v0.3.3.md", import.meta.url), "utf8")
+      .split("## What's new")[0].split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2).trim());
+    assert.ok(expectedNotes.length > 0);
+    const notes = await waitFor(() => evaluate("document.querySelector('[data-update-notes]')?.innerText"),
+      text => expectedNotes.every(note => text?.includes(note)), "Read the published update notes");
     assert.ok(notes.length>10);
     await evaluate("document.querySelector('[role=dialog] button').click(); true");
     await waitFor(() => evaluate("!document.querySelector('[data-update-notes]')"),Boolean,"Close notes");
