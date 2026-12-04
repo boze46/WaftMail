@@ -31,6 +31,7 @@ import { useHotkeys } from "@/hooks/useHotkeys";
 import { useDesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { api } from "@/lib/tauri";
 import { closeComposeWindows, onComposeFinished, onSettingsRequested } from "@/lib/composeWindow";
+import { installDesktopContextMenu } from "@/lib/desktopContextMenu";
 import { EASE_APPLE } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { SyncDataChange } from "@/types/mail";
@@ -73,6 +74,7 @@ export function App() {
   const updater = useDesktopUpdater(closeComposeWindows);
 
   useHotkeys(updater.installing);
+  useEffect(installDesktopContextMenu, []);
 
   useEffect(() => {
     if (settingsOpen) setSettingsLoaded(true);

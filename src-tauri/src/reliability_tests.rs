@@ -627,14 +627,16 @@ fn draft_reopen_undo_and_crash_recovery_preserve_addresses_and_attachments() {
     assert_eq!(detail.messages[0].attachments.len(), 1);
     persist_draft(&db, q.clone(), Some(20)).unwrap();
     assert!(db.claim_delivery(19).unwrap().is_none());
-    let cancelled = db.edit_draft(&id, false).unwrap().unwrap();
+    let cancelled = db.undo_scheduled_delivery(&id, 19).unwrap().unwrap();
     assert_eq!(cancelled.attachments[0].data_base64, "aGVsbG8=");
     assert!(db.claim_delivery(30).unwrap().is_none());
     persist_draft(&db, q, Some(40)).unwrap();
     drop(db);
     let db = Database::open(&path).unwrap();
     db.recover_deliveries().unwrap();
+    assert!(db.undo_scheduled_delivery(&id, 40).unwrap().is_none());
     let (_, q) = db.claim_delivery(40).unwrap().unwrap();
+    assert!(db.undo_scheduled_delivery(&id, 41).unwrap().is_none());
     assert_eq!(q.bcc, ["private@example.invalid"]);
     assert_eq!(q.to, ["changed@example.invalid"]);
     drop(db);

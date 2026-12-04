@@ -1644,6 +1644,32 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
+    pub fn undo_scheduled_delivery(
+        &self,
+        id: &str,
+        now: i64,
+    ) -> Result<Option<ComposeRequest>, String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
+        let request: Option<String> = tx
+            .query_row(
+                "UPDATE draft_payloads SET state='draft',send_at=NULL,error=NULL
+                 WHERE message_id=?1 AND state='queued' AND send_at>?2 RETURNING request",
+                params![id, now],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(request) = request else {
+            return Ok(None);
+        };
+        let draft = serde_json::from_str(&request).map_err(|e| e.to_string())?;
+        tx.execute("UPDATE messages SET local_state=NULL WHERE id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Some(draft))
+    }
+
     pub fn claim_delivery(&self, now: i64) -> Result<Option<(String, ComposeRequest)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let row:Option<(String,String)>=conn.query_row("UPDATE draft_payloads SET state='sending' WHERE message_id=(

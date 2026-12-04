@@ -12,7 +12,7 @@ const FINISHED = "waftmail://compose-finished";
 const OPEN_SETTINGS = "waftmail://compose-open-settings";
 
 export type ComposeFinished =
-  | { kind: "sent"; deliveryId: string; delaySeconds: number; isReply: boolean; threadId: string | null }
+  | { kind: "queued"; deliveryId: string; sendAt: number; isReply: boolean; threadId: string | null }
   | { kind: "saved" };
 
 function currentLabel(): string | null {

@@ -16,7 +16,7 @@ import {
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { toast } from "sonner";
 import { openMailLink } from "@/lib/mailConfirmation";
-import { MAIL_TEXT_ACTION, type MailTextAction } from "@/lib/mailTextSelection";
+import { dispatchMailTextAction } from "@/lib/mailTextSelection";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/cn";
 import type { AttachmentInfo } from "@/types/mail";
@@ -402,23 +402,17 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
       const imgs = Array.from(doc.querySelectorAll("img"));
       // Link hit areas live outside the iframe, so horizontal scrolling moves them too.
       doc.addEventListener("scroll", () => measureHeight(doc), { passive: true });
-      // WebKit suppresses these callbacks in a script-disabled document. The reader
-      // also reads the native selection from its own document to offer the toolbar.
-      const textAction = (action: MailTextAction, event: Event, point?: { x: number; y: number }) => {
-        const allowed = iframe.dispatchEvent(new CustomEvent(MAIL_TEXT_ACTION, {
-          bubbles: true, cancelable: true, detail: { action, point },
-        }));
-        if (!allowed) event.preventDefault();
-      };
+      // On script-disabled WebKit mail the native host routes this click instead.
       doc.addEventListener("contextmenu", (event) => {
-        textAction("menu", event, { x: event.clientX, y: event.clientY });
+        event.preventDefault();
+        dispatchMailTextAction(iframe, "menu", { x: event.clientX, y: event.clientY });
       });
       doc.addEventListener("keydown", (event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
         if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-          textAction("menu", event);
+          if (dispatchMailTextAction(iframe, "menu")) event.preventDefault();
         } else if (!event.shiftKey && event.key.toLowerCase() === "t") {
-          textAction("translate", event);
+          if (dispatchMailTextAction(iframe, "translate")) event.preventDefault();
         }
       });
       for (const img of imgs) {
@@ -578,6 +572,14 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
                   if (linkAtPointer(link, e.clientX, e.clientY)) activate(link);
                 }}
                 onContextMenu={(e) => {
+                  const frame = iframeRef.current;
+                  const bounds = frame?.getBoundingClientRect();
+                  if (frame && bounds && dispatchMailTextAction(frame, "menu", {
+                    x: e.clientX - bounds.left, y: e.clientY - bounds.top,
+                  })) {
+                    e.preventDefault();
+                    return;
+                  }
                   if (linkAtPointer(link, e.clientX, e.clientY)) menuLink.current = link;
                   else e.preventDefault();
                 }}

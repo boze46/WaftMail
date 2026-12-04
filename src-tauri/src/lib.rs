@@ -3,6 +3,8 @@ pub mod ai;
 mod agent;
 pub mod commands;
 mod compose_window;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod context_menu;
 pub mod credentials;
 pub mod db;
 pub mod decision;
@@ -287,6 +289,11 @@ pub fn run() {
             }
             tray::create(app.handle(), &db.get_settings().map(|s| s.language).unwrap_or_default());
 
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(window) = app.get_webview_window("main") {
+                context_menu::install(&window);
+            }
+
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
@@ -395,6 +402,7 @@ pub fn run() {
             commands::save_draft,
             commands::stage_attachment,
             commands::queue_delivery,
+            commands::undo_scheduled_delivery,
             commands::edit_local_draft,
             commands::open_attachment,
             commands::open_mail_link,
@@ -413,6 +421,7 @@ pub fn run() {
             match event {
                 tauri::RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(app),
                 tauri::RunEvent::Exit => {
+                    context_menu::remove();
                     if let Some(bridge) = app.try_state::<agent::Bridge>() {
                         bridge.stop();
                     }

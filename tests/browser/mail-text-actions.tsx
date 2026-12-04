@@ -54,8 +54,11 @@ const translated = { "zh-CN": "请在周五前确认交付日期。", fr: "Veuil
 const translationRequests: TranslateSegmentsRequest[] = [];
 const aiRequests: unknown[] = [];
 const clipboard: string[] = [];
+const cancellations: string[] = [];
+const reopenedDrafts: unknown[] = [];
 let pending: (() => void) | undefined;
 let failNext = false;
+let failNextAi = false;
 let deferNext = false;
 
 export function mount() {
@@ -85,6 +88,14 @@ export function mount() {
       case "list_threads": return details.map(({ summary }) => summary);
       case "get_thread_detail": return details.find(({ summary }) => summary.id === (raw as { threadId: string }).threadId) ?? null;
       case "get_ai_config": return aiConfig;
+      case "undo_scheduled_delivery": {
+        const { id } = raw as { id: string };
+        cancellations.push(id);
+        return id === "draft:undo" ? { accountId: account.id, to: ["maya@example.test"], subject: "交付时间确认" } : null;
+      }
+      case "open_compose_window":
+        reopenedDrafts.push((raw as { draft: unknown }).draft);
+        return null;
       case "translate_segments": {
         const { req } = raw as { req: TranslateSegmentsRequest };
         translationRequests.push(req);
@@ -98,6 +109,7 @@ export function mount() {
       }
       case "ai_ask_mail_selection": {
         aiRequests.push(raw);
+        if (failNextAi) { failNextAi = false; return Promise.reject("Temporary AI failure"); }
         const response = "对方希望你在周五前确认交付日期。你需要回复具体的交付日期。";
         if (deferNext) {
           deferNext = false;
@@ -117,6 +129,11 @@ export const dark = () => useWaftmailStore.getState().updateSettings({ theme: "d
 export const disableAi = () => useWaftmailStore.getState().setAiConfig({ ...aiConfig, enabled: false });
 export const clearToasts = () => toast.dismiss();
 export const fail = () => { failNext = true; };
+export const failAi = () => { failNextAi = true; };
 export const defer = () => { deferNext = true; };
 export const resolve = () => { pending?.(); pending = undefined; };
 export const requests = () => ({ translationRequests, aiRequests, clipboard });
+export const queued = (deliveryId: string, remaining: number) => useWaftmailStore.getState().finishCompose({
+  kind: "queued", deliveryId, sendAt: Date.now() + remaining, isReply: false, threadId: null,
+});
+export const undoResults = () => ({ cancellations, reopenedDrafts });

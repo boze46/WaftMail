@@ -1277,17 +1277,35 @@ pub fn queue_delivery(
     state: State<'_, AppState>,
     req: ComposeRequest,
     delay_seconds: u32,
-) -> Result<String, String> {
+) -> Result<QueuedDelivery, String> {
     let _activity = crate::desktop_update::begin_activity()?;
     req.validate_recipients()?;
-    let id = persist_draft(
-        &state.db,
-        req,
-        Some(Utc::now().timestamp_millis() + i64::from(delay_seconds) * 1000),
-    )?;
+    let send_at = Utc::now().timestamp_millis() + i64::from(delay_seconds) * 1000;
+    let delivery_id = persist_draft(&state.db, req, Some(send_at))?;
     crate::DELIVERY_CHANGED.notify_one();
     let _ = app.emit("waftmail://data-changed", ());
-    Ok(id)
+    Ok(QueuedDelivery { delivery_id, send_at })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedDelivery {
+    delivery_id: String,
+    send_at: i64,
+}
+
+#[tauri::command(async)]
+pub fn undo_scheduled_delivery(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<ComposeRequest>, String> {
+    let draft = state.db.undo_scheduled_delivery(&id, Utc::now().timestamp_millis())?;
+    if draft.is_some() {
+        crate::DELIVERY_CHANGED.notify_one();
+        let _ = app.emit("waftmail://data-changed", ());
+    }
+    Ok(draft)
 }
 
 #[tauri::command]

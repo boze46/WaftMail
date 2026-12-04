@@ -67,7 +67,7 @@ export function open(view: "compose" | "snooze" | "account" | "decision", langua
         const { req, delaySeconds } = args as { req: unknown; delaySeconds: number };
         sent.push(req);
         sendDelays.push(delaySeconds);
-        return "demo-id";
+        return { deliveryId: "demo-id", sendAt: Date.now() + delaySeconds * 1000 };
       }
       case "discover_email_autoconfig": {
         const { email } = args as { email: string };

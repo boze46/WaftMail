@@ -1274,6 +1274,10 @@ export const ThreadReader = memo(function ThreadReader({
               disabled={!lastMessage}
               onClick={() => toggleHandlerRef.current()}
               data-reader-translate=""
+              onMouseDown={(event) => {
+                const focused = document.activeElement;
+                if (focused instanceof HTMLIFrameElement && readerRef.current?.contains(focused)) event.preventDefault();
+              }}
               data-active={translationTarget ? "" : undefined}
               className="waftmail-liquid-seg w-[34px] p-0"
             >

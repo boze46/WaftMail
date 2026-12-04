@@ -2,6 +2,16 @@ export const MAIL_TEXT_ACTION = "waftmail:mail-text-action";
 
 export type MailTextAction = "menu" | "translate";
 
+export function dispatchMailTextAction(
+  frame: HTMLIFrameElement,
+  action: MailTextAction,
+  point?: { x: number; y: number }
+) {
+  return !frame.dispatchEvent(new CustomEvent(MAIL_TEXT_ACTION, {
+    bubbles: true, cancelable: true, detail: { action, point },
+  }));
+}
+
 export interface MailTextSelection {
   frame: HTMLIFrameElement;
   messageId: string;
@@ -34,6 +44,10 @@ export function readMailTextSelection(
     frame,
     messageId,
     text,
-    anchor: { x: bounds.left + (point?.x ?? rect.left), top: bounds.top + rect.top, bottom: bounds.top + rect.bottom },
+    anchor: {
+      x: bounds.left + (point?.x ?? rect.left),
+      top: bounds.top + (point?.y ?? rect.top),
+      bottom: bounds.top + (point?.y ?? rect.bottom),
+    },
   };
 }

@@ -75,6 +75,7 @@ if (( $# == 2 )); then
         sleep 3
         if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
         echo 'Installed Waft.app from the disk image and launched it with the synthetic mailbox.'
+        swift "$repo/.github/scripts/check-macos-context-menu.swift" "$app_pid" "$RUNNER_TEMP/waft-macos-appearance"
         exit 0
       fi
     fi
