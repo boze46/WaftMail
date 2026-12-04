@@ -49,6 +49,7 @@ func capture(_ name: String = "failure", desktop: Bool = false) -> [VisibleText]
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US", "zh-Hans"]
+    request.customWords = ["Waft", "Ask AI", "Configure AI"]
     do {
         try VNImageRequestHandler(url: path).perform([request])
     } catch {
@@ -115,7 +116,8 @@ func menuRow(_ line: VisibleText, above anchor: VisibleText, labels: Set<String>
 }
 
 func menu(_ lines: [VisibleText]) -> VisibleText? {
-    guard let ai = lines.first(where: { hasLabel($0, ["ask ai", "问 ai"]) }),
+    // At 1x Vision sometimes reads the final capital I as a lower-case L.
+    guard let ai = lines.first(where: { hasLabel($0, ["ask ai", "ask al", "问 ai", "问 al"]) }),
           lines.contains(where: { menuRow($0, above: ai, labels: ["copy", "复制"]) }),
           lines.contains(where: { menuRow($0, above: ai, labels: ["translation", "translate", "翻译"]) }) else { return nil }
     return ai
@@ -168,12 +170,18 @@ func selectGreeting() {
     mouse(.leftMouseUp, end)
     let dragCopy = NSPasteboard.general.changeCount
     key(8, flags: .maskCommand)
-    if copiedGreeting(since: dragCopy) { return }
+    if copiedGreeting(since: dragCopy) {
+        print("Confirmed the sample greeting after the pointer drag.")
+        return
+    }
 
     click(word, count: 2)
     let wordCopy = NSPasteboard.general.changeCount
     key(8, flags: .maskCommand)
-    if copiedGreeting(since: wordCopy) { return }
+    if copiedGreeting(since: wordCopy) {
+        print("Confirmed the sample greeting after the native double-click.")
+        return
+    }
     _ = capture("macos-selection-failure", desktop: true)
     fail("Neither the pointer drag nor double-click selected the synthetic greeting.")
 }
@@ -194,7 +202,7 @@ let nativeMenu = { (lines: [VisibleText]) in
 guard !nativeMenu(capture(desktop: true)) else { fail("A WebKit menu covered the Waft menu.") }
 click(ai.point)
 _ = settled("Ask AI did not open its compact card") {
-    $0.first { hasLabel($0, ["configure ai", "配置 ai"]) }
+    $0.first { hasLabel($0, ["configure ai", "configure al", "配置 ai", "配置 al"]) }
 }
 _ = capture("macos-ask-ai")
 key(53)
@@ -206,6 +214,8 @@ let menuLines = capture("macos-control-click")
 guard let copy = menuLines.first(where: { menuRow($0, above: controlMenu, labels: ["copy", "复制"]) }) else {
     fail("The Copy menu item is not visible.")
 }
+NSPasteboard.general.clearContents()
+NSPasteboard.general.setString("waft-menu-fixture", forType: .string)
 let beforeCopy = NSPasteboard.general.changeCount
 click(copy.point)
 Thread.sleep(forTimeInterval: 0.35)
