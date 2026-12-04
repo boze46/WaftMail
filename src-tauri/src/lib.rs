@@ -115,6 +115,38 @@ pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
     let _ = (app, theme);
 }
 
+#[cfg(target_os = "macos")]
+fn print_titlebar_geometry(window: &tauri::Window) {
+    use objc2_app_kit::{NSWindow, NSWindowButton};
+
+    let (Ok(position), Ok(size), Ok(handle)) =
+        (window.outer_position(), window.inner_size(), window.ns_window())
+    else {
+        return;
+    };
+    println!("WAFT_QA_WINDOW x={} y={} width={} height={}", position.x, position.y, size.width, size.height);
+
+    // The event handler schedules this observation on the main AppKit thread.
+    let native = unsafe { &*handle.cast::<NSWindow>() };
+    let Some(content) = native.contentView() else {
+        return;
+    };
+    let content = content.convertRect_toView(content.bounds(), None);
+    for (name, kind) in [
+        ("close", NSWindowButton::CloseButton),
+        ("minimize", NSWindowButton::MiniaturizeButton),
+        ("zoom", NSWindowButton::ZoomButton),
+    ] {
+        let Some(button) = native.standardWindowButton(kind) else {
+            continue;
+        };
+        let rect = button.convertRect_toView(button.bounds(), None);
+        let left = rect.origin.x - content.origin.x;
+        let top = content.origin.y + content.size.height - rect.origin.y - rect.size.height;
+        println!("WAFT_QA_BUTTON {name} x={left:.2} y={top:.2} width={:.2} height={:.2}", rect.size.width, rect.size.height);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -148,6 +180,13 @@ pub fn run() {
         .plugin(tauri_plugin_process::init());
 
     let builder = builder.on_window_event(|window, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true)
+            if window.label() == "main" =>
+        {
+            let handle = window.clone();
+            let _ = window.run_on_main_thread(move || print_titlebar_geometry(&handle));
+        }
         tauri::WindowEvent::CloseRequested { api, .. } => {
             if tray::hide_instead_of_closing(window) {
                 api.prevent_close();
@@ -290,6 +329,9 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
                 let _ = apply_vibrancy(&window, NSVisualEffectMaterial::Sidebar, None, None);
+                if std::env::var_os("WAFT_TITLEBAR_QA_NARROW").is_some() {
+                    window.set_size(tauri::LogicalSize::new(740.0, 560.0))?;
+                }
             }
 
             tauri::async_runtime::spawn(mail::sync::background_sync(app.handle().clone(), db.clone()));

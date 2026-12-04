@@ -6065,6 +6065,7 @@ dependencies = [
  "lettre",
  "mail-auth",
  "mail-parser",
+ "objc2-app-kit",
  "once_cell",
  "png",
  "psl",
