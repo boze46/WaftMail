@@ -831,9 +831,10 @@ export const MessageList = memo(function MessageList() {
   };
 
   const firstLoad = threads.length === 0 && listStatus === "loading";
+  const emptyList = threads.length === 0 && listStatus === "ready";
 
   return (
-    <section data-tour="list" className="@container/message-list h-full flex flex-col border-r border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] min-w-0">
+    <section data-tour="list" className="@container/message-list relative h-full flex flex-col border-r border-[var(--waftmail-border)] bg-[var(--waftmail-list-bg)] min-w-0">
       {/* Integrated 52px Draggable Header */}
       <div
         data-tauri-drag-region="deep"
@@ -1146,7 +1147,7 @@ export const MessageList = memo(function MessageList() {
       {firstLoad ? (
         <ListSkeleton isCompact={isCompact} />
       ) : threads.length === 0 ? (
-        listStatus === "ready" && <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+        emptyList && <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
           <div className="w-10 h-10 rounded-2xl bg-[var(--waftmail-wash)] flex items-center justify-center mb-2.5">
             <Mail className="w-4 h-4 text-[var(--waftmail-ink-3)]" />
           </div>
@@ -1284,7 +1285,11 @@ export const MessageList = memo(function MessageList() {
             animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
             transition={{ duration: 0.16, ease: EASE_APPLE }}
-            className="overflow-hidden border-t border-[var(--waftmail-border-subtle)] shrink-0"
+            className={cn(
+              "overflow-hidden border-t border-[var(--waftmail-border-subtle)] shrink-0",
+              // A one-line sync notice can use the bottom of the empty pane without moving its center.
+              emptyList && !signInAccount && "absolute inset-x-0 bottom-0",
+            )}
           >
             {signInAccount ? (
               <div className="px-3 py-1.5 text-[11px]">

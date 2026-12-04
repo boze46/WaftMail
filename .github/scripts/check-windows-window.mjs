@@ -82,6 +82,69 @@ try {
     + " && !!document.querySelector(" + JSON.stringify(listRow) + ")"),
   Boolean, "Wait for the synthetic inbox in " + language);
   await evaluate("document.fonts.ready.then(() => true)");
+  const capture = async (path) => {
+    const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    writeFileSync(path, Buffer.from(result.data, "base64"));
+  };
+
+  if (language === "zh-CN") {
+    const threadIds = await evaluate(`(async () => {
+      const { invoke } = window.__TAURI_INTERNALS__;
+      const accounts = await invoke("list_accounts");
+      if (accounts.length !== 1 || accounts[0].id !== "demo-waftmail" || accounts[0].provider !== "demo") {
+        throw new Error("Use only the clean synthetic inbox for the layout test");
+      }
+      const rows = await invoke("list_threads", {
+        accountId: "demo-waftmail", folderRole: "inbox", onlyUnread: false, hasAttachment: false,
+      });
+      return rows.map(({ id }) => id);
+    })()`);
+    assert.ok(threadIds.length > 0, "The demo inbox must contain mail before the check");
+    const move = (action) => evaluate(`window.__TAURI_INTERNALS__.invoke("mutate_threads", {
+      req: ${JSON.stringify({ threadIds, action })},
+    }).then(() => true)`);
+    const sync = (state) => evaluate(`window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+      event: "waftmail://sync-status", payload: ${JSON.stringify({
+        accountId: "demo-waftmail", state, detail: "", pendingOpsCount: 0,
+        progress: state === "syncing" ? { folder: "QA Inbox", completed: 2, total: 7 } : undefined,
+      })},
+    }).then(() => true)`);
+    const empty = () => evaluate(`(() => {
+      const list = document.querySelector('[data-tour="list"]');
+      const label = [...list.querySelectorAll('div')].find((node) =>
+        node.childElementCount === 0 && node.textContent.trim() === '收件箱已清空');
+      if (!label) return null;
+      const title = label.getBoundingClientRect();
+      const progress = list.querySelector('[role=progressbar]');
+      return { title: title.top, icon: label.previousElementSibling.getBoundingClientRect().top,
+        bottom: title.bottom, progress: progress?.getAttribute('aria-valuenow') ?? null,
+        progressY: progress?.getBoundingClientRect().top ?? null };
+    })()`);
+    try {
+      await move("archive");
+      const idle = await waitFor(empty, (state) => state?.progress === null, "Show the empty inbox without a sync footer");
+      await capture(screenshot.replace(/\.png$/, "-empty-idle.png"));
+      await sync("syncing");
+      await waitFor(empty, (state) => state?.progress === "2", "Show synthetic sync progress");
+      await delay(220);
+      const syncing = await empty();
+      await capture(screenshot.replace(/\.png$/, "-empty-syncing.png"));
+      await sync("idle");
+      const finished = await waitFor(empty, (state) => state?.progress === null, "Dismiss the sync footer");
+      console.log(`${width}px empty inbox geometry ${JSON.stringify({ idle, syncing, finished })}`);
+      assert.equal(syncing.progress, "2");
+      assert.ok(syncing.progressY > syncing.bottom && syncing.progressY < (width < 1280 ? 560 : 820),
+        "The progress footer should remain visible below the empty-state label");
+      for (const position of [syncing, finished]) {
+        assert.ok(Math.abs(position.title - idle.title) <= 0.5 && Math.abs(position.icon - idle.icon) <= 0.5,
+          "Empty inbox moved when the sync footer changed");
+      }
+    } finally {
+      await sync("idle");
+      await move("unarchive");
+      await waitFor(() => evaluate(`!!document.querySelector(${JSON.stringify(listRow)})`), Boolean, "Restore the demo inbox");
+    }
+  }
 
   const sidebarToggle = '[data-tour=sidebar] button:has(.lucide-panel-left)';
   const accountButton = '[data-tour=sidebar] button[aria-haspopup=dialog]';
@@ -183,10 +246,6 @@ try {
   "Open the selected mail");
   assertAppearance(opened);
   assert.deepEqual(opened.schemes, [theme, theme]);
-  const capture = async (path) => {
-    const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
-    writeFileSync(path, Buffer.from(result.data, "base64"));
-  };
   await capture(screenshot);
   if (wide) {
     await waitFor(() => evaluate(inspectWideMail), wideMailIsReadable, "Read the last column and dark text of a wide message");
