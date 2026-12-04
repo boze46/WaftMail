@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$bin = Join-Path $env:RUNNER_TEMP 'waft-0.3.0-setup.exe'
-curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.0/Waft_0.3.0_x64-setup.exe -o $bin
+$bin = Join-Path $env:RUNNER_TEMP 'waft-0.3.1-setup.exe'
+curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.1/Waft_0.3.1_x64-setup.exe -o $bin
 if ($LASTEXITCODE) { throw 'Could not obtain previous public installer' }
 $dir = Join-Path $env:LOCALAPPDATA 'Waft'
 $db = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'app.waftmail.desktop\waftmail.sqlite'
@@ -16,7 +16,7 @@ if ($key.GetValueNames() -contains 'Waft.exe') { throw 'Unexpected existing Waft
 try {
     $key.SetValue('Waft.exe', "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1", [Microsoft.Win32.RegistryValueKind]::String)
     $old = Start-Process -FilePath (Join-Path $dir 'Waft.exe') -PassThru
-    node "$PSScriptRoot/qa-upgrade.mjs" $port before
+    node "$PSScriptRoot/qa-upgrade.mjs" $port before $db
     if ($LASTEXITCODE) { throw 'The in-app offer or update action failed' }
     Add-Type -TypeDefinition @'
 using System;
@@ -31,7 +31,7 @@ public static class WaftInstallerChoice {
     $live = @()
     do {
         Start-Sleep -Seconds 1
-        $choices = @(Get-Process -Name 'Waft-0.3.1-installer' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Installer language*' -and $_.MainWindowHandle -ne 0 })
+        $choices = @(Get-Process -Name 'Waft-0.3.2-installer' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Installer language*' -and $_.MainWindowHandle -ne 0 })
         foreach ($choice in $choices) {
             if ($languageAccepted -ge 3) { throw 'The same native language dialog is still open' }
             $language = $choice.MainWindowHandle
@@ -54,7 +54,7 @@ public static class WaftInstallerChoice {
             node "$PSScriptRoot/qa-upgrade.mjs" $port status
             throw 'The previous client remained open after the upgrade action'
         }
-        if (!($info.ProductVersion.StartsWith('0.3.1') -or $info.FileVersion.StartsWith('0.3.1'))) {
+        if (!($info.ProductVersion.StartsWith('0.3.2') -or $info.FileVersion.StartsWith('0.3.2'))) {
             throw 'The previous process exited but the installer did not replace the executable'
         }
         Write-Host 'NO_AUTOMATIC_RELAUNCH on this Windows runner. Starting the updated executable to check data retention.'
