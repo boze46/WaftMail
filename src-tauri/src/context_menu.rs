@@ -109,7 +109,7 @@ pub use macos::{install, remove};
 #[cfg(target_os = "linux")]
 pub fn install(window: &tauri::WebviewWindow) {
     use gtk::prelude::WidgetExt;
-    use webkit2gtk::WebViewExt;
+    use webkit2gtk::{HitTestResultExt, WebViewExt};
 
     if let Err(error) = window.with_webview(|native| {
         native

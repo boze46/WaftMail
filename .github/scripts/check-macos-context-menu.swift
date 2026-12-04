@@ -87,11 +87,21 @@ func escape() {
     Thread.sleep(forTimeInterval: 0.25)
 }
 
+func hasLabel(_ line: VisibleText, _ labels: Set<String>) -> Bool {
+    let text = line.name.lowercased()
+    return labels.contains { text == $0 || text.hasSuffix(" " + $0) }
+}
+
+func menuRow(_ line: VisibleText, above anchor: VisibleText, labels: Set<String>) -> Bool {
+    let rise = anchor.point.y - line.point.y
+    return hasLabel(line, labels) && rise > 0 && rise < 104
+        && abs(line.box.minX - anchor.box.minX) < 24
+}
+
 func menu(_ lines: [VisibleText]) -> VisibleText? {
-    guard let ai = lines.first(where: { ["ask ai", "问 ai"].contains($0.name.lowercased()) }),
-          lines.contains(where: { ["copy", "复制"].contains($0.name.lowercased()) && abs($0.point.y - ai.point.y) < 120 }),
-          lines.contains(where: { ["translation", "translate", "翻译"].contains($0.name.lowercased())
-              && abs($0.point.y - ai.point.y) < 120 }) else { return nil }
+    guard let ai = lines.first(where: { hasLabel($0, ["ask ai", "问 ai"]) }),
+          lines.contains(where: { menuRow($0, above: ai, labels: ["copy", "复制"]) }),
+          lines.contains(where: { menuRow($0, above: ai, labels: ["translation", "translate", "翻译"]) }) else { return nil }
     return ai
 }
 
@@ -120,7 +130,7 @@ let otp = settled("Could not open the synthetic inbox") { lines in
 }
 click(otp.point)
 let greeting = settled("Could not find the selectable greeting") { lines in
-    lines.first { $0.name.lowercased().contains("alex") && $0.name.count < 19 && $0.point.x > otp.point.x }
+    lines.last { $0.name.lowercased().contains("alex") && $0.name.count < 19 && $0.point.x > otp.point.x }
 }
 let start = CGPoint(x: greeting.box.minX + 0.5, y: greeting.point.y)
 let end = CGPoint(x: greeting.box.maxX + 0.5, y: greeting.point.y)
@@ -145,7 +155,7 @@ let nativeMenu = { (lines: [VisibleText]) in
 guard !nativeMenu(capture(desktop: true)) else { fail("A WebKit menu covered the Waft menu.") }
 click(ai.point)
 _ = settled("Ask AI did not open its compact card") {
-    $0.first { ["configure ai", "配置 ai"].contains($0.name.lowercased()) }
+    $0.first { hasLabel($0, ["configure ai", "配置 ai"]) }
 }
 _ = capture("macos-ask-ai")
 escape()
@@ -156,9 +166,9 @@ mouse(.leftMouseDown, start)
 mouse(.leftMouseDragged, end)
 mouse(.leftMouseUp, end)
 click(greeting.point, control: true)
-_ = settled("Control-click did not open the Waft menu", find: menu)
+let controlMenu = settled("Control-click did not open the Waft menu", find: menu)
 let menuLines = capture("macos-control-click")
-guard let copy = menuLines.first(where: { ["copy", "复制"].contains($0.name.lowercased()) }) else {
+guard let copy = menuLines.first(where: { menuRow($0, above: controlMenu, labels: ["copy", "复制"]) }) else {
     fail("The Copy menu item is not visible.")
 }
 click(copy.point)
@@ -168,7 +178,7 @@ guard NSPasteboard.general.string(forType: .string)?.lowercased().contains("alex
 }
 
 let starred = settled("Could not find the ordinary sidebar entry") {
-    $0.first { ["starred", "星标"].contains($0.name.lowercased()) }
+    $0.first { hasLabel($0, ["starred", "星标邮件"]) }
 }
 click(starred.point, right: true)
 Thread.sleep(forTimeInterval: 0.4)
