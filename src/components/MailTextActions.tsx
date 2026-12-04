@@ -153,7 +153,7 @@ export function MailTextActions({
   const bounds = readerRef.current?.getBoundingClientRect();
   const closeAndFocus = () => {
     show(null);
-    if (selection.frame.isConnected) selection.frame.focus({ preventScroll: true });
+    readerRef.current?.focus({ preventScroll: true });
   };
   const actions = [
     { icon: Copy, label: uiText("复制"), run: () => { void copyText(selection.text); closeAndFocus(); } },

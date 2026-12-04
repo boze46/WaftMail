@@ -1142,7 +1142,7 @@ export const ThreadReader = memo(function ThreadReader({
   const isSingleMessage = messages.length === 1;
 
   return (
-    <section ref={readerRef} data-tour="reader" className="@container/reader relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden">
+    <section ref={readerRef} tabIndex={-1} data-tour="reader" className="@container/reader relative h-full flex-1 flex flex-col bg-[var(--waftmail-paper)] min-w-0 overflow-hidden outline-none">
       <MailTextActions
         key={focusedSourceId ? `${summary.id}:${focusedSourceId}` : summary.id}
         readerRef={readerRef}

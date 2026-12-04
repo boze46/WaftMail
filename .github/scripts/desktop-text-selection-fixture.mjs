@@ -42,6 +42,8 @@ export async function checkInstalledTextSelection({ evaluate, waitFor, capture }
     document.querySelector('iframe[data-mail-selection-source]').contentDocument.getSelection().removeAllRanges();
     return true;
   })()`);
-  await waitFor(() => evaluate("!document.querySelector('[data-mail-text-actions]')"), Boolean, "Dismiss the selection card");
+  await waitFor(() => evaluate(
+    "!document.querySelector('[data-mail-text-actions]') && document.activeElement === document.querySelector('[data-tour=reader]')"
+  ), Boolean, "Return focus to the reader after closing the selection card");
   console.log("Installed reader selection toolbar and Ask AI layout passed.");
 }

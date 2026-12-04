@@ -157,6 +157,11 @@ for (const engine of availableEngines()) {
       await until(result("Veuillez confirmer la date de livraison d’ici vendredi."));
       await close();
       await until("!document.querySelector('" + overlay + "')");
+      assert.equal(await read("document.activeElement === document.querySelector('[data-tour=reader]')"), true);
+      await read("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true})); void 0");
+      await until("!!document.querySelector('[cmdk-input]')");
+      await close();
+      await until("!document.querySelector('[cmdk-input]')");
       await clear();
       await delay(180);
 
