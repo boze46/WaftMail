@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$bin = Join-Path $env:RUNNER_TEMP 'waft-0.2.13-setup.exe'
-curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.2.13/Waft_0.2.13_x64-setup.exe -o $bin
+$bin = Join-Path $env:RUNNER_TEMP 'waft-0.2.14-setup.exe'
+curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.2.14/Waft_0.2.14_x64-setup.exe -o $bin
 if ($LASTEXITCODE) { throw 'Could not obtain previous public installer' }
 $dir = Join-Path $env:LOCALAPPDATA 'Waft'
 $db = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'app.waftmail.desktop\waftmail.sqlite'
@@ -31,7 +31,7 @@ public static class WaftInstallerChoice {
     $live = @()
     do {
         Start-Sleep -Seconds 1
-        $choices = @(Get-Process -Name 'Waft-0.2.14-installer' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Installer language*' -and $_.MainWindowHandle -ne 0 })
+        $choices = @(Get-Process -Name 'Waft-0.3.0-installer' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Installer language*' -and $_.MainWindowHandle -ne 0 })
         foreach ($choice in $choices) {
             if ($languageAccepted -ge 3) { throw 'The same native language dialog is still open' }
             $language = $choice.MainWindowHandle
@@ -54,7 +54,7 @@ public static class WaftInstallerChoice {
             node "$PSScriptRoot/qa-upgrade.mjs" $port status
             throw 'The previous client remained open after the upgrade action'
         }
-        if (!($info.ProductVersion.StartsWith('0.2.14') -or $info.FileVersion.StartsWith('0.2.14'))) {
+        if (!($info.ProductVersion.StartsWith('0.3.0') -or $info.FileVersion.StartsWith('0.3.0'))) {
             throw 'The previous process exited but the installer did not replace the executable'
         }
         Write-Host 'NO_AUTOMATIC_RELAUNCH on this Windows runner. Starting the updated executable to check data retention.'

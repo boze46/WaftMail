@@ -1,11 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-qa_dir="$RUNNER_TEMP/waft-official-0213-to-0214"
+qa_dir="$RUNNER_TEMP/waft-official-0214-to-0300"
 mkdir -p "$qa_dir/mount"
 db="$HOME/Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
 app="$qa_dir/Waft.app"
 test ! -e "$db"
-for version in 0.2.13 0.2.14; do
+for version in 0.2.14 0.3.0; do
     dmg="$qa_dir/Waft-$version.dmg"
     curl -fsSL --retry 3 "https://github.com/peng2132/WaftMail/releases/download/v$version/Waft_${version}_aarch64.dmg" -o "$dmg"
     codesign --verify --strict "$dmg"
@@ -23,9 +23,9 @@ for version in 0.2.13 0.2.14; do
     done
     sleep 3
     kill -0 "$app_pid"
-    if [[ $version == 0.2.13 ]]; then mode=before; else mode=after; fi
+    if [[ $version == 0.2.14 ]]; then mode=before; else mode=after; fi
     python3 .github/scripts/qa-storage.py "$mode" "$db"
     kill "$app_pid"
     wait "$app_pid" || true
 done
-echo 'Public macOS 0.2.13 and 0.2.14 both launched, with the signed new app installed over the old copy and the prior synthetic mailbox, draft and body cache preserved.'
+echo 'Public macOS 0.2.14 and 0.3.0 both launched, with the signed new app installed over the old copy and the prior synthetic mailbox, draft and body cache preserved.'
