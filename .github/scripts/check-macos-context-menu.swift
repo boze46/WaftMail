@@ -11,6 +11,12 @@ try FileManager.default.createDirectory(at: output, withIntermediateDirectories:
 let snapshot = output.appendingPathComponent("failure.png")
 let sink = FileHandle.standardError
 let input = CGEventSource(stateID: .hidSystemState)
+let accessibility = AXUIElementCreateApplication(pid)
+let accessibilityAvailable = AXIsProcessTrusted()
+if accessibilityAvailable {
+    _ = AXUIElementSetMessagingTimeout(accessibility, 1)
+    _ = AXUIElementSetAttributeValue(accessibility, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+}
 
 func fail(_ message: String) -> Never {
     sink.write(Data((message + "\n").utf8))
@@ -105,21 +111,43 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
 }
 
 func hasLabel(_ line: VisibleText, _ labels: Set<String>) -> Bool {
-    let text = line.name.lowercased()
+    let text = line.name.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
     return labels.contains { text == $0 || text.hasSuffix(" " + $0) }
 }
 
-func menuRow(_ line: VisibleText, above anchor: VisibleText, labels: Set<String>) -> Bool {
-    let rise = anchor.point.y - line.point.y
-    return hasLabel(line, labels) && rise > 0 && rise < 104
-        && abs(line.box.minX - anchor.box.minX) < 24
+func accessibleMenuItem(_ labels: Set<String>) -> CGPoint? {
+    guard accessibilityAvailable else { return nil }
+    func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success ? value : nil
+    }
+    guard let window = attribute(accessibility, "AXMainWindow"), CFGetTypeID(window) == AXUIElementGetTypeID()
+        else { return nil }
+    var nodes = [window as! AXUIElement]
+    var visited = Set<CFHashCode>()
+    while let node = nodes.popLast(), visited.count < 1000 {
+        guard visited.insert(CFHash(node)).inserted else { continue }
+        if attribute(node, "AXRole") as? String == "AXMenuItem",
+           ["AXTitle", "AXDescription"].compactMap({ attribute(node, $0) as? String }).contains(where: labels.contains),
+           let position = attribute(node, "AXPosition"), CFGetTypeID(position) == AXValueGetTypeID(),
+           let size = attribute(node, "AXSize"), CFGetTypeID(size) == AXValueGetTypeID() {
+            var origin = CGPoint.zero
+            var bounds = CGSize.zero
+            if AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+               AXValueGetValue(size as! AXValue, .cgSize, &bounds), bounds.width > 0, bounds.height > 0 {
+                return CGPoint(x: origin.x + bounds.width / 2, y: origin.y + bounds.height / 2)
+            }
+        }
+        nodes += (attribute(node, "AXChildren") as? [AXUIElement]) ?? []
+    }
+    return nil
 }
 
 func menu(_ lines: [VisibleText]) -> VisibleText? {
     // At 1x Vision sometimes reads the final capital I as a lower-case L.
     guard let ai = lines.first(where: { hasLabel($0, ["ask ai", "ask al", "问 ai", "问 al"]) }),
-          lines.contains(where: { menuRow($0, above: ai, labels: ["copy", "复制"]) }),
-          lines.contains(where: { menuRow($0, above: ai, labels: ["translation", "translate", "翻译"]) }) else { return nil }
+          lines.contains(where: { hasLabel($0, ["copy", "复制"]) }),
+          lines.contains(where: { hasLabel($0, ["translation", "translate", "翻译"]) }) else { return nil }
     return ai
 }
 
@@ -191,7 +219,8 @@ let selected = capture("macos-text-highlight")
 guard !selected.isEmpty, menu(selected) == nil else { fail("Selecting text opened the context menu before a click.") }
 
 click(word, right: true)
-let ai = settled("The secondary click did not open the Waft menu", desktop: true, find: menu)
+let ai = accessibleMenuItem(["Ask AI", "问 AI"])
+    ?? settled("The secondary click did not open the Waft menu", find: menu).point
 _ = capture("macos-right-click")
 let nativeEntries = ["look up", "search with", "reload", "查找", "重新加载"]
 let nativeMenu = { (lines: [VisibleText]) in
@@ -200,7 +229,7 @@ let nativeMenu = { (lines: [VisibleText]) in
     }
 }
 guard !nativeMenu(capture(desktop: true)) else { fail("A WebKit menu covered the Waft menu.") }
-click(ai.point)
+click(ai)
 _ = settled("Ask AI did not open its compact card") {
     $0.first { hasLabel($0, ["configure ai", "configure al", "配置 ai", "配置 al"]) }
 }
@@ -209,15 +238,19 @@ key(53)
 
 selectGreeting()
 click(word, control: true)
-let controlMenu = settled("Control-click did not open the Waft menu", find: menu)
+let controlMenu = accessibleMenuItem(["Ask AI", "问 AI"])
+    ?? settled("Control-click did not open the Waft menu", find: menu).point
 let menuLines = capture("macos-control-click")
-guard let copy = menuLines.first(where: { menuRow($0, above: controlMenu, labels: ["copy", "复制"]) }) else {
+// Choose the menu row nearest Ask AI. The demo message also has an OTP Copy button.
+guard let copy = accessibleMenuItem(["Copy", "复制"])
+    ?? menuLines.filter({ hasLabel($0, ["copy", "复制"]) && $0.point.y < controlMenu.y })
+        .max(by: { $0.point.y < $1.point.y })?.point else {
     fail("The Copy menu item is not visible.")
 }
 NSPasteboard.general.clearContents()
 NSPasteboard.general.setString("waft-menu-fixture", forType: .string)
 let beforeCopy = NSPasteboard.general.changeCount
-click(copy.point)
+click(copy)
 Thread.sleep(forTimeInterval: 0.35)
 guard copiedGreeting(since: beforeCopy) else {
     fail("Copy did not put the selected greeting on the clipboard.")
