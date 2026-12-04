@@ -64,11 +64,11 @@ try {
   }
   const accounts = await waitFor(() => invoke("list_accounts"), (values) => values?.some(v => v.provider === "demo"), "Load the stock synthetic mailbox");
   const account = accounts.find(a => a.provider === "demo");
-  const marker = "Waft 0.3.0 upgrade acceptance";
+  const marker = "Waft 0.3.1 upgrade acceptance";
   const contactFile = "Name,Email\nUpgrade fixture,upgrade-fixture@example.test\nDuplicate,UPGRADE-FIXTURE@example.test\n";
   const preference = {enabled:false, providerPreset:"custom", baseUrl:"https://waft-qa.invalid/v1", model:"offline-test", autoAnalyzePhishing:false};
   if (phase === "before") {
-    assert.equal(version,"0.2.14");
+    assert.equal(version,"0.3.0");
     await evaluate("localStorage.setItem('waftmail.firstRun.intro','1'); localStorage.setItem('waftmail.firstRun.tour','1'); true");
     await invoke("save_settings",{settings:{...await invoke("get_settings"),language:"zh-CN",theme:"dark",sendDelaySeconds:10,newMailNotifications:false}});
     const draft = await invoke("save_draft",{req:{accountId:account.id,to:[],cc:[],bcc:[],subject:marker,htmlBody:"<p>"+marker+"</p>",textBody:marker,attachments:[]},notify:false});
@@ -80,20 +80,20 @@ try {
     assert.equal((await invoke("import_contacts_csv",{content:contactFile})).added,1);
     assert.equal((await invoke("suggest_contacts",{query:"upgrade-fixture@"}))[0].name,"Upgrade fixture");
     await send("Page.reload");
-    await waitFor(() => evaluate("document.querySelector('[data-desktop-update]')?.innerText"), s=>s?.includes("0.3.0"), "Wait for the public 0.3.0 offer");
+    await waitFor(() => evaluate("document.querySelector('[data-desktop-update]')?.innerText"), s=>s?.includes("0.3.1"), "Wait for the public 0.3.1 offer");
     await waitFor(() => evaluate("!!document.querySelector('[data-desktop-update] button:not(:disabled) .lucide-rotate-cw') && !document.querySelector('[data-desktop-update] p[role=status]')"), Boolean,"Wait for the verified update download");
     await evaluate("document.querySelector('[data-desktop-update] > button').click(); true");
-    const notes = await waitFor(() => evaluate("document.querySelector('[data-update-notes]')?.innerText"),s=>s?.includes("图标") && s.includes("收件箱已清空"),"Read the published update notes");
+    const notes = await waitFor(() => evaluate("document.querySelector('[data-update-notes]')?.innerText"),s=>s?.includes("待办事项") && s.includes("Gmail"),"Read the published update notes");
     assert.ok(notes.length>10);
     await evaluate("document.querySelector('[role=dialog] button').click(); true");
     await waitFor(() => evaluate("!document.querySelector('[data-update-notes]')"),Boolean,"Close notes");
     const point = await waitFor(() => evaluate("(()=>{const b=document.querySelector('[data-desktop-update] button:not(:disabled) .lucide-rotate-cw')?.closest('button');if(!b)return null;const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;return document.elementFromPoint(x,y)?.closest('button')===b?{x,y}:null;})()"), Boolean, "Locate the unobstructed restart button");
     await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"left",buttons:1,clickCount:1,...point});
     await Promise.race([send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"left",buttons:0,clickCount:1,...point}), delay(2000)]);
-    console.log("Dispatched a Windows pointer click on the enabled 0.3.0 restart control.");
-    console.log("Public 0.2.14 created a synthetic draft and credential, downloaded 0.3.0, opened release notes and selected restart through the sidebar.");
+    console.log("Dispatched a Windows pointer click on the enabled 0.3.1 restart control.");
+    console.log("Public 0.3.0 created a synthetic draft and credential, downloaded 0.3.1, opened release notes and selected restart through the sidebar.");
   } else {
-    assert.equal(version,"0.3.0");
+    assert.equal(version,"0.3.1");
     const settings = await invoke("get_settings");
     assert.equal(settings.theme,"dark");
     assert.equal(settings.language,"zh-CN");
@@ -103,7 +103,7 @@ try {
     assert.equal((await invoke("save_ai_config",{req:preference})).hasApiKey,true);
     const rectangle = await waitFor(()=>evaluate("(()=>{const a=document.querySelector('[data-tour=sidebar] button[aria-haspopup=dialog]'),t=document.querySelector('[data-tour=sidebar] button:has(.lucide-panel-left)'); if(!a||!t)return null; const x=a.getBoundingClientRect(),y=t.getBoundingClientRect();return [x.right,y.left,x.y+x.height/2,y.y+y.height/2];})()"),Boolean,"Read the upgraded native header");
     assert.ok(rectangle[0]<=rectangle[1] && Math.abs(rectangle[2]-rectangle[3])<=1);
-    console.log("Verified the running public 0.3.0 with the same account, theme, language, readable synthetic credential and aligned sidebar.");
+    console.log("Verified the running public 0.3.1 with the same account, theme, language, readable synthetic credential and aligned sidebar.");
   }
 } finally {
   clearTimeout(watchdog);

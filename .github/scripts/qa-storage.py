@@ -6,7 +6,7 @@ with sqlite3.connect(Path(db).resolve().as_uri() + "?mode=rw", uri=True,timeout=
     assert conn.execute("pragma user_version").fetchone() == (11,)
     accounts = conn.execute("select id,email from accounts order by id").fetchall()
     assert accounts and accounts[0][0] == "demo-waftmail"
-    marker = "Waft 0.3.0 upgrade acceptance"
+    marker = "Waft 0.3.1 upgrade acceptance"
     contact = ("upgrade-fixture@example.test", "Upgrade fixture")
     if mode == "windows":
         row = conn.execute("select m.id,b.text,d.state,d.request from messages m join message_bodies b on b.message_id=m.id join draft_payloads d on d.message_id=m.id where m.is_draft=1 and m.subject=?", (marker,)).fetchone()
@@ -26,7 +26,7 @@ with sqlite3.connect(Path(db).resolve().as_uri() + "?mode=rw", uri=True,timeout=
     assert len(records) >= 5 and len(bodies) >= 5 and any("849201" in text for _,_,text in bodies)
     assert contacts == [contact]
     snapshot = hashlib.sha256(json.dumps([accounts, records, bodies, contacts], ensure_ascii=False).encode()).hexdigest()
-    proof = Path(os.environ["RUNNER_TEMP"]) / "waft-snapshot-0300"
+    proof = Path(os.environ["RUNNER_TEMP"]) / "waft-snapshot-0301"
     if mode == "before":
         proof.write_text(snapshot)
     elif mode == "after":

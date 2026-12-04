@@ -7,7 +7,7 @@ db="$XDG_DATA_HOME/app.waftmail.desktop/waftmail.sqlite"
 test ! -e "$db"
 sudo apt-get update -q
 sudo apt-get install -y xvfb xauth xdotool
-for version in 0.2.14 0.3.0; do
+for version in 0.3.0 0.3.1; do
     deb="$qa_dir/Waft_${version}_amd64.deb"
     curl -fsSL --retry 3 "https://github.com/peng2132/WaftMail/releases/download/v$version/Waft_${version}_amd64.deb" -o "$deb"
     package=$(dpkg-deb -f "$deb" Package)
@@ -15,7 +15,7 @@ for version in 0.2.14 0.3.0; do
     test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
     binary=$(dpkg -L "$package" | awk '/^\/usr\/bin\/[^/]+$/ {print; exit}')
     test -x "$binary"
-    if [[ "$version" == 0.2.14 ]]; then
+    if [[ "$version" == 0.3.0 ]]; then
         mode=before
     else
         mode=after

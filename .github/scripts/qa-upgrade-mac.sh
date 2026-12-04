@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-qa_dir="$RUNNER_TEMP/waft-official-0214-to-0300"
+qa_dir="$RUNNER_TEMP/waft-official-0300-to-0301"
 mkdir -p "$qa_dir/mount"
 db="$HOME/Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
 app="$qa_dir/Waft.app"
 test ! -e "$db"
 xcrun swiftc .github/scripts/qa-mac-restart.swift -o "$qa_dir/press-update"
-for version in 0.2.14 0.3.0; do
+for version in 0.3.0 0.3.1; do
     dmg="$qa_dir/Waft-$version.dmg"
     curl -fsSL --retry 3 "https://github.com/peng2132/WaftMail/releases/download/v$version/Waft_${version}_aarch64.dmg" -o "$dmg"
     codesign --verify --strict "$dmg"
@@ -24,19 +24,19 @@ for version in 0.2.14 0.3.0; do
     done
     sleep 3
     kill -0 "$app_pid"
-    if [[ $version == 0.2.14 ]]; then mode=before; else mode=after; fi
+    if [[ $version == 0.3.0 ]]; then mode=before; else mode=after; fi
     python3 .github/scripts/qa-storage.py "$mode" "$db"
     if [[ $mode == before ]]; then
         if "$qa_dir/press-update" "$app_pid"; then
             for ((n=0; n<55; n++)); do
                 fresh_pid=$(pgrep -nx Waft || true)
                 observed=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)
-                if [[ $observed == 0.3.0 && -n $fresh_pid && $fresh_pid != "$app_pid" ]]; then
+                if [[ $observed == 0.3.1 && -n $fresh_pid && $fresh_pid != "$app_pid" ]]; then
                     sleep 3
                     kill -0 "$fresh_pid"
                     codesign --verify --deep --strict "$app"
                     python3 .github/scripts/qa-storage.py after "$db"
-                    echo 'MACOS_PUBLIC_IN_APP_UPDATE verified from 0.2.14 to 0.3.0 with automatic relaunch and retained mailbox, draft and body cache.'
+                    echo 'MACOS_PUBLIC_IN_APP_UPDATE verified from 0.3.0 to 0.3.1 with automatic relaunch and retained mailbox, draft and body cache.'
                     kill "$fresh_pid"
                     exit 0
                 fi
@@ -53,4 +53,4 @@ for version in 0.2.14 0.3.0; do
     kill "$app_pid"
     wait "$app_pid" || true
 done
-echo 'Public macOS 0.2.14 and 0.3.0 both launched, with the signed new app installed over the old copy and the prior synthetic mailbox, draft and body cache preserved.'
+echo 'Public macOS 0.3.0 and 0.3.1 both launched, with the signed new app installed over the old copy and the prior synthetic mailbox, draft and body cache preserved.'
