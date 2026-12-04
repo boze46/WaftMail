@@ -35,24 +35,9 @@ public static class WaftNotificationWindow {
     $startEntry = Get-StartApps | Where-Object AppID -eq $applicationId
     if (!$startEntry) { throw "The installer did not register application ID $applicationId with Start." }
     Write-Host 'Verified the installed app identity and minimized Waft window.'
-    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
-    [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
-    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null
-    $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
-    $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Waft</text><text>Synthetic new-mail notification</text></binding></visual></toast>')
-    $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-    $toast.Tag = 'waft-qa-0213'
-    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($applicationId)
-    if ([string]$notifier.Setting -ne 'Enabled') { throw "Windows toast setting is $($notifier.Setting)." }
-    $notifier.Show($toast)
-    Write-Host 'The Windows shell accepted the synthetic Waft toast.'
-    $history = [Windows.UI.Notifications.ToastNotificationManager]::History
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    do {
-        Start-Sleep -Milliseconds 500
-        $record = @($history.GetHistory($applicationId) | Where-Object Tag -eq $toast.Tag)
-    } until ($record.Count -eq 1 -or [DateTime]::UtcNow -ge $deadline)
-    if ($record.Count -ne 1) { throw 'The synthetic Waft toast did not arrive in Windows Notification Center.' }
+    $probe = Join-Path $PSScriptRoot 'windows-notification-probe/Cargo.toml'
+    cargo run --manifest-path $probe --target-dir (Join-Path $env:RUNNER_TEMP 'waft-notification-target')
+    if ($LASTEXITCODE -ne 0) { throw 'The native notification probe failed.' }
     if (-not [WaftNotificationWindow]::IsIconic($window)) { throw 'Displaying a toast restored the Waft window.' }
     Write-Host 'Windows Notification Center received a synthetic toast for installed Waft while its window remained minimized.'
 } catch {
