@@ -57,7 +57,7 @@ test("community feedback in the full desktop UI", async (t) => {
     await run("click", "保存资料");
     await until("community.state().settings.accountOrganization.work.alias === '项目邮箱' && !document.body.innerText.includes('保存资料')");
     assert.deepEqual(await read("community.state().profileUpdates"), []);
-    await run("click", "关闭");
+    await run("click", "关闭设置");
     await until("!document.querySelector('[role=dialog]')");
 
     await read("document.querySelector('[data-tour=sidebar] button[aria-haspopup=dialog]').click(); void 0");
@@ -86,7 +86,15 @@ test("community feedback in the full desktop UI", async (t) => {
     assert.ok(await read("(()=>{const r=document.querySelector('[role=dialog]').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight})()"));
     await screenshot("mail-todos-dark-740");
     await run("click", "供应商合同确认", "[role=dialog]");
-    await until("community.state().selected === 'thread-0' && !!document.querySelector('[data-tour=reader]')");
+    await until("community.state().selected === 'thread-0' && !!document.querySelector('[data-tour=reader] [aria-label=更多操作]')");
+    await read("document.querySelector('[aria-label=更多操作]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true})); void 0");
+    await until("[...document.querySelectorAll('[role=menuitem]')].some(x => x.innerText === '提取待办')");
+    await read("[...document.querySelectorAll('[role=menuitem]')].find(x => x.innerText === '提取待办').click(); void 0");
+    await until("document.querySelector('[role=dialog]')?.innerText.includes('提取这封邮件')");
+    await run("click", "提取这封邮件", "[role=dialog]");
+    await until("community.state().requests.length === 2 && !document.body.innerText.includes('正在提取…')");
+    assert.deepEqual(await read("community.state().requests[1]"), { accountId: "work", messageId: "message-0" });
+    assert.ok(!await read("document.querySelector('[role=dialog]').innerText.includes('提交项目评审反馈')"));
 
     await run("compose");
     await until("!!document.querySelector('.tiptap')");
@@ -95,6 +103,7 @@ test("community feedback in the full desktop UI", async (t) => {
     await run("pasteScreenshot");
     await until("document.body.innerText.includes('截图.png') && community.stagedImages().length === 1");
     await screenshot("compose-paste-image");
+    assert.deepEqual(page.getApplicationErrors(), []);
   } finally {
     await browser.close();
   }
