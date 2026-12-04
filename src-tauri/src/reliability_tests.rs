@@ -502,19 +502,20 @@ fn todo_extractions_are_scoped_and_idempotent_and_keep_local_state() {
     spam.text_body = "This is a test of exclusion.".into();
     spam.is_spam = true;
     db.upsert_message(spam).unwrap();
-    let candidates = db.todo_sources(Some(&account), None).unwrap();
+    let candidates = db.todo_sources(Some(&account), None, recent.date - 1).unwrap();
     assert_eq!(candidates.iter().map(|row| &row.id).collect::<Vec<_>>(), [&recent.id]);
     assert_eq!(candidates[0].text, "Please send your review by 2026-12-15.");
-    assert_eq!(db.todo_sources(Some(&account), Some(&old.id)).unwrap().len(), 1);
-    assert!(db.todo_sources(Some("other"), Some(&recent.id)).unwrap().is_empty());
+    assert_eq!(db.todo_sources(Some(&account), Some(&old.id), 0).unwrap().len(), 1);
+    assert!(db.todo_sources(Some("other"), Some(&recent.id), 0).unwrap().is_empty());
 
     let item = ProposedTodo { title: "Send your review".into(), due_on: Some("2026-12-15".into()) };
     assert_eq!(db.save_todo_scans([(recent.id.clone(), vec![item.clone()]), (old.id.clone(), vec![])]).unwrap(), 1);
     assert_eq!(db.save_todo_scans([(recent.id.clone(), vec![item.clone()])]).unwrap(), 0);
-    assert!(db.todo_sources(Some(&account), Some(&old.id)).unwrap().is_empty());
+    assert!(db.todo_sources(Some(&account), Some(&old.id), 0).unwrap().is_empty());
     let tasks = serde_json::to_value(db.list_mail_todos(Some(&account), Some(&recent.id)).unwrap()).unwrap();
     let id = tasks[0]["id"].as_str().unwrap();
     assert_eq!(tasks[0]["title"], "Send your review");
+    assert_eq!(tasks[0]["messageId"], recent.id);
     assert_eq!(tasks[0]["sourceSubject"], "Review the proposal");
     assert!(db.list_mail_todos(Some("other"), None).unwrap().is_empty());
     db.update_mail_todo(id, Some(true)).unwrap();
@@ -524,7 +525,7 @@ fn todo_extractions_are_scoped_and_idempotent_and_keep_local_state() {
     assert_eq!(serde_json::to_value(db.list_mail_todos(None, None).unwrap()).unwrap()[0]["completed"], true);
     db.update_mail_todo(id, None).unwrap();
     assert!(db.list_mail_todos(None, None).unwrap().is_empty());
-    assert!(db.todo_sources(Some(&account), Some(&recent.id)).unwrap().is_empty());
+    assert!(db.todo_sources(Some(&account), Some(&recent.id), 0).unwrap().is_empty());
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -780,10 +781,11 @@ fn recipient_encodings_and_download_collision() {
 async fn server(
     handler: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    provider_server(move |_, path, _, base| handler(path, base)).await
+    provider_server(Some("Bearer fixture-token"), move |_, path, _, base| handler(path, base)).await
 }
 
 async fn provider_server(
+    expected_authorization: Option<&'static str>,
     handler: impl Fn(&str, &str, &[u8], &str) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -812,9 +814,11 @@ async fn provider_server(
                 let mut command = request.split_whitespace();
                 let method = command.next().unwrap();
                 let path = command.next().unwrap();
-                assert!(request
-                    .to_lowercase()
-                    .contains("authorization: bearer fixture-token"));
+                let authorization = request.lines().skip(1).find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("authorization").then(|| value.trim())
+                });
+                assert_eq!(authorization, expected_authorization);
                 let content_length = request
                     .lines()
                     .filter_map(|line| line.split_once(':'))
@@ -847,7 +851,7 @@ async fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request() {
     db.upsert_message(mail).unwrap();
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = requests.clone();
-    let (url, provider) = provider_server(move |method, path, body, _| {
+    let (url, provider) = provider_server(Some("Bearer fixture-token"), move |method, path, body, _| {
         assert_eq!((method, path), ("POST", "/v1/chat/completions"));
         let data: Value = serde_json::from_slice(body).unwrap();
         assert_eq!(data["model"], "sample-todo-model");
@@ -867,7 +871,7 @@ async fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request() {
         model: "sample-todo-model".into(),
         ..AiConfig::default()
     };
-    let extract = || crate::todos::extract_todos(&db, &cfg, Some("fixture-token"), Some(&account), Some(&source_id));
+    let extract = || crate::todos::extract_todos(&db, &cfg, Some("fixture-token"), &account, &source_id);
     assert!(extract().await.is_err());
     assert!(db.list_mail_todos(None, None).unwrap().is_empty());
     assert_eq!(extract().await.unwrap().added, 1);
@@ -877,10 +881,57 @@ async fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request() {
 }
 
 #[tokio::test]
+async fn automatic_todos_respect_opt_in_lookback_and_retry_once_per_unscanned_mail() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    assert_eq!(db.remove_demo_data().unwrap(), ["demo-waftmail".to_string()]);
+    let mut mail = source(&account, &format!("{account}:inbox"), 32, "Review schedule");
+    mail.date = chrono::Utc::now().timestamp_millis() - 36 * 3_600_000;
+    db.upsert_message(mail).unwrap();
+
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = requests.clone();
+    let (url, provider) = provider_server(None, move |method, path, body, _| {
+        assert_eq!((method, path), ("POST", "/v1/chat/completions"));
+        let data: Value = serde_json::from_slice(body).unwrap();
+        let input: Value = serde_json::from_str(data["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["sources"][0]["subject"], "Review schedule");
+        assert_eq!(input["sources"].as_array().unwrap().len(), 1);
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (503, json!({"error": "fixture unavailable"}));
+        }
+        let content = json!({"sources":[{"index":0,"items":[{"title":"Review schedule","dueOn":null}]}]});
+        (200, json!({"choices":[{"message":{"content":content.to_string()}}]}))
+    }).await;
+    db.save_ai_config(&AiConfig {
+        enabled: true,
+        base_url: format!("{url}/v1"),
+        model: "fixture-model".into(),
+        ..AiConfig::default()
+    }).unwrap();
+
+    let mut settings = db.get_settings().unwrap();
+    assert_eq!(crate::todos::scan_automatic_todos(&db).await.unwrap().scanned, 0);
+    settings.auto_extract_todos = true;
+    settings.todo_scan_hours = 24;
+    db.save_settings(&settings).unwrap();
+    assert_eq!(crate::todos::scan_automatic_todos(&db).await.unwrap().scanned, 0);
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+    settings.todo_scan_hours = 48;
+    db.save_settings(&settings).unwrap();
+    assert!(crate::todos::scan_automatic_todos(&db).await.is_err());
+    assert_eq!(crate::todos::scan_automatic_todos(&db).await.unwrap().added, 1);
+    assert_eq!(crate::todos::scan_automatic_todos(&db).await.unwrap().scanned, 0);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    provider.abort();
+}
+
+#[tokio::test]
 async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail() {
     let listed = Arc::new(Mutex::new(Some("Parent/Old".to_owned())));
     let remote = listed.clone();
-    let (base, task) = provider_server(move |method, path, body, _| match (method, path) {
+    let (base, task) = provider_server(Some("Bearer fixture-token"), move |method, path, body, _| match (method, path) {
         ("GET", "/labels") => {
             let labels = remote.lock().unwrap().iter().map(|name| json!({
                 "id": "Label_child", "type": "user", "name": name,
@@ -936,7 +987,7 @@ async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail(
 
 #[tokio::test]
 async fn graph_folder_edits_check_the_server_ids_of_system_folders() {
-    let (base, task) = provider_server(|method, path, body, _| match (method, path) {
+    let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| match (method, path) {
         ("GET", "/me/mailFolders/outbox?$select=id") => (200, json!({"id":"protected"})),
         ("GET", path) if path.ends_with("?$select=id") => (404, json!({})),
         ("PATCH", "/me/mailFolders/custom") => {
@@ -1395,6 +1446,8 @@ fn first_run_leaves_the_interface_language_to_the_system_and_keeps_it_once_saved
     let restored = Database::open(&path).unwrap().get_settings().unwrap();
     assert_eq!(restored.language, "zh-CN");
     assert_eq!(restored.theme, "light");
+    assert!(!restored.auto_extract_todos);
+    assert_eq!(restored.todo_scan_hours, 48);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

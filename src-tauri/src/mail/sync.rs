@@ -669,6 +669,9 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
     }
     // New inbox mail is handed to the decision model, if the user has one turned on.
     crate::decision::schedule(app, db);
+    if result.as_ref().is_ok_and(|count| *count > 0) {
+        crate::todos::wake_auto_scan();
+    }
     result
 }
 

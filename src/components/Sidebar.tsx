@@ -79,7 +79,7 @@ const LABEL_COLORS = [
 const LABEL_MENU_ITEM =
   "flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12.5px] outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-wash)] data-[disabled]:opacity-50";
 
-export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onOpenTodos?: () => void }) {
+export function Sidebar({ updater }: { updater: DesktopUpdater }) {
   useUiLanguage();
   const {
     accounts,
@@ -87,6 +87,8 @@ export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onO
     activeAccountId,
     activeFolderRole,
     activeFolderId,
+    viewMode,
+    setViewMode,
     sidebarCollapsed,
     toggleSidebar,
     selectAccount,
@@ -104,6 +106,8 @@ export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onO
     "activeAccountId",
     "activeFolderRole",
     "activeFolderId",
+    "viewMode",
+    "setViewMode",
     "sidebarCollapsed",
     "toggleSidebar",
     "selectAccount",
@@ -116,6 +120,7 @@ export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onO
     "updateSettings",
     "refreshAll"
   );
+  const showTodos = viewMode === "todos";
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [collapsedLabels, setCollapsedLabels] = useState<Set<string>>(() => {
@@ -433,19 +438,25 @@ export function Sidebar({ updater, onOpenTodos }: { updater: DesktopUpdater; onO
         {SYSTEM_FOLDERS.map((item) => {
           const Icon = item.icon;
           // Going through the inbox one message at a time still counts as being in the inbox.
-          const active = activeFolderRole === item.role && activeFolderId === null;
+          const active = !showTodos && activeFolderRole === item.role && activeFolderId === null;
           const count = item.counted ? countForRole(item.role) : 0;
 
           return (
             <Fragment key={item.role}>
-              {"startsGroup" in item && onOpenTodos && (
-                <button type="button" onClick={onOpenTodos}
+              {"startsGroup" in item && (
+                <button type="button" onClick={() => setViewMode("todos")}
                   aria-label={uiText("待办事项")} title={sidebarCollapsed ? uiText("待办事项") : undefined}
+                  aria-current={showTodos ? "page" : undefined}
                   className={cn(
-                    "flex h-[30px] w-full items-center gap-2.5 rounded-[7px] text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
+                    "relative z-10 flex h-[30px] w-full cursor-default items-center gap-2.5 rounded-[7px] text-[12.5px] press-scale",
+                    showTodos ? "font-medium text-[var(--waftmail-ink)]" : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
                     sidebarCollapsed ? "justify-center" : "pl-[10px] pr-2",
                   )}>
-                  <ListTodo className="h-[15px] w-[15px] shrink-0 text-[var(--waftmail-ink-3)]" />
+                  {showTodos && (
+                    <motion.span layoutId="waftmail-folder-pill" transition={SPRING_SNAPPY}
+                      className="absolute inset-0 -z-10 rounded-[7px] bg-[var(--waftmail-wash-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]" />
+                  )}
+                  <ListTodo className={cn("h-[15px] w-[15px] shrink-0", !showTodos && "text-[var(--waftmail-ink-3)]")} />
                   {!sidebarCollapsed && uiText("待办事项")}
                 </button>
               )}

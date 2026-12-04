@@ -5,7 +5,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Toaster, toast } from "sonner";
 import { Sidebar } from "@/components/Sidebar";
 import { MailConfirmation } from "@/components/MailConfirmation";
-import { MailTodos, type TodoSelection } from "@/components/MailTodos";
+import { MailTodos } from "@/components/MailTodos";
 import { MessageList } from "@/components/MessageList";
 import { ThreadReader } from "@/components/ThreadReader";
 import { FlowView } from "@/components/FlowView";
@@ -42,17 +42,30 @@ export function App() {
   const listWidth = useWaftmailStore((s) => s.listWidth);
   const isNarrow = useWaftmailStore((s) => s.viewportWidth < NARROW_BREAKPOINT);
   const hasSelection = useWaftmailStore((s) => s.selectedThreadId !== null);
+  const todoSelection = useWaftmailStore((s) => s.todoSelection);
+  const accountId = useWaftmailStore((s) => s.activeAccountId);
+  const isTodoView = viewMode === "todos";
 
   const [draggingDivider, setDraggingDivider] = useState(false);
   const [animatingReset, setAnimatingReset] = useState(false);
   // Settings stays mounted after its first use so its close animation can play.
   const [settingsLoaded, setSettingsLoaded] = useState(false);
-  const [todoSelection, setTodoSelection] = useState<TodoSelection | null>(null);
-  const openTodos = useCallback(() => {
-    setTodoSelection({ accountId: useWaftmailStore.getState().activeAccountId });
-  }, []);
-  const openMessageTodos = useCallback((accountId: string, message: NonNullable<TodoSelection["message"]>) => {
-    setTodoSelection({ accountId, message });
+  const [showCompletedTodos, setShowCompletedTodos] = useState(false);
+  const extractMessageTodos = useCallback(async (accountId: string, messageId: string) => {
+    const store = useWaftmailStore.getState();
+    if (!store.aiConfig?.enabled) {
+      store.setSettingsOpen(true, "ai");
+      return;
+    }
+    const id = toast.loading(uiText("正在提取…"));
+    try {
+      const result = await api.extractMailTodos(accountId, messageId);
+      toast.success(result.scanned === 0
+        ? uiText("没有可提取的新邮件")
+        : uiText("已检查 {0} 封邮件，新增 {1} 项待办", result.scanned, result.added), { id });
+    } catch (reason) {
+      toast.error(uiDiagnostic(reason), { id });
+    }
   }, []);
   const containerRef = useRef<HTMLDivElement>(null);
   const listPaneRef = useRef<HTMLDivElement>(null);
@@ -201,6 +214,10 @@ export function App() {
   const closeOverlay = useCallback(() => {
     void useWaftmailStore.getState().selectThread(null);
   }, []);
+  const list = isTodoView
+    ? <MailTodos key={accountId ?? "all"} accountId={accountId}
+        showCompleted={showCompletedTodos} onShowCompleted={setShowCompletedTodos} />
+    : <MessageList />;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -209,7 +226,7 @@ export function App() {
           inert={updater.installing}
           className="h-screen w-screen flex overflow-hidden bg-transparent text-[var(--waftmail-ink)]"
         >
-          <Sidebar updater={updater} onOpenTodos={openTodos} />
+          <Sidebar updater={updater} />
 
           <div className="flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
@@ -245,7 +262,8 @@ export function App() {
                           transition={{ duration: 0.18, ease: EASE_APPLE }}
                           className="w-full h-full flex"
                         >
-                          <ThreadReader isOverlay onCloseOverlay={closeOverlay} onExtractTodos={openMessageTodos} />
+                          <ThreadReader isOverlay onCloseOverlay={closeOverlay} onExtractTodos={extractMessageTodos}
+                            isTodoView={isTodoView} sourceMessageId={todoSelection?.messageId} />
                         </motion.div>
                       ) : (
                         <motion.div
@@ -256,7 +274,7 @@ export function App() {
                           transition={{ duration: 0.16, ease: EASE_APPLE }}
                           className="w-full h-full"
                         >
-                          <MessageList />
+                          {list}
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -276,7 +294,7 @@ export function App() {
                             "transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
                         )}
                       >
-                        <MessageList />
+                        {list}
                       </div>
 
                       {/* Tactile Hairline Resizable Divider (1:1 live drag, double-click to smoothly reset) */}
@@ -302,7 +320,8 @@ export function App() {
                         />
                       </div>
 
-                      <ThreadReader onExtractTodos={openMessageTodos} />
+                      <ThreadReader onExtractTodos={extractMessageTodos} isTodoView={isTodoView}
+                        sourceMessageId={todoSelection?.messageId} />
                     </>
                   )}
                 </motion.div>
@@ -313,7 +332,6 @@ export function App() {
           <CommandPalette />
           <MovePicker />
           <AddAccountModal />
-          {todoSelection && <MailTodos selection={todoSelection} onClose={() => setTodoSelection(null)} />}
           <Suspense fallback={null}>
             {(settingsOpen || settingsLoaded) && <SettingsModal updater={updater} />}
           </Suspense>

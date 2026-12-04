@@ -931,6 +931,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   useEffect(() => {
     if (!settingsOpen) return;
     setTab(normalizeTab(settingsTab));
+    if (settingsTab === "ai") setAiPane("assistant");
     setAiTestResult(null);
     setAiKeyInput("");
     void api.listAllowedImageSenders().then(setAllowedSenders);
@@ -1632,6 +1633,24 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                           </div>
                         </SettingsCard>
 
+                        <SettingsCard>
+                          <SettingsToggleRow
+                            title={uiText("自动提取待办事项")}
+                            description={uiText("开启后，所有邮箱中符合范围的未读来信主题和正文片段会发给你配置的 AI 服务。")}
+                            checked={settings.autoExtractTodos}
+                            onChange={(value) => void updateSettings({ autoExtractTodos: value })}
+                          />
+                          <SettingsSelectRow
+                            title={uiText("待办扫描范围")}
+                            value={String(settings.todoScanHours)}
+                            onChange={(value) => void updateSettings({ todoScanHours: Number(value) })}
+                            options={[
+                              { value: "24", label: uiText("近 24 小时") },
+                              { value: "48", label: uiText("近 48 小时") },
+                              { value: "168", label: uiText("近 7 天") },
+                            ]}
+                          />
+                        </SettingsCard>
                         <AiReplySettings cardClassName={SETTINGS_CARD_CLASS} />
                       </>
                     )}

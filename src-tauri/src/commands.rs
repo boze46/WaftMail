@@ -940,7 +940,14 @@ pub fn save_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<(), String> {
+    let previous = state.db.get_settings().ok();
     state.db.save_settings(&settings)?;
+    if previous.is_none_or(|saved| {
+        saved.auto_extract_todos != settings.auto_extract_todos
+            || saved.todo_scan_hours != settings.todo_scan_hours
+    }) {
+        crate::todos::wake_auto_scan();
+    }
     crate::apply_window_theme(&app, &settings.theme);
     crate::tray::relabel(&app, &settings.language);
     Ok(())
@@ -1079,6 +1086,7 @@ pub fn save_ai_config(
         has_api_key,
     };
     state.db.save_ai_config(&cfg)?;
+    crate::todos::wake_auto_scan();
     Ok(cfg)
 }
 

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 1 )) || [[ ! -f "$1" ]]; then
+if (( $# < 1 || $# > 2 )) || [[ ! -f "$1" ]]; then
   echo '::error::Expected exactly one macOS disk image.'
+  exit 1
+fi
+if (( $# == 2 )) && [[ "$2" != --ci-install || ${GITHUB_ACTIONS:-} != true || ! -d ${RUNNER_TEMP:-} ]]; then
+  echo '::error::The installation smoke test requires a GitHub-hosted test environment.'
   exit 1
 fi
 
@@ -49,3 +53,35 @@ if [[ $cli_help != *'Usage: Waft agent'* || $cli_help != *'draft reply'* ]]; the
   exit 1
 fi
 echo 'Verified the Agent CLI in the Waft app executable.'
+
+if (( $# == 2 )); then
+  database="$HOME/Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
+  if [[ -e "$database" ]]; then
+    echo '::error::The macOS installation smoke test requires a fresh application profile.'
+    exit 1
+  fi
+
+  install_dir=$(mktemp -d "$RUNNER_TEMP/waft-installed.XXXXXX")
+  ditto "$app" "$install_dir/Waft.app"
+  "$install_dir/Waft.app/Contents/MacOS/Waft" > "$install_dir/launch.log" 2>&1 &
+  app_pid=$!
+  trap 'kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; hdiutil detach "$mount_dir" >/dev/null' EXIT
+
+  for ((attempt=0; attempt<60; attempt++)); do
+    if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+    if [[ -f "$database" ]]; then
+      seeded=$(/usr/bin/sqlite3 -readonly "$database" "SELECT COUNT(*) FROM messages WHERE account_id='demo-waftmail'" 2>/dev/null || true)
+      if [[ "$seeded" =~ ^[0-9]+$ ]] && (( seeded >= 6 )); then
+        sleep 3
+        if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+        echo 'Installed Waft.app from the disk image and launched it with the synthetic mailbox.'
+        exit 0
+      fi
+    fi
+    sleep 1
+  done
+
+  tail -60 "$install_dir/launch.log"
+  echo '::error::The installed Waft.app did not start with its synthetic mailbox.'
+  exit 1
+fi

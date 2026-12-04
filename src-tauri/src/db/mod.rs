@@ -3072,23 +3072,24 @@ impl Database {
     pub fn get_ai_config(&self) -> Result<AiConfig, String> {
         // Release the database before asking the Keychain: that call can block on a system
         // prompt, and every other query would wait behind it.
-        let json: Option<String> = {
-            let conn = self.quick.lock().map_err(|e| e.to_string())?;
-            conn.query_row(
+        let mut cfg = self.read_ai_config()?;
+        cfg.has_api_key = load_ai_api_key(&cfg.provider_preset, &cfg.base_url).is_some();
+        Ok(cfg)
+    }
+
+    pub(crate) fn read_ai_config(&self) -> Result<AiConfig, String> {
+        let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        let json: Option<String> = conn
+            .query_row(
                 "SELECT value_json FROM kv_settings WHERE key = 'ai_config'",
                 [],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|e| e.to_string())?
-        };
-        let mut cfg = if let Some(j) = json {
-            serde_json::from_str::<AiConfig>(&j).unwrap_or_default()
-        } else {
-            AiConfig::default()
-        };
-        cfg.has_api_key = load_ai_api_key(&cfg.provider_preset, &cfg.base_url).is_some();
-        Ok(cfg)
+            .map_err(|e| e.to_string())?;
+        Ok(json
+            .and_then(|stored| serde_json::from_str(&stored).ok())
+            .unwrap_or_default())
     }
 
     pub fn save_ai_config(&self, config: &AiConfig) -> Result<(), String> {

@@ -77,7 +77,7 @@ jobs:
           retention-days: 7
       - name: Run Rust tests
         run: cargo test --locked --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml
-      - name: Build and verify the macOS test disk image
+      - name: Build, install and launch the macOS test disk image
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -85,7 +85,7 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
         run: |
           pnpm tauri build --debug --target aarch64-apple-darwin --bundles app,dmg --ci --no-sign -- --locked
-          bash .github/scripts/verify-macos-installer.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg
+          bash .github/scripts/verify-macos-installer.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg --ci-install
       - name: Test the Linux system credential store
         if: runner.os == 'Linux'
         shell: bash

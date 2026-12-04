@@ -1,5 +1,4 @@
 use super::{Database, DISPLAY_GMAIL_COPY};
-use chrono::Utc;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,6 +22,7 @@ pub(crate) struct ProposedTodo {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MailTodo {
     id: String,
+    message_id: String,
     thread_id: String,
     source_subject: String,
     title: String,
@@ -35,9 +35,9 @@ impl Database {
         &self,
         account: Option<&str>,
         message: Option<&str>,
+        since_ms: i64,
     ) -> Result<Vec<TodoSource>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
-        let recent = Utc::now().timestamp_millis() - 48 * 60 * 60 * 1000;
         let batch_filter =
             format!("m.in_inbox=1 AND m.is_unread=1 AND m.date>=?3 AND {DISPLAY_GMAIL_COPY}");
         let filter = if message.is_some() {
@@ -56,7 +56,7 @@ impl Database {
         );
         let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = statement
-            .query_map(params![account, message, recent, SCAN_LIMIT], |row| {
+            .query_map(params![account, message, since_ms, SCAN_LIMIT], |row| {
                 Ok(TodoSource {
                     id: row.get(0)?,
                     subject: row.get(1)?,
@@ -111,7 +111,7 @@ impl Database {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let mut statement = conn
             .prepare(
-                "SELECT t.id,m.thread_id,m.subject,t.title,t.due_on,t.completed
+                "SELECT t.id,m.id,m.thread_id,m.subject,t.title,t.due_on,t.completed
                  FROM mail_todos t JOIN messages m ON m.id=t.message_id
                  WHERE (?1 IS NULL OR m.account_id=?1) AND (?2 IS NULL OR m.id=?2)
                  ORDER BY t.completed,t.due_on IS NULL,t.due_on,m.date DESC,t.rowid",
@@ -121,11 +121,12 @@ impl Database {
             .query_map(params![account, message], |row| {
                 Ok(MailTodo {
                     id: row.get(0)?,
-                    thread_id: row.get(1)?,
-                    source_subject: row.get(2)?,
-                    title: row.get(3)?,
-                    due_on: row.get(4)?,
-                    completed: row.get(5)?,
+                    message_id: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    source_subject: row.get(3)?,
+                    title: row.get(4)?,
+                    due_on: row.get(5)?,
+                    completed: row.get(6)?,
                 })
             })
             .map_err(|e| e.to_string())?;

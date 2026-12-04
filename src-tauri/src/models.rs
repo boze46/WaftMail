@@ -523,6 +523,10 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_organization: std::collections::BTreeMap<String, AccountOrganization>,
+    #[serde(default)]
+    pub auto_extract_todos: bool,
+    #[serde(default = "default_todo_scan_hours")]
+    pub todo_scan_hours: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -540,6 +544,10 @@ pub fn default_close_to_tray() -> bool {
 
 fn default_new_mail_notifications() -> bool {
     true
+}
+
+fn default_todo_scan_hours() -> u32 {
+    48
 }
 
 /// One AI reply choice: a quick reply (what to say) or a tone (how to say it).
@@ -591,6 +599,8 @@ impl Default for AppSettings {
             sync_window_days: None,
             close_to_tray: default_close_to_tray(),
             account_organization: Default::default(),
+            auto_extract_todos: false,
+            todo_scan_hours: default_todo_scan_hours(),
         }
     }
 }

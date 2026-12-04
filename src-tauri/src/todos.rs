@@ -1,14 +1,19 @@
 use crate::commands::AppState;
 use crate::credentials::{load_ai_api_key, local_ai};
-use crate::db::todos::{MailTodo, ProposedTodo};
+use crate::db::todos::{MailTodo, ProposedTodo, TodoSource};
 use crate::db::Database;
 use crate::models::AiConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::State;
-use tokio::sync::Mutex;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::{Mutex, Notify};
 
 static EXTRACTION: Mutex<()> = Mutex::const_new(());
+static AUTO_SCAN_WAKE: Notify = Notify::const_new();
+const TODOS_CHANGED: &str = "waftmail://todos-changed";
+const AUTO_SCAN_INTERVAL: Duration = Duration::from_secs(60);
+const AUTO_SCAN_RETRY: Duration = Duration::from_secs(300);
 const BAD_RESULT: &str = "AI 返回的待办格式无效，请重试";
 
 const PROMPT: &str = r#"Extract actionable requests that the recipient is clearly expected to do.
@@ -29,7 +34,7 @@ struct ExtractedSource {
     items: Vec<ProposedTodo>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct ExtractionSummary {
     pub(crate) scanned: usize,
     pub(crate) added: usize,
@@ -80,50 +85,64 @@ pub(crate) fn list_mail_todos(
 
 #[tauri::command(async)]
 pub(crate) fn update_mail_todo(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     completed: Option<bool>,
 ) -> Result<(), String> {
-    state.db.update_mail_todo(&id, completed)
+    state.db.update_mail_todo(&id, completed)?;
+    let _ = app.emit(TODOS_CHANGED, ());
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn extract_mail_todos(
+    app: AppHandle,
     state: State<'_, AppState>,
-    account_id: Option<String>,
-    message_id: Option<String>,
+    account_id: String,
+    message_id: String,
 ) -> Result<ExtractionSummary, String> {
     let _running = EXTRACTION.try_lock().map_err(|_| "正在提取待办，请稍候")?;
-    let cfg = state.db.get_ai_config()?;
+    let cfg = state.db.read_ai_config()?;
     let key = load_ai_api_key(&cfg.provider_preset, &cfg.base_url);
-    extract_todos(
+    let result = extract_todos(
         &state.db,
         &cfg,
         key.as_deref(),
-        account_id.as_deref(),
-        message_id.as_deref(),
+        &account_id,
+        &message_id,
     )
-    .await
+    .await?;
+    if result.added > 0 {
+        let _ = app.emit(TODOS_CHANGED, ());
+    }
+    Ok(result)
 }
 
 pub(crate) async fn extract_todos(
     db: &Database,
     cfg: &AiConfig,
     api_key: Option<&str>,
-    account_id: Option<&str>,
-    message_id: Option<&str>,
+    account_id: &str,
+    message_id: &str,
 ) -> Result<ExtractionSummary, String> {
     if !cfg.enabled || (api_key.is_none() && !local_ai(&cfg.base_url)) {
         return Err("请先在设置 → AI 助手中启用并配置 API Key".into());
     }
-    let sources = db.todo_sources(account_id, message_id)?;
+    let sources = db.todo_sources(Some(account_id), Some(message_id), 0)?;
+    extract_sources(db, cfg, api_key, &db.get_settings()?.language, sources).await
+}
+
+async fn extract_sources(
+    db: &Database,
+    cfg: &AiConfig,
+    api_key: Option<&str>,
+    language: &str,
+    sources: Vec<TodoSource>,
+) -> Result<ExtractionSummary, String> {
     if sources.is_empty() {
-        return Ok(ExtractionSummary {
-            scanned: 0,
-            added: 0,
-        });
+        return Ok(ExtractionSummary::default());
     }
-    let language = db.get_settings()?.language;
     let inputs = sources
         .iter()
         .enumerate()
@@ -137,6 +156,68 @@ pub(crate) async fn extract_todos(
     let items = parse_todos(&raw, scanned)?;
     let added = db.save_todo_scans(sources.into_iter().map(|source| source.id).zip(items))?;
     Ok(ExtractionSummary { scanned, added })
+}
+
+pub(crate) fn wake_auto_scan() {
+    AUTO_SCAN_WAKE.notify_one();
+}
+
+pub(crate) async fn scan_automatic_todos(db: &Database) -> Result<ExtractionSummary, String> {
+    let settings = db.get_settings()?;
+    if !settings.auto_extract_todos {
+        return Ok(ExtractionSummary::default());
+    }
+    let Ok(_running) = EXTRACTION.try_lock() else {
+        return Ok(ExtractionSummary::default());
+    };
+    let hours = i64::from(settings.todo_scan_hours.clamp(24, 168));
+    let since = chrono::Utc::now().timestamp_millis() - hours * 3_600_000;
+    let sources = db.todo_sources(None, None, since)?;
+    if sources.is_empty() {
+        return Ok(ExtractionSummary::default());
+    }
+    let cfg = db.read_ai_config()?;
+    if !cfg.enabled {
+        return Ok(ExtractionSummary::default());
+    }
+    let key = load_ai_api_key(&cfg.provider_preset, &cfg.base_url);
+    if key.is_none() && !local_ai(&cfg.base_url) {
+        return Ok(ExtractionSummary::default());
+    }
+    // The settings or service can be changed while loading mail and credentials.
+    let current = db.get_settings()?;
+    let current_cfg = db.read_ai_config()?;
+    if !current.auto_extract_todos
+        || current.todo_scan_hours != settings.todo_scan_hours
+        || !current_cfg.enabled
+        || current_cfg.base_url != cfg.base_url
+        || current_cfg.provider_preset != cfg.provider_preset
+        || current_cfg.model != cfg.model
+    {
+        return Ok(ExtractionSummary::default());
+    }
+    extract_sources(db, &cfg, key.as_deref(), &current.language, sources).await
+}
+
+pub(crate) async fn background_scan(app: AppHandle, db: Database) {
+    loop {
+        match scan_automatic_todos(&db).await {
+            Ok(result) if result.added > 0 => {
+                let _ = app.emit(TODOS_CHANGED, ());
+            }
+            Ok(_) => {}
+            Err(_) => {
+                // Leave the failed batch eligible. Frequent sync events cannot shorten backoff.
+                tracing::debug!("Automatic to-do extraction failed, will retry");
+                tokio::time::sleep(AUTO_SCAN_RETRY).await;
+                continue;
+            }
+        }
+        tokio::select! {
+            _ = AUTO_SCAN_WAKE.notified() => {},
+            _ = tokio::time::sleep(AUTO_SCAN_INTERVAL) => {},
+        }
+    }
 }
 
 #[cfg(test)]

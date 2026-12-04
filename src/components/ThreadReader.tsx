@@ -272,6 +272,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
 
   return (
     <article
+      data-message-id={msg.id}
       className={cn(
         "group/card transition-colors duration-150",
         isFlat
@@ -581,10 +582,14 @@ export const ThreadReader = memo(function ThreadReader({
   isOverlay,
   onCloseOverlay,
   onExtractTodos,
+  isTodoView,
+  sourceMessageId,
 }: {
   isOverlay?: boolean;
   onCloseOverlay?: () => void;
-  onExtractTodos?: (accountId: string, message: { id: string; subject: string }) => void;
+  onExtractTodos?: (accountId: string, messageId: string) => void;
+  isTodoView?: boolean;
+  sourceMessageId?: string;
 }) {
   const locale = useUiLanguage();
   const {
@@ -622,6 +627,9 @@ export const ThreadReader = memo(function ThreadReader({
     "setCommandOpen",
     "setSettingsOpen"
   );
+  const focusedSourceId = sourceMessageId && activeDetail?.messages.some((message) => message.id === sourceMessageId)
+    ? sourceMessageId
+    : undefined;
 
   const [previewAttachment, setPreviewAttachment] =
     useState<AttachmentInfo | null>(null);
@@ -660,7 +668,17 @@ export const ThreadReader = memo(function ThreadReader({
     setTranslationForceRefresh(false);
     setTranslationStates({});
     setTranslatedSubject(null);
-  }, [activeDetail?.summary.id]);
+    if (focusedSourceId && (activeDetail?.messages.length ?? 0) > 1) {
+      const frame = window.requestAnimationFrame(() => {
+        const scroller = scrollRef.current;
+        const source = scroller?.querySelector(`[data-message-id="${CSS.escape(focusedSourceId)}"]`);
+        if (scroller && source) {
+          scroller.scrollTop += source.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8;
+        }
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, [activeDetail?.summary.id, focusedSourceId]);
 
   const startTranslate = (targetLang: string, forceRefresh = false) => {
     if (!activeDetail) return;
@@ -884,11 +902,13 @@ export const ThreadReader = memo(function ThreadReader({
               <Mail className="w-5 h-5 text-[var(--waftmail-ink-3)]" />
             </div>
             <div className="text-[13.5px] font-medium text-[var(--waftmail-ink-2)]">
-              {uiText("选择一封邮件开始阅读")}
+              {uiText(isTodoView ? "选择一项待办查看原邮件" : "选择一封邮件开始阅读")}
             </div>
-            <div className="text-[11.5px] text-[var(--waftmail-ink-3)] mt-1">
-              {uiText("↑ / ↓ 切换 · E 归档 · L 稍后 · {0} 搜索", PRIMARY_MODIFIER + "K")}
-            </div>
+            {!isTodoView && (
+              <div className="text-[11.5px] text-[var(--waftmail-ink-3)] mt-1">
+                {uiText("↑ / ↓ 切换 · E 归档 · L 稍后 · {0} 搜索", PRIMARY_MODIFIER + "K")}
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -897,8 +917,9 @@ export const ThreadReader = memo(function ThreadReader({
 
   const { summary, messages } = activeDetail;
   const todoMessage = onExtractTodos && !summary.isSpam && !summary.isTrash
-    ? messages.filter((message) => !message.isDraft && !message.isSpam && !message.otpCode &&
-      message.from.email.toLowerCase() !== summary.accountEmail.toLowerCase()).at(-1)
+    ? messages.filter((message) => (!focusedSourceId || message.id === focusedSourceId)
+      && !message.isDraft && !message.isSpam && !message.otpCode
+      && message.from.email.toLowerCase() !== summary.accountEmail.toLowerCase()).at(-1)
     : undefined;
   const lastSender = lastMessage?.from ?? { name: "", email: "" };
 
@@ -1303,7 +1324,7 @@ export const ThreadReader = memo(function ThreadReader({
 
                 {todoMessage && onExtractTodos && (
                   <DropdownMenu.Item
-                    onSelect={() => onExtractTodos(summary.accountId, { id: todoMessage.id, subject: todoMessage.subject || summary.subject })}
+                    onSelect={() => onExtractTodos(summary.accountId, todoMessage.id)}
                     className="flex items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
                   >
                     <ListTodo className="w-[15px] h-[15px] opacity-80" />
@@ -1495,7 +1516,7 @@ export const ThreadReader = memo(function ThreadReader({
       >
         {/* Keyed swap, no exit phase: the next mail starts painting on the same frame. */}
         <motion.div
-          key={summary.id}
+          key={focusedSourceId ? `${summary.id}:${focusedSourceId}` : summary.id}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.14, ease: EASE_APPLE }}
@@ -1530,7 +1551,7 @@ export const ThreadReader = memo(function ThreadReader({
                   msg={msg}
                   isFlat={isSingleMessage}
                   isDark={isDark}
-                  defaultExpanded={idx === messages.length - 1}
+                  defaultExpanded={focusedSourceId ? msg.id === focusedSourceId : idx === messages.length - 1}
                   blockRemoteImages={settings.blockRemoteImages}
                   blockTrackers={settings.blockTrackers}
                   darkenMessages={settings.darkenMessages}

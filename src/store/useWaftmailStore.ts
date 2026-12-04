@@ -19,6 +19,7 @@ import type {
   ComposeDraft,
   FocusArea,
   Folder,
+  MailTodo,
   MessageDetail,
   ProviderPreset,
   SyncDataChange,
@@ -43,6 +44,8 @@ export type SettingsTab =
   | "privacy";
 
 type SettingsChange = Partial<AppSettings> | ((saved: AppSettings) => Partial<AppSettings>);
+type ViewMode = "inbox" | "flow" | "todos";
+type TodoSelection = Pick<MailTodo, "id" | "messageId">;
 
 interface WaftmailState {
   presets: ProviderPreset[];
@@ -58,6 +61,7 @@ interface WaftmailState {
   hasMoreThreads: boolean;
   loadMoreThreads: () => Promise<void>;
   selectedThreadId: string | null;
+  todoSelection: TodoSelection | null;
   activeDetail: ThreadDetail | null;
   selectedIds: string[];
   /** Moving end of a Shift range; the list scrolls to keep it in view. */
@@ -66,7 +70,7 @@ interface WaftmailState {
   movePicker: { threadIds: string[] } | null;
 
   // Navigation & layout
-  viewMode: "inbox" | "flow";
+  viewMode: ViewMode;
   activeAccountId: string | null; // null = unified inbox across all accounts
   activeFolderRole: string;
   activeFolderId: string | null;
@@ -104,10 +108,10 @@ interface WaftmailState {
   bootstrap: () => Promise<void>;
   refreshAll: (changes?: SyncDataChange[]) => Promise<void>;
   refreshThreads: (changes?: SyncDataChange[]) => Promise<void>;
-  selectThread: (threadId: string | null) => Promise<void>;
+  selectThread: (threadId: string | null, todo?: TodoSelection) => Promise<void>;
   selectFolder: (role: string, folderId?: string | null) => Promise<void>;
   selectAccount: (accountId: string | null) => Promise<void>;
-  setViewMode: (mode: "inbox" | "flow") => void;
+  setViewMode: (mode: ViewMode) => void;
   toggleFilterUnread: () => Promise<void>;
   toggleFilterAttachment: () => Promise<void>;
   setTriageFilter: (filter: string | null) => Promise<void>;
@@ -198,6 +202,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   confirmBeforeTrash: false,
   textZoom: 1.0,
   syncWindowDays: null,
+  autoExtractTodos: false,
+  todoScanHours: 48,
   newMailNotifications: true,
   // As on the Rust side: off on Linux, where not every desktop shows tray icons.
   closeToTray: typeof navigator === "undefined" || !/^Linux/i.test(navigator.platform),
@@ -485,7 +491,7 @@ function forgetAccounts(gone: Account[], remaining: Account[]) {
     threads: threads.length === state.threads.length ? state.threads : threads,
     selectedIds: state.selectedIds.filter((id) => threads.some((thread) => thread.id === id)),
     flowIndex: Math.min(state.flowIndex, Math.max(0, threads.length - 1)),
-    ...(selectedGone ? { selectedThreadId: null, activeDetail: null } : {}),
+    ...(selectedGone ? { selectedThreadId: null, todoSelection: null, activeDetail: null } : {}),
   });
   if (state.activeAccountId !== null && ids.has(state.activeAccountId)) {
     void state.selectAccount(null).catch(() => {});
@@ -515,10 +521,10 @@ async function refreshOpenThread(id: string, spam: boolean) {
   if (request !== detailVersion || id !== state.selectedThreadId) return;
   if (!detail) {
     detailCache.delete(detailKey(id, spam));
-    if (id === detachedSelection?.id) {
+    if (state.viewMode === "todos" || id === detachedSelection?.id) {
       // The detached thread is gone for good; fall back to the list.
       detachedSelection = null;
-      useWaftmailStore.setState({ selectedThreadId: null, activeDetail: null });
+      useWaftmailStore.setState({ selectedThreadId: null, todoSelection: null, activeDetail: null });
       return;
     }
   }
@@ -646,6 +652,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     }
   },
   selectedThreadId: null,
+  todoSelection: null,
   activeDetail: null,
   selectedIds: [],
   selectionCursor: null,
@@ -765,14 +772,15 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const threads = shareList(get().threads, result.slice(0, listLimit));
     pageCursor = cursorFor(threads.at(-1));
     const selected = get().selectedThreadId;
+    const inTodos = get().viewMode === "todos";
     const keepSelected =
       selected !== null &&
-      (threads.some((t) => t.id === selected) ||
+      (inTodos || threads.some((t) => t.id === selected) ||
         (selected === detachedSelection?.id &&
           (detachedSelection.scope === undefined || detachedSelection.scope === scope)));
     const id = keepSelected
       ? selected
-      : get().viewportWidth < NARROW_BREAKPOINT
+      : inTodos || get().viewportWidth < NARROW_BREAKPOINT
         ? null
         : (threads[0]?.id ?? null);
     if (!keepSelected) detachedSelection = null;
@@ -796,7 +804,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     }
   },
 
-  selectThread: async (threadId) => {
+  selectThread: async (threadId, todo) => {
     if (threadId) perfMark("waft:thread-open");
     const request = ++detailVersion;
     const spam = get().activeFolderRole === "spam";
@@ -807,6 +815,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
         : null;
     set({
       selectedThreadId: threadId,
+      todoSelection: todo ?? null,
       // Reopened threads paint from memory at once; the fresh copy replaces it below.
       activeDetail: threadId
         ? current?.summary.id === threadId
@@ -819,18 +828,29 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     try {
       detail = await api.getThreadDetail(threadId, spam);
     } catch (e) {
-      if (request === detailVersion) toast.error(uiDiagnostic(e));
+      if (request === detailVersion) {
+        if (todo && !get().activeDetail) set({ selectedThreadId: null, todoSelection: null });
+        toast.error(uiDiagnostic(e));
+      }
       return;
     }
     if (request !== detailVersion || threadId !== get().selectedThreadId) {
       cacheDetail(detail);
       return;
     }
-    if (!detail) detailCache.delete(detailKey(threadId, spam));
+    if (!detail) {
+      detailCache.delete(detailKey(threadId, spam));
+      if (todo) {
+        detachedSelection = null;
+        set({ selectedThreadId: null, todoSelection: null, activeDetail: null });
+        toast.error(uiText("找不到原邮件"));
+        return;
+      }
+    }
     const shared = shareDetail(get().activeDetail, detail);
     cacheDetail(shared);
     if (shared !== get().activeDetail) set({ activeDetail: shared });
-    prefetchNeighbours(get().threads, threadId, spam);
+    if (!todo) prefetchNeighbours(get().threads, threadId, spam);
 
     if (detail?.summary.isUnread && get().settings.markReadOnOpen) {
       if (get().onlyUnread && detachedSelection?.id !== threadId) {
@@ -871,6 +891,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       selectedIds: [],
       selectionCursor: null,
       selectedThreadId: null,
+      todoSelection: null,
       activeDetail: null,
       viewMode: "inbox",
     });
@@ -887,17 +908,36 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       selectedIds: [],
       selectionCursor: null,
       selectedThreadId: null,
+      todoSelection: null,
       activeDetail: null,
     });
     await Promise.all([get().refreshThreads(), refreshFolders(accountId)]);
   },
 
   setViewMode: (mode) => {
-    set(() => ({
+    const state = get();
+    if (mode === "todos" && state.viewMode === "todos") return;
+    const changingTodoView = mode === "todos" || state.viewMode === "todos";
+    const resetFolder = mode === "todos" && (state.activeFolderRole !== "inbox" || state.activeFolderId !== null);
+    if (changingTodoView) {
+      ++detailVersion;
+      detachedSelection = null;
+    }
+    if (resetFolder) ++listScopeVersion;
+    set({
       viewMode: mode,
       flowIndex: 0,
       focusStack: mode === "flow" ? ["flow"] : ["list"],
-    }));
+      ...(changingTodoView && {
+        selectedThreadId: null,
+        todoSelection: null,
+        activeDetail: null,
+        selectedIds: [],
+        selectionCursor: null,
+      }),
+      ...(resetFolder && { activeFolderRole: "inbox", activeFolderId: null, listLimit: THREAD_PAGE_SIZE }),
+    });
+    if (resetFolder) void get().refreshThreads();
   },
 
   toggleFilterUnread: async () => {
@@ -1084,7 +1124,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       (t) => t.id === before.selectedThreadId
     );
     let nextThreadId = before.selectedThreadId;
-    if (removing && nextThreadId !== null && idSet.has(nextThreadId)) {
+    if (before.viewMode !== "todos" && removing && nextThreadId !== null && idSet.has(nextThreadId)) {
       const remaining = before.threads.filter((t) => !idSet.has(t.id));
       nextThreadId =
         remaining[Math.min(Math.max(currentIdx, 0), remaining.length - 1)]
