@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory)] [string] $Installer,
     [Parameter(Mandatory)] [string] $Executable,
-    [IntPtr] $WindowHandle = [IntPtr]::Zero,
     [string] $VisualDirectory
 )
 
@@ -17,9 +16,6 @@ public static class WaftIconProbe {
     public static extern int SHDefExtractIconW(string path, int index, uint flags,
         out IntPtr large, IntPtr small, uint size);
     [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr icon);
-    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr window,
-        uint message, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
 }
 '@
 
@@ -28,7 +24,7 @@ function Measure-WaftIcon([IntPtr] $Handle, [string] $Source, [int] $Size) {
     $icon = [Drawing.Icon]::FromHandle($Handle)
     $bitmap = $icon.ToBitmap()
     try {
-        if ($bitmap.Width -ne $bitmap.Height -or ($Size -gt 0 -and $bitmap.Width -ne $Size)) {
+        if ($bitmap.Width -ne $Size -or $bitmap.Height -ne $Size) {
             throw "Unexpected icon canvas for $Source ($($bitmap.Width)x$($bitmap.Height))."
         }
         $edge = $bitmap.Width - 1
@@ -46,7 +42,7 @@ function Measure-WaftIcon([IntPtr] $Handle, [string] $Source, [int] $Size) {
                 $bottom = [Math]::Max($bottom, $y)
             }
         }
-        if ($VisualDirectory -and ($Source -eq 'Window' -or $Size -in @(16, 32))) {
+        if ($VisualDirectory -and $Size -in @(16, 32)) {
             $path = Join-Path $VisualDirectory "icon-$Source-$($bitmap.Width).png"
             $bitmap.Save($path, [Drawing.Imaging.ImageFormat]::Png)
         }
@@ -72,11 +68,6 @@ $results = @(foreach ($source in $files.Keys) {
         finally { [void][WaftIconProbe]::DestroyIcon($handle) }
     }
 })
-if ($WindowHandle -ne [IntPtr]::Zero) {
-    $dpi = [WaftIconProbe]::GetDpiForWindow($WindowHandle)
-    $handle = [WaftIconProbe]::SendMessageW($WindowHandle, 0x7F, [IntPtr]1, [IntPtr]$dpi) # WM_GETICON / ICON_BIG
-    $results += Measure-WaftIcon $handle 'Window' 0
-}
 $results | Format-Table -AutoSize | Out-Host
 $undersized = @($results | Where-Object { [Math]::Min($_.Width, $_.Height) -lt $_.Canvas * 0.92 })
 if ($undersized.Count -gt 0) {
