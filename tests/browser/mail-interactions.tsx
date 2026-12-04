@@ -23,12 +23,14 @@ const reminders: number[] = [];
 const accountRequests: { command: string; args: unknown }[] = [];
 const decisions: boolean[] = [];
 const backfills: boolean[] = [];
+const pastedFiles: string[] = [];
 export const decisionSaves = () => decisions;
 export const backfillActions = () => backfills;
 export const deliveries = () => sent;
 export const deliveryDelays = () => sendDelays;
 export const pickedTimes = () => reminders;
 export const accountsSubmitted = () => accountRequests;
+export const stagedImages = () => pastedFiles;
 
 export function open(view: "compose" | "snooze" | "account" | "decision", language: UiLanguage = "zh-CN") {
   root?.unmount();
@@ -37,6 +39,7 @@ export function open(view: "compose" | "snooze" | "account" | "decision", langua
   accountRequests.length = 0;
   decisions.length = 0;
   backfills.length = 0;
+  pastedFiles.length = 0;
   let decision = {
     enabled: false, provider: "jev", baseUrl: "https://decision.example.test", model: "synthetic",
     protocol: "systemone", reply: true, categories: true, sendCheck: true, phishing: true, hasApiKey: false,
@@ -49,6 +52,11 @@ export function open(view: "compose" | "snooze" | "account" | "decision", langua
       case "get_settings": return { ...useWaftmailStore.getState().settings, language };
       case "list_accounts": return [account];
       case "compose_window_draft": return draft;
+      case "stage_attachment": {
+        const { dataBase64 } = args as { dataBase64: string };
+        pastedFiles.push(dataBase64);
+        return { stagedId: "synthetic-image", size: atob(dataBase64).length };
+      }
       case "suggest_contacts": {
         const { query } = args as { query: string };
         const address = query === "old" ? "stale" : "lin";
@@ -141,6 +149,12 @@ export function key(selector: string, key: string, composing = false) {
 export function paste(selector: string, text: string) {
   const data = new DataTransfer();
   data.setData("text/plain", text);
+  document.querySelector(selector)!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+}
+export function pasteImage(selector: string) {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+  const data = new DataTransfer();
+  data.items.add(new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], "截图.png", { type: "image/png" }));
   document.querySelector(selector)!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
 }
 export function click(text: string) {

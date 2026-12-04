@@ -480,6 +480,56 @@ fn scratch() -> PathBuf {
 }
 
 #[test]
+fn todo_extractions_are_scoped_and_idempotent_and_keep_local_state() {
+    use crate::db::todos::ProposedTodo;
+
+    let dir = scratch();
+    let path = dir.join("todo.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = account(&db);
+    let inbox = format!("{account}:inbox");
+    let mut recent = source(&account, &inbox, 20, "Review the proposal");
+    recent.date = chrono::Utc::now().timestamp_millis();
+    recent.provider_msg_id = Some("gmail-imap:200".into());
+    recent.html_body = "<p>Please send your review by 2026-12-15.</p>".into();
+    recent.text_body.clear();
+    db.upsert_message(recent.clone()).unwrap();
+    let mut old = source(&account, &inbox, 21, "Old request");
+    old.text_body = "Please confirm your attendance.".into();
+    db.upsert_message(old.clone()).unwrap();
+    let mut spam = source(&account, &inbox, 22, "Spam");
+    spam.date = recent.date;
+    spam.text_body = "This is a test of exclusion.".into();
+    spam.is_spam = true;
+    db.upsert_message(spam).unwrap();
+    let candidates = db.todo_sources(Some(&account), None).unwrap();
+    assert_eq!(candidates.iter().map(|row| &row.id).collect::<Vec<_>>(), [&recent.id]);
+    assert_eq!(candidates[0].text, "Please send your review by 2026-12-15.");
+    assert_eq!(db.todo_sources(Some(&account), Some(&old.id)).unwrap().len(), 1);
+    assert!(db.todo_sources(Some("other"), Some(&recent.id)).unwrap().is_empty());
+
+    let item = ProposedTodo { title: "Send your review".into(), due_on: Some("2026-12-15".into()) };
+    assert_eq!(db.save_todo_scans([(recent.id.clone(), vec![item.clone()]), (old.id.clone(), vec![])]).unwrap(), 1);
+    assert_eq!(db.save_todo_scans([(recent.id.clone(), vec![item.clone()])]).unwrap(), 0);
+    assert!(db.todo_sources(Some(&account), Some(&old.id)).unwrap().is_empty());
+    let tasks = serde_json::to_value(db.list_mail_todos(Some(&account), Some(&recent.id)).unwrap()).unwrap();
+    let id = tasks[0]["id"].as_str().unwrap();
+    assert_eq!(tasks[0]["title"], "Send your review");
+    assert_eq!(tasks[0]["sourceSubject"], "Review the proposal");
+    assert!(db.list_mail_todos(Some("other"), None).unwrap().is_empty());
+    db.update_mail_todo(id, Some(true)).unwrap();
+    drop(db);
+
+    let db = Database::open(&path).unwrap();
+    assert_eq!(serde_json::to_value(db.list_mail_todos(None, None).unwrap()).unwrap()[0]["completed"], true);
+    db.update_mail_todo(id, None).unwrap();
+    assert!(db.list_mail_todos(None, None).unwrap().is_empty());
+    assert!(db.todo_sources(Some(&account), Some(&recent.id)).unwrap().is_empty());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn damaged_database_and_failed_migration_leave_the_original_data_available_for_recovery() {
     let dir = scratch();
     let path = dir.join("waftmail.sqlite");
@@ -785,6 +835,45 @@ async fn provider_server(
         }
     });
     (base, task)
+}
+
+#[tokio::test]
+async fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let mut mail = source(&account, &format!("{account}:inbox"), 31, "Review draft");
+    mail.text_body = "Please approve the sample draft by 2026-12-12.".into();
+    let source_id = mail.id.clone();
+    db.upsert_message(mail).unwrap();
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = requests.clone();
+    let (url, provider) = provider_server(move |method, path, body, _| {
+        assert_eq!((method, path), ("POST", "/v1/chat/completions"));
+        let data: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(data["model"], "sample-todo-model");
+        let input: Value = serde_json::from_str(data["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["sources"], json!([{
+            "index": 0, "subject": "Review draft", "body": "Please approve the sample draft by 2026-12-12."
+        }]));
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (503, json!({"error": "fixture unavailable"}));
+        }
+        let content = json!({"sources":[{"index":0,"items":[{"title":"Approve draft","dueOn":"2026-12-12"}]}]});
+        (200, json!({"choices":[{"message":{"content":content.to_string()}}]}))
+    }).await;
+    let cfg = AiConfig {
+        enabled: true,
+        base_url: format!("{url}/v1"),
+        model: "sample-todo-model".into(),
+        ..AiConfig::default()
+    };
+    let extract = || crate::todos::extract_todos(&db, &cfg, Some("fixture-token"), Some(&account), Some(&source_id));
+    assert!(extract().await.is_err());
+    assert!(db.list_mail_todos(None, None).unwrap().is_empty());
+    assert_eq!(extract().await.unwrap().added, 1);
+    assert_eq!(extract().await.unwrap().scanned, 0);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    provider.abort();
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@ pub mod schema;
 mod contacts;
 pub(crate) use contacts::ContactImportSummary;
 mod folders;
+pub(crate) mod todos;
 pub mod seed;
 pub mod triage;
 pub(crate) mod storage;
@@ -903,18 +904,23 @@ impl Database {
 
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let map_row = |row: &rusqlite::Row| -> rusqlite::Result<Folder> {
+            let remote_name: String = row.get(3)?;
+            let is_system: bool = row.get(8)?;
+            let imap_path = (!is_system && remote_name.contains('/'))
+                .then(|| crate::mail::imap::decode_mutf7(&remote_name));
             Ok(Folder {
                 id: row.get(0)?,
                 account_id: row.get(1)?,
                 name: row.get(2)?,
-                remote_name: row.get(3)?,
+                remote_name,
+                imap_path,
                 role: row.get(4)?,
                 color: row.get(5)?,
                 unread_count: 0,
                 total_count: 0,
                 is_pinned: row.get::<_, i64>(6)? != 0,
                 sort_order: row.get(7)?,
-                is_system: row.get::<_, bool>(8)?,
+                is_system,
                 is_hidden: row.get(9)?,
             })
         };

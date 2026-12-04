@@ -5,6 +5,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Toaster, toast } from "sonner";
 import { Sidebar } from "@/components/Sidebar";
 import { MailConfirmation } from "@/components/MailConfirmation";
+import { MailTodos, type TodoSelection } from "@/components/MailTodos";
 import { MessageList } from "@/components/MessageList";
 import { ThreadReader } from "@/components/ThreadReader";
 import { FlowView } from "@/components/FlowView";
@@ -46,6 +47,13 @@ export function App() {
   const [animatingReset, setAnimatingReset] = useState(false);
   // Settings stays mounted after its first use so its close animation can play.
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [todoSelection, setTodoSelection] = useState<TodoSelection | null>(null);
+  const openTodos = useCallback(() => {
+    setTodoSelection({ accountId: useWaftmailStore.getState().activeAccountId });
+  }, []);
+  const openMessageTodos = useCallback((accountId: string, message: NonNullable<TodoSelection["message"]>) => {
+    setTodoSelection({ accountId, message });
+  }, []);
   const containerRef = useRef<HTMLDivElement>(null);
   const listPaneRef = useRef<HTMLDivElement>(null);
   // Before an update restarts the app, every compose window saves its draft and closes.
@@ -201,7 +209,7 @@ export function App() {
           inert={updater.installing}
           className="h-screen w-screen flex overflow-hidden bg-transparent text-[var(--waftmail-ink)]"
         >
-          <Sidebar updater={updater} />
+          <Sidebar updater={updater} onOpenTodos={openTodos} />
 
           <div className="flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
@@ -237,7 +245,7 @@ export function App() {
                           transition={{ duration: 0.18, ease: EASE_APPLE }}
                           className="w-full h-full flex"
                         >
-                          <ThreadReader isOverlay onCloseOverlay={closeOverlay} />
+                          <ThreadReader isOverlay onCloseOverlay={closeOverlay} onExtractTodos={openMessageTodos} />
                         </motion.div>
                       ) : (
                         <motion.div
@@ -294,7 +302,7 @@ export function App() {
                         />
                       </div>
 
-                      <ThreadReader />
+                      <ThreadReader onExtractTodos={openMessageTodos} />
                     </>
                   )}
                 </motion.div>
@@ -305,6 +313,7 @@ export function App() {
           <CommandPalette />
           <MovePicker />
           <AddAccountModal />
+          {todoSelection && <MailTodos selection={todoSelection} onClose={() => setTodoSelection(null)} />}
           <Suspense fallback={null}>
             {(settingsOpen || settingsLoaded) && <SettingsModal updater={updater} />}
           </Suspense>

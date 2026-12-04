@@ -40,6 +40,7 @@ import {
   Ban,
   Search,
   MoreHorizontal,
+  ListTodo,
   FileDown,
   FileCode2,
   Printer,
@@ -579,9 +580,11 @@ function ReaderSkeleton() {
 export const ThreadReader = memo(function ThreadReader({
   isOverlay,
   onCloseOverlay,
+  onExtractTodos,
 }: {
   isOverlay?: boolean;
   onCloseOverlay?: () => void;
+  onExtractTodos?: (accountId: string, message: { id: string; subject: string }) => void;
 }) {
   const locale = useUiLanguage();
   const {
@@ -893,6 +896,10 @@ export const ThreadReader = memo(function ThreadReader({
   }
 
   const { summary, messages } = activeDetail;
+  const todoMessage = onExtractTodos && !summary.isSpam && !summary.isTrash
+    ? messages.filter((message) => !message.isDraft && !message.isSpam && !message.otpCode &&
+      message.from.email.toLowerCase() !== summary.accountEmail.toLowerCase()).at(-1)
+    : undefined;
   const lastSender = lastMessage?.from ?? { name: "", email: "" };
 
   const displaySubject =
@@ -1293,6 +1300,16 @@ export const ThreadReader = memo(function ThreadReader({
                   <span className="flex-1">{uiText("转发")}</span>
                   <span className="text-[11px] opacity-55 font-mono">F</span>
                 </DropdownMenu.Item>
+
+                {todoMessage && onExtractTodos && (
+                  <DropdownMenu.Item
+                    onSelect={() => onExtractTodos(summary.accountId, { id: todoMessage.id, subject: todoMessage.subject || summary.subject })}
+                    className="flex items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-accent)] data-[highlighted]:text-white"
+                  >
+                    <ListTodo className="w-[15px] h-[15px] opacity-80" />
+                    <span className="flex-1">{uiText("提取待办")}</span>
+                  </DropdownMenu.Item>
+                )}
 
                 <DropdownMenu.Separator className="my-1.5 mx-2 h-[0.5px] bg-[var(--waftmail-border-strong)]" />
 

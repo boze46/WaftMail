@@ -131,6 +131,21 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_message_labels_label ON message_labels(label,message_id);
 
+        CREATE TABLE IF NOT EXISTS mail_todo_scans (
+            message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS mail_todos (
+            id TEXT PRIMARY KEY NOT NULL,
+            message_id TEXT NOT NULL REFERENCES mail_todo_scans(message_id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            due_on TEXT,
+            completed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_mail_todos_message ON mail_todos(message_id);
+        CREATE INDEX IF NOT EXISTS idx_messages_todo_recency ON messages(date DESC)
+            WHERE in_inbox=1 AND is_unread=1 AND is_spam=0 AND is_trash=0 AND is_draft=0 AND is_sent=0;
+
         CREATE TABLE IF NOT EXISTS draft_payloads (
             message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
             request TEXT NOT NULL, state TEXT NOT NULL, send_at INTEGER, error TEXT

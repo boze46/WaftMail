@@ -48,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring xdg-utils xvfb xauth xdotool webkit2gtk-driver imagemagick
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring xdg-utils xvfb xauth xdotool webkit2gtk-driver imagemagick fonts-noto-cjk
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - name: Install frontend dependencies
@@ -64,6 +64,17 @@ jobs:
         env:
           WAFT_REQUIRE_BROWSER: "1"
         run: node --test --test-name-pattern '^Chromium:' tests/browser/main-titlebar.test.mjs
+      - name: Verify mailbox organization, to-dos and image paste
+        shell: bash
+        env:
+          WAFT_REQUIRE_BROWSER: "1"
+        run: WAFT_VISUAL_DIRECTORY="$RUNNER_TEMP/waft-community-ui" node --test tests/browser/community-feedback.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: community-ui-${{ runner.os }}
+          path: ${{ runner.temp }}/waft-community-ui
+          retention-days: 7
       - name: Run Rust tests
         run: cargo test --locked --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml
       - name: Build and verify the macOS test disk image
