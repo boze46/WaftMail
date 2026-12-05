@@ -376,6 +376,11 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0 text-[12px] text-[var(--waftmail-ink-3)] tabular-nums">
+              {msg.isAnswered && (
+                <span role="img" aria-label={uiText("已回复")} title={uiText("已回复")}>
+                  <Reply className="size-3.5" aria-hidden="true" />
+                </span>
+              )}
               {!isFlat && ([
                 { mode: "reply", title: uiText("回复这封邮件"), Icon: Reply },
                 { mode: "replyAll", title: uiText("全部回复这封邮件"), Icon: ReplyAll },

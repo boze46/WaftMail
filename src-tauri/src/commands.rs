@@ -909,7 +909,7 @@ pub async fn send_message(
     req: ComposeRequest,
 ) -> Result<SendResponse, String> {
     let _activity = crate::desktop_update::begin_activity()?;
-    let resp = sync::send_message_now(&state.db, &req).await?;
+    let resp = sync::send_message_now(&app, &state.db, &req).await?;
     let _ = app.emit("waftmail://data-changed", ());
     Ok(resp)
 }
@@ -1440,6 +1440,7 @@ pub(crate) fn persist_draft_checked(
             date: now,
             is_unread: false,
             is_starred: false,
+            is_answered: false,
             is_draft: true,
             is_sent: false,
             is_trash: false,
@@ -2076,6 +2077,7 @@ mod tests {
             date: 1_700_000_000_000,
             is_unread: false,
             is_starred: false,
+            is_answered: false,
             is_draft: false,
             is_spam: false,
             body_version: None,

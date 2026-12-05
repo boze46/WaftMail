@@ -72,6 +72,7 @@ fn source(id: &str, folder: &str, epoch: i64, subject: &str) -> UpsertMessageInp
         date: 100,
         is_unread: true,
         is_starred: false,
+        is_answered: false,
         is_draft: false,
         is_sent: false,
         is_trash: false,
@@ -598,7 +599,7 @@ fn imap_folders_epochs_and_failed_upsert_keep_independent_messages() {
     let newer = db
         .upsert_message(source(&a, &inbox, 52, "replacement"))
         .unwrap();
-    db.finish_imap_folder(&inbox, 52, 8, &[], &[(7, (false, true, false))], &[])
+    db.finish_imap_folder(&inbox, 52, 8, &[], &[(7, (false, true, false, false))], &[])
         .unwrap();
     assert!(db.get_thread_detail(&t1).unwrap().is_none());
     let now = db.get_thread_detail(&newer).unwrap().unwrap();
@@ -1259,7 +1260,9 @@ async fn smtp_session_delivers_three_envelopes_and_private_headers_stay_out_of_d
         (recipients, body)
     });
     let q = req("fixture");
-    let message = smtp::build_rfc5322_message("Sender", "sender@example.invalid", &q).unwrap();
+    let mut message = smtp::build_rfc5322_message("Sender", "sender@example.invalid", &q).unwrap();
+    let id = "<ba6e8195-73ae-4051-b540-25fab878c3c1@waftmail.local>";
+    smtp::identify_message(&mut message, id, 1_760_000_000_000);
     let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
         .port(port)
         .build();
@@ -1273,6 +1276,7 @@ async fn smtp_session_delivers_three_envelopes_and_private_headers_stay_out_of_d
         assert!(envelope.iter().any(|r| r.contains(address)));
     }
     assert!(!data.contains(&q.bcc[0]));
+    assert!(data.contains(&format!("Message-ID: {id}\r\n")), "{data}");
     assert!(data.contains("notes.txt"));
 }
 
@@ -2832,6 +2836,241 @@ async fn archive_session(stream: crate::mail::imap::BoxedStream) -> crate::mail:
         .await
         .map_err(|(err, _)| err)
         .unwrap()
+}
+
+#[tokio::test]
+async fn cpanel_sent_copy_survives_lost_append_confirmation_without_duplicates() {
+    use crate::db::DraftWrite;
+    use crate::mail::sync::drain_pending_ops;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let dir = scratch();
+    let path = dir.join("cpanel.sqlite");
+    let mut db = Database::open(&path).unwrap();
+    let a = own_account(&db, "cpanel", ProviderKind::CustomImap, AuthMethod::Password);
+    let sent = format!("{}:sent", a.id);
+    let request = req(&a.id);
+    let uuid = "ba6e8195-73ae-4051-b540-25fab878c3c1";
+    let local_id = format!("{}:local-sent:{uuid}", a.id);
+    let rfc_id = format!("<{uuid}@waftmail.local>");
+    let mut local = source(&a.id, &sent, 0, &request.subject);
+    local.id = local_id.clone();
+    local.rfc_message_id = rfc_id.clone();
+    local.remote_uid = None;
+    local.uid_validity = None;
+    local.provider_msg_id = Some(local_id.clone());
+    local.date = 1_760_000_000_000;
+    local.is_unread = false;
+    local.in_inbox = false;
+    local.is_sent = true;
+    db.save_local_draft_checked(local.clone(), &request, None, DraftWrite::SentCopy).unwrap();
+    let secret = crate::credentials::AccountSecret {
+        password: Some("fixture".into()), access_token: None, refresh_token: None,
+        expires_at: None, client_id: None,
+    };
+    let mut saved_mime = None;
+    // A failed search must not lead to APPEND. Then simulate a successful append whose
+    // tagged reply was lost, and a new connection that can already see that message.
+    for search in ["NO", "EMPTY", "FOUND"] {
+        let (client, server) = tokio::io::duplex(8192);
+        let server_id = rfc_id.clone();
+        let server = tokio::spawn(async move {
+            let mut io = BufReader::new(server);
+            loop {
+                let mut line = String::new();
+                if io.read_line(&mut line).await.unwrap() == 0 { return None; }
+                let (tag, command) = line.trim_end().split_once(' ').unwrap();
+                let extra = match command {
+                    command if command.starts_with("LOGIN ") => "",
+                    "LIST \"\" *" => concat!(
+                        "* LIST () \".\" INBOX\r\n",
+                        "* LIST () \".\" INBOX.Sent\r\n",
+                        "* LIST () \".\" Projects.Sent\r\n",
+                    ),
+                    "EXAMINE \"INBOX.Sent\"" => "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] valid\r\n",
+                    command if command == format!("UID SEARCH HEADER Message-ID \"{server_id}\"") => {
+                        if search == "NO" {
+                            io.write_all(format!("{tag} NO temporarily unavailable\r\n").as_bytes()).await.unwrap();
+                            continue;
+                        }
+                        if search == "FOUND" { "* SEARCH 41\r\n" } else { "* SEARCH\r\n" }
+                    }
+                    command if command.starts_with(r#"APPEND "INBOX.Sent" (\Seen) {"#) => {
+                        assert_eq!(search, "EMPTY");
+                        let (_, literal) = command.rsplit_once('{').unwrap();
+                        let len = literal.trim_end_matches('}').parse::<usize>().unwrap();
+                        io.write_all(b"+ Send literal\r\n").await.unwrap();
+                        let mut bytes = vec![0; len];
+                        io.read_exact(&mut bytes).await.unwrap();
+                        let mut end = [0; 2];
+                        io.read_exact(&mut end).await.unwrap();
+                        assert_eq!(&end, b"\r\n");
+                        return Some(bytes);
+                    }
+                    _ => panic!("Unexpected IMAP command: {command}"),
+                };
+                io.write_all(format!("{extra}{tag} OK done\r\n").as_bytes()).await.unwrap();
+            }
+        });
+        let mut session = Some(archive_session(Box::new(client)).await);
+        let result = drain_pending_ops(&db, &a, &secret, &mut session, |_| {}).await;
+        assert_eq!(result.is_ok(), search == "FOUND", "{result:?}");
+        drop(session);
+        let mime = server.await.unwrap();
+        assert_eq!(mime.is_some(), search == "EMPTY");
+        if mime.is_some() {
+            saved_mime = mime;
+            drop(db);
+            db = Database::open(&path).unwrap();
+        }
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), i64::from(search != "FOUND"));
+        db.nudge_failed_flags(&a.id).unwrap();
+    }
+
+    let bytes = saved_mime.unwrap();
+    let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+    let wire_id = parsed.message_id().unwrap();
+    assert_eq!(format!("<{wire_id}>"), rfc_id);
+    assert_eq!(parsed.bcc().and_then(|bcc| bcc.first()).and_then(|addr| addr.address()), Some(request.bcc[0].as_str()));
+    assert_eq!(parsed.attachment(0).unwrap().contents(), b"hello");
+    let folder = db.upsert_catalog_folder(&a.id, "Sent", "INBOX.Sent", "sent", None, 42, Some(true)).unwrap();
+    let mut remote = source(&a.id, &folder, 10, &request.subject);
+    remote.rfc_message_id = format!("<{wire_id}>");
+    remote.in_inbox = false;
+    remote.is_unread = false;
+    remote.remote_uid = Some(41);
+    remote.uid_validity = Some(10);
+    remote.is_sent = true;
+    let thread = db.upsert_message(remote).unwrap();
+    let detail = db.get_thread_detail(&thread).unwrap().unwrap();
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.messages[0].id, local_id);
+    assert_eq!(detail.messages[0].remote_uid, Some(41));
+    db.save_local_draft_checked(local, &request, None, DraftWrite::SentCopy).unwrap();
+    assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0, "a copy already fetched from Sent needs no write");
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_reply_marks_the_original_and_syncs_its_imap_flag() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "reply", ProviderKind::CustomImap, AuthMethod::Password);
+    let other = own_account(&db, "other", ProviderKind::CustomImap, AuthMethod::Password);
+    let inbox = format!("{}:inbox", a.id);
+    let mail = source(&a.id, &inbox, 10, "question");
+    let id = mail.id.clone();
+    let original = mail.rfc_message_id.clone();
+    let thread = db.upsert_message(mail).unwrap();
+    let unrelated = source(&other.id, &format!("{}:inbox", other.id), 10, "question");
+    let unrelated_id = unrelated.id.clone();
+    db.upsert_message(unrelated).unwrap();
+
+    let mut reply = req(&a.id);
+    reply.thread_id = Some(thread.clone());
+    assert!(!db.record_confirmed_reply(&reply, true).unwrap(), "forward or new mail");
+    reply.in_reply_to = Some(original.clone());
+    reply.account_id = other.id;
+    assert!(!db.record_confirmed_reply(&reply, true).unwrap(), "different sending account");
+    reply.account_id = a.id.clone();
+    assert!(db.record_confirmed_reply(&reply, true).unwrap());
+    assert!(!db.record_confirmed_reply(&reply, true).unwrap(), "same reply was already recorded");
+    assert!(!db.get_message_for_security(&unrelated_id).unwrap().unwrap().is_answered);
+    assert!(db.get_thread_detail(&thread).unwrap().unwrap().summary.is_answered);
+    db.finish_imap_folder(&inbox, 10, 8, &[], &[(7, (false, false, false, false))], &[]).unwrap();
+    assert!(db.get_message_for_security(&id).unwrap().unwrap().is_answered, "an older sync must not undo the local fact");
+
+    let (client, server) = tokio::io::duplex(4096);
+    let wire = tokio::spawn(async move {
+        let mut io = BufReader::new(server);
+        let mut commands = Vec::new();
+        loop {
+            let mut line = String::new();
+            if io.read_line(&mut line).await.unwrap() == 0 { break; }
+            let (tag, command) = line.trim_end().split_once(' ').unwrap();
+            if command == "SELECT \"INBOX\"" {
+                io.write_all(b"* 1 EXISTS\r\n* OK [UIDVALIDITY 10] valid\r\n").await.unwrap();
+            }
+            io.write_all(format!("{tag} OK done\r\n").as_bytes()).await.unwrap();
+            commands.push(command.to_owned());
+        }
+        commands
+    });
+    let secret = crate::credentials::AccountSecret {
+        password: Some("fixture".into()), access_token: None, refresh_token: None,
+        expires_at: None, client_id: None,
+    };
+    let mut session = Some(archive_session(Box::new(client)).await);
+    crate::mail::sync::drain_pending_ops(&db, &a, &secret, &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = wire.await.unwrap();
+    assert_eq!(&commands[1..], &[r#"SELECT "INBOX""#, r"UID STORE 7 +FLAGS.SILENT (\Answered)"]);
+
+    let mut follow_up = source(&a.id, &inbox, 10, "follow-up");
+    follow_up.id = format!("{inbox}:10:8");
+    follow_up.provider_msg_id = Some(follow_up.id.clone());
+    follow_up.remote_uid = Some(8);
+    follow_up.in_reply_to = original;
+    follow_up.date += 1;
+    assert_eq!(db.upsert_message(follow_up).unwrap(), thread);
+    assert!(!db.get_thread_detail(&thread).unwrap().unwrap().summary.is_answered);
+    assert!(db.get_message_for_security(&id).unwrap().unwrap().is_answered);
+}
+
+#[test]
+fn tray_unread_uses_only_real_inbox_threads() {
+    let db = Database::open_in_memory().unwrap();
+    db.seed_demo_if_empty().unwrap();
+    assert!(!db.has_unread_inbox().unwrap());
+    let a = own_account(&db, "tray", ProviderKind::CustomImap, AuthMethod::Password);
+    let inbox = format!("{}:inbox", a.id);
+    let mut mail = source(&a.id, &inbox, 1, "new inbox mail");
+    let mut spam = source(&a.id, &inbox, 1, "spam");
+    spam.id.push_str(":spam");
+    spam.remote_uid = Some(8);
+    spam.in_inbox = false;
+    spam.is_spam = true;
+    db.upsert_message(spam).unwrap();
+    assert!(!db.has_unread_inbox().unwrap());
+    db.upsert_message(mail.clone()).unwrap();
+    assert!(db.has_unread_inbox().unwrap());
+    mail.is_unread = false;
+    db.upsert_message(mail).unwrap();
+    assert!(!db.has_unread_inbox().unwrap());
+}
+
+#[test]
+fn replied_flag_upgrade_keeps_cached_messages_and_imap_uid_cursors() {
+    let dir = scratch();
+    let path = dir.join("upgrade.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = own_account(&db, "upgrade", ProviderKind::CustomImap, AuthMethod::Password);
+    let inbox = format!("{}:inbox", a.id);
+    let snapshot = format!("imap_snapshot:{inbox}");
+    let mail = source(&a.id, &inbox, 10, "original body");
+    let id = mail.id.clone();
+    db.upsert_message(mail).unwrap();
+    db.finish_imap_folder(&inbox, 10, 8, &[], &[], &[]).unwrap();
+    db.set_sync_cursor(&a.id, &snapshot, "before").unwrap();
+    db.set_sync_cursor(&a.id, "other_scope", "keep").unwrap();
+    drop(db);
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "ALTER TABLE messages DROP COLUMN is_answered;
+         ALTER TABLE messages DROP COLUMN answered_here;
+         ALTER TABLE threads DROP COLUMN is_answered;
+         PRAGMA user_version=11;"
+    ).unwrap();
+    let db = Database::open(&path).unwrap();
+    let message = db.get_message_for_security(&id).unwrap().unwrap();
+    assert!(!message.is_answered);
+    assert_eq!(message.text_body, "original body");
+    assert_eq!(db.get_folder_sync_info(&a.id, "INBOX").unwrap(), (10, 8));
+    assert_eq!(db.get_sync_cursor(&a.id, &snapshot).unwrap(), None);
+    assert_eq!(db.get_sync_cursor(&a.id, "other_scope").unwrap().as_deref(), Some("keep"));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn inbox_message(db: &Database, a: &str, uid: i64, subject: &str) -> String {

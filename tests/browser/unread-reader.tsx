@@ -21,14 +21,14 @@ function letter(index: number): ThreadDetail {
     summary: {
       id, subject, accountId: account.id, accountEmail: account.email, accountColor: account.color,
       snippet: subject, participants: [sender], lastDate: date, messageCount: 1, isUnread: true,
-      inInbox: true, isStarred: false, isDraft: false, isSent: false, isTrash: false,
+      inInbox: true, isStarred: false, isAnswered: index === 1, isDraft: false, isSent: false, isTrash: false,
       isImportant: false, isArchived: false, isSpam: false, hasAttachments: false,
       folderId: "inbox", trackerCount: 0, labels: [],
     },
     messages: [{
       id, subject, threadId: id, accountId: account.id, rfcMessageId: id + "@example.test",
       from: sender, replyTo: null, to: [], cc: [], bcc: [], snippet: subject, date,
-      isUnread: true, isStarred: false, isDraft: false, htmlBody: "<p>" + subject + "</p>",
+      isUnread: true, isStarred: false, isAnswered: index === 1, isDraft: false, htmlBody: "<p>" + subject + "</p>",
       textBody: subject, trackerCount: 0, trackerVendors: [], attachments: [],
     }],
   };

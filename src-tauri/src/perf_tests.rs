@@ -83,6 +83,7 @@ pub(crate) fn mail(account: &str, folder: &str, uid: i64, html: String) -> Upser
         date: 1_700_000_000_000 + uid * 60_000,
         is_unread: uid % 3 == 0,
         is_starred: uid % 11 == 0,
+        is_answered: false,
         is_draft: false,
         is_sent: false,
         is_trash: false,

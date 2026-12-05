@@ -20,3 +20,9 @@ export function wideMailIsReadable(result) {
   return Boolean(result && result.scrollWidth > result.width && result.scrolled
     && result.endVisible && result.color !== "rgb(7, 7, 7)");
 }
+
+export const inspectReplyBadge = String.raw`(() => {
+  const badge = document.querySelector('[data-tour=reader] [role="img"][aria-label="Répondu"]');
+  const bounds = badge?.getBoundingClientRect();
+  return Boolean(bounds && bounds.width > 0 && bounds.left >= 0 && bounds.right <= window.innerWidth);
+})()`;

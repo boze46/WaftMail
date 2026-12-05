@@ -338,6 +338,12 @@ const ThreadRow = memo(function ThreadRow({
                   )}
                 />
               )}
+              {t.isAnswered && (
+                <span className="shrink-0 text-[var(--waftmail-ink-3)]" role="img"
+                  aria-label={uiText("已回复")} title={uiText("已回复")}>
+                  <Reply className="size-3.5" aria-hidden="true" />
+                </span>
+              )}
               {t.messageCount > 1 && (
                 <span className="text-[10.5px] font-medium text-[var(--waftmail-ink-3)] tabular-nums">
                   {t.messageCount}

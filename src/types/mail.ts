@@ -113,6 +113,7 @@ export interface ThreadSummary {
   messageCount: number;
   isUnread: boolean;
   isStarred: boolean;
+  isAnswered?: boolean;
   isImportant: boolean;
   inInbox: boolean;
   isArchived: boolean;
@@ -160,6 +161,7 @@ export interface MessageDetail {
   date: number;
   isUnread: boolean;
   isStarred: boolean;
+  isAnswered?: boolean;
   isDraft: boolean;
   isSpam?: boolean;
   bodyVersion?: number;

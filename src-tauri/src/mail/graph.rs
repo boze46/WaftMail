@@ -451,6 +451,7 @@ pub(crate) async fn sync_graph_folder(
                 date,
                 is_unread: !m.is_read.unwrap_or(false),
                 is_starred,
+                is_answered: false,
                 is_draft: m.is_draft.unwrap_or(false),
                 is_sent: role == "sent",
                 is_trash: role == "trash",

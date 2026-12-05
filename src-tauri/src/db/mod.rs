@@ -29,6 +29,7 @@ use uuid::Uuid;
 pub const SPAM_UNDO_MS: i64 = 8000;
 const LOCAL_ONLY_ACCOUNT: &str = "(a.provider = 'demo' OR CASE WHEN json_valid(a.server_config_json)
     THEN json_type(a.server_config_json, '$.pop3') IS 'object' ELSE 0 END)";
+pub(crate) const SAVE_SENT_COPY: &str = "saveSentCopy";
 pub(crate) const GMAIL_IMAP_PREFIX: &str = "gmail-imap:";
 // A Gmail message can have a UID in several folders. Keep each copy for IMAP operations
 // and show one stable representative in a conversation or search.
@@ -62,6 +63,7 @@ pub struct UpsertMessageInput {
     pub date: i64,
     pub is_unread: bool,
     pub is_starred: bool,
+    pub is_answered: bool,
     pub is_draft: bool,
     pub is_sent: bool,
     pub is_trash: bool,
@@ -172,8 +174,20 @@ struct NewInbox {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum DraftWrite<'a> {
     Upsert,
+    SentCopy,
     Create,
     Update(&'a str),
+}
+
+pub(crate) struct SentCopy {
+    pub request: ComposeRequest,
+    pub sender: Participant,
+    pub rfc_message_id: String,
+    pub date: i64,
+}
+
+pub(crate) fn sent_copy_uuid(message_id: &str) -> Option<Uuid> {
+    Uuid::parse_str(message_id.strip_prefix('<')?.strip_suffix("@waftmail.local>")?).ok()
 }
 
 impl Database {
@@ -328,6 +342,18 @@ impl Database {
     pub fn has_real_account(&self) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         has_real_account(&conn)
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn has_unread_inbox(&self) -> Result<bool, String> {
+        let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts a JOIN threads t ON t.account_id=a.id
+             WHERE a.provider!='demo' AND t.in_inbox=1 AND t.is_unread=1
+               AND t.is_trash=0 AND t.is_spam=0 AND t.snooze_until IS NULL)",
+            [],
+            |row| row.get(0),
+        ).map_err(|err| err.to_string())
     }
 
     pub fn demo_account_ids(&self) -> Result<Vec<String>, String> {
@@ -1095,6 +1121,23 @@ impl Database {
         } else {
             previous
         };
+        // A copy fetched from the server takes over the locally visible Sent row.
+        let previous = if previous.is_none() && input.remote_uid.is_some()
+            && input.is_sent && !input.is_trash
+        {
+            if let Some(uuid) = sent_copy_uuid(&input.rfc_message_id) {
+                conn.query_row(
+                    "SELECT id,thread_id FROM messages WHERE id=?1 AND account_id=?2
+                     AND rfc_message_id=?3 AND remote_uid IS NULL AND is_sent=1 AND is_trash=0",
+                    params![format!("{}:local-sent:{uuid}", input.account_id), input.account_id, input.rfc_message_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ).optional().map_err(|e| e.to_string())?
+            } else {
+                None
+            }
+        } else {
+            previous
+        };
         let message_id = previous
             .as_ref()
             .map(|p| p.0.clone())
@@ -1209,14 +1252,14 @@ impl Database {
                 subject, snippet, from_name, from_email, to_json, cc_json, bcc_json,
                 date, is_unread, is_starred, is_draft, is_sent, is_trash, is_spam,
                 in_inbox, list_unsubscribe, list_unsubscribe_post, otp_code,
-                local_state, reply_to_json
+                local_state, reply_to_json, is_answered
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22, ?23, ?24,
                 ?25, ?26, ?27, ?28,
-                ?29, ?30
+                ?29, ?30, ?31
             )
             ON CONFLICT(id) DO UPDATE SET
                 account_id=excluded.account_id,
@@ -1241,7 +1284,8 @@ impl Database {
                 is_trash = excluded.is_trash,
                 is_spam = excluded.is_spam,
                 in_inbox = excluded.in_inbox,
-                local_state = excluded.local_state, reply_to_json = excluded.reply_to_json
+                local_state = excluded.local_state, reply_to_json = excluded.reply_to_json,
+                is_answered = excluded.is_answered
             "#,
             params![
                 message_id,
@@ -1274,6 +1318,7 @@ impl Database {
                 otp_code,
                 input.local_state,
                 serde_json::to_string(&input.reply_to).map_err(|e| e.to_string())?,
+                input.is_answered,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1547,7 +1592,7 @@ impl Database {
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         let id = input.id.clone();
         let valid = match write {
-            DraftWrite::Upsert => true,
+            DraftWrite::Upsert | DraftWrite::SentCopy => true,
             DraftWrite::Create => !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
                 [&id],
@@ -1578,11 +1623,52 @@ impl Database {
         if locked {
             return Err("邮件已进入发送流程，请先查看发送状态".into());
         }
-        Self::write_message(&tx, input)?;
+        let server_copy = matches!(write, DraftWrite::SentCopy);
+        if server_copy && tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM message_references r JOIN messages m ON m.thread_id=r.thread_id
+                WHERE r.account_id=?1 AND r.reference_id=?2 AND m.account_id=?1 AND m.rfc_message_id=?3
+                  AND m.remote_uid IS NOT NULL AND m.is_sent=1 AND m.is_trash=0
+             )",
+            params![input.account_id, input.rfc_message_id.trim_matches(['<', '>']), input.rfc_message_id],
+            |row| row.get::<_, bool>(0),
+        ).map_err(|err| err.to_string())? {
+            // Some SMTP servers file a copy that sync can already have read.
+            return Ok(());
+        }
+        let (thread, _, _) = Self::write_message(&tx, input)?;
         tx.execute("INSERT INTO draft_payloads(message_id,request,state,send_at) VALUES (?1,?2,?3,?4)
             ON CONFLICT(message_id) DO UPDATE SET request=excluded.request,state=excluded.state,send_at=excluded.send_at,error=NULL",
             params![id,serde_json::to_string(request).map_err(|e|e.to_string())?,state,send_at]).map_err(|e|e.to_string())?;
+        if server_copy {
+            enqueue_mutation(&tx, &request.account_id, MutationOpPayload {
+                thread_id: thread,
+                action: SAVE_SENT_COPY.into(),
+                message_id: Some(id),
+                ..Default::default()
+            }, None)?;
+        }
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn sent_copy(&self, account_id: &str, id: &str) -> Result<Option<SentCopy>, String> {
+        let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        let row: Option<(String, String, String, String, i64)> = conn.query_row(
+            "SELECT d.request,m.from_name,m.from_email,m.rfc_message_id,m.date
+             FROM draft_payloads d JOIN messages m ON m.id=d.message_id
+             WHERE m.id=?1 AND m.account_id=?2 AND d.state='sent'
+               AND m.is_sent=1 AND m.is_trash=0 AND m.remote_uid IS NULL",
+            params![id, account_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional().map_err(|e| e.to_string())?;
+        row.map(|(request, name, email, rfc_message_id, date)| {
+            Ok(SentCopy {
+                request: serde_json::from_str(&request).map_err(|e| e.to_string())?,
+                sender: Participant { name, email },
+                rfc_message_id,
+                date,
+            })
+        }).transpose()
     }
 
     pub fn draft_request(&self, id: &str) -> Result<Option<ComposeRequest>, String> {
@@ -1757,17 +1843,17 @@ impl Database {
         &self,
         folder: &str,
         epoch: i64,
-    ) -> Result<HashMap<u32, (bool, bool, bool)>, String> {
+    ) -> Result<HashMap<u32, (bool, bool, bool, bool)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT remote_uid,is_unread,is_starred,is_draft FROM messages
+                "SELECT remote_uid,is_unread,is_starred,is_draft,is_answered FROM messages
             WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid IS NOT NULL",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![folder, epoch], |r| {
-                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<_>>()
@@ -1792,7 +1878,7 @@ impl Database {
         epoch: i64,
         next: i64,
         vanished: &[u32],
-        flags: &[(u32, (bool, bool, bool))],
+        flags: &[(u32, (bool, bool, bool, bool))],
         gmail_ids: &[(u32, String)],
     ) -> Result<(), String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
@@ -1816,12 +1902,12 @@ impl Database {
             if let Some(t)=tx.query_row("DELETE FROM messages WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3 RETURNING thread_id",
                 params![folder,epoch,uid],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())? {threads.insert(t);}
         }
-        for (uid, (unread, starred, draft)) in flags {
+        for (uid, (unread, starred, draft, answered)) in flags {
             if let Some(t) = tx
                 .query_row(
-                    "UPDATE messages SET is_unread=?4,is_starred=?5,is_draft=?6
+                    "UPDATE messages SET is_unread=?4,is_starred=?5,is_draft=?6,is_answered=?7
                 WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3 RETURNING thread_id",
-                    params![folder, epoch, uid, unread, starred, draft],
+                    params![folder, epoch, uid, unread, starred, draft, answered],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()
@@ -2073,7 +2159,7 @@ pub(crate) fn thread_list_query_triaged(
                    (SELECT sa.risk_level FROM security_analyses sa
                     JOIN messages m2 ON m2.id = sa.message_id
                     WHERE m2.thread_id = t.id AND m2.is_spam = {only_spam}
-                    ORDER BY CASE sa.risk_level WHEN 'danger' THEN 2 WHEN 'caution' THEN 1 ELSE 0 END DESC, sa.score DESC LIMIT 1) AS security_risk
+                    ORDER BY CASE sa.risk_level WHEN 'danger' THEN 2 WHEN 'caution' THEN 1 ELSE 0 END DESC, sa.score DESC LIMIT 1) AS security_risk, t.is_answered
             FROM threads t
             JOIN accounts a ON a.id = t.account_id
             {message_join}
@@ -2117,7 +2203,7 @@ impl Database {
                        (SELECT sa.risk_level FROM security_analyses sa
                         JOIN messages m2 ON m2.id = sa.message_id
                         WHERE m2.thread_id = t.id AND (?2 IS NULL OR m2.is_spam=?2)
-                        ORDER BY CASE sa.risk_level WHEN 'danger' THEN 2 WHEN 'caution' THEN 1 ELSE 0 END DESC, sa.score DESC LIMIT 1) AS security_risk
+                        ORDER BY CASE sa.risk_level WHEN 'danger' THEN 2 WHEN 'caution' THEN 1 ELSE 0 END DESC, sa.score DESC LIMIT 1) AS security_risk, t.is_answered
                 FROM threads t
                 JOIN accounts a ON a.id = t.account_id
                 WHERE t.id = ?1
@@ -2552,7 +2638,8 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt=conn.prepare("SELECT p.op_id,p.account_id,COALESCE(t.subject,'原邮件已变更'),
           json_extract(p.payload_json,'$.action'),p.last_error,
-          json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar') AND instr(p.last_error,?1)=1
+          (json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar','answered') AND instr(p.last_error,?1)=1)
+          OR json_extract(p.payload_json,'$.action')='saveSentCopy'
           FROM pending_ops p
           LEFT JOIN threads t ON t.id=json_extract(p.payload_json,'$.thread_id') AND t.account_id=p.account_id
           WHERE p.state='review' ORDER BY p.seq").map_err(|e|e.to_string())?;
@@ -2595,8 +2682,9 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "UPDATE pending_ops SET state='pending',attempt=0,next_attempt_at=?2,last_error=NULL,updated_at=?2
-              WHERE op_id=?1 AND state='review' AND instr(last_error,?3)=1
-                AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar')
+              WHERE op_id=?1 AND state='review' AND (
+                (instr(last_error,?3)=1 AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar','answered'))
+                OR json_extract(payload_json,'$.action')='saveSentCopy')
               RETURNING account_id",
             params![id, Utc::now().timestamp_millis(), crate::mail::sync::FLAG_RETRIES_EXHAUSTED],
             |row| row.get(0),
@@ -2607,7 +2695,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "UPDATE pending_ops SET next_attempt_at=?2 WHERE account_id=?1 AND state='failed'
-              AND next_attempt_at>?2 AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar')
+              AND next_attempt_at>?2 AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar','answered','saveSentCopy')
               AND lower(COALESCE(last_error,'')) NOT LIKE '%limit%'
               AND lower(COALESCE(last_error,'')) NOT LIKE '%too many%'
               AND lower(COALESCE(last_error,'')) NOT LIKE '%throttl%'",
@@ -2950,6 +3038,48 @@ impl Database {
         Ok(ids.last().cloned())
     }
 
+    /// Record only confirmed replies, scoped to the source message in the sending account.
+    pub(crate) fn record_confirmed_reply(
+        &self, req: &ComposeRequest, use_imap: bool,
+    ) -> Result<bool, String> {
+        let (Some(thread), Some(original)) = (&req.thread_id, &req.in_reply_to) else {
+            return Ok(false);
+        };
+        if original.trim().is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let originals = {
+            let mut stmt = tx.prepare(
+                "UPDATE messages SET answered_here=1 WHERE account_id=?1 AND thread_id=?2
+                   AND rfc_message_id=?3 AND is_sent=0 AND is_draft=0 AND answered_here=0
+                 RETURNING id, remote_uid IS NOT NULL AND is_answered=0"
+            ).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![req.account_id, thread, original], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            }).map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
+        };
+        if !originals.is_empty() {
+            recompute_thread_aggregates(&tx, thread, &[])?;
+        }
+        let mut queued = false;
+        for (id, needs_remote_flag) in originals {
+            if use_imap && needs_remote_flag {
+                enqueue_mutation(&tx, &req.account_id, MutationOpPayload {
+                    thread_id: thread.clone(),
+                    action: "answered".into(),
+                    message_id: Some(id),
+                    ..Default::default()
+                }, None)?;
+                queued = true;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(queued)
+    }
+
     pub(crate) fn reply_provider_message(
         &self, req: &ComposeRequest, provider: &str,
     ) -> Result<Option<String>, String> {
@@ -3273,7 +3403,8 @@ const MESSAGE_SELECT: &str = "SELECT m.id,m.thread_id,m.account_id,m.remote_uid,
     CASE WHEN ?3 THEN '' ELSE COALESCE(g.html,b.html,'') END,
     CASE WHEN ?3 THEN '' ELSE COALESCE(g.text,b.text,'') END,m.tracker_count,
     m.tracker_vendors_json,m.otp_code,m.list_unsubscribe,m.list_unsubscribe_post,m.local_state,
-    m.reply_to_json,s.payload_json,m.is_spam,CASE WHEN ?3 THEN COALESCE(b.body_version,0) END
+    m.reply_to_json,s.payload_json,m.is_spam,CASE WHEN ?3 THEN COALESCE(b.body_version,0) END,
+    (m.is_answered OR m.answered_here)
     FROM messages m LEFT JOIN message_bodies b ON b.message_id=m.id
     LEFT JOIN gmail_message_bodies g ON g.id=b.shared_body_id
     LEFT JOIN security_analyses s ON s.message_id=m.id";
@@ -3321,6 +3452,7 @@ fn map_message(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         is_draft: row.get::<_, i64>(15)? != 0,
         is_spam: row.get(26)?,
         body_version: row.get(27)?,
+        is_answered: row.get(28)?,
         html_body: row.get(16)?,
         text_body: row.get(17)?,
         tracker_count: row.get(18)?,
@@ -3733,7 +3865,11 @@ fn enqueue_mutation(
         account_id: account_id.to_string(),
         queue: "mutation".into(),
         kind: "action".into(),
-        slot_key: format!("thread:{}", payload.thread_id),
+        slot_key: if payload.action == SAVE_SENT_COPY {
+            format!("sent-copy:{}", payload.message_id.as_deref().ok_or("缺少发件副本 ID")?)
+        } else {
+            format!("thread:{}", payload.thread_id)
+        },
         payload_json: serde_json::to_string(&payload).map_err(|e| e.to_string())?,
         seq: conn.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM pending_ops", [], |r| r.get(0))
             .map_err(|e| e.to_string())?,
@@ -3848,6 +3984,7 @@ fn map_thread_row(row: &rusqlite::Row) -> rusqlite::Result<ThreadSummary> {
         labels: serde_json::from_str(&l_json).unwrap_or_default(),
         folder_id: row.get(23)?,
         security_risk: row.get(24).ok().flatten(),
+        is_answered: row.get(25)?,
     })
 }
 
@@ -3941,7 +4078,8 @@ fn recompute_thread_aggregates(
             r#"
             SELECT subject, snippet, from_name, from_email, date,
                    is_unread, is_starred, is_draft, is_sent, is_trash, is_spam,
-                   in_inbox, tracker_count, otp_code, folder_id, id, provider_msg_id
+                   in_inbox, tracker_count, otp_code, folder_id, id, provider_msg_id,
+                   (is_answered OR answered_here)
             FROM messages
             WHERE thread_id = ?1
             ORDER BY date ASC, rowid ASC
@@ -3967,6 +4105,7 @@ fn recompute_thread_aggregates(
         folder_id: String,
         id: String,
         provider_msg_id: Option<String>,
+        is_answered: bool,
     }
 
     let rows = stmt
@@ -3989,6 +4128,7 @@ fn recompute_thread_aggregates(
                 folder_id: r.get(14)?,
                 id: r.get(15)?,
                 provider_msg_id: r.get(16)?,
+                is_answered: r.get(17)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -4016,6 +4156,9 @@ fn recompute_thread_aggregates(
     let mut any_starred = false;
     let mut any_draft = false;
     let last_sent = msgs.iter().rev().find(|m| m.is_sent && !m.is_spam && !m.is_trash && !m.is_draft);
+    let is_answered = msgs.iter().rev()
+        .find(|m| !m.is_sent && !m.is_draft && !m.is_trash && !m.is_spam)
+        .is_some_and(|m| m.is_answered);
     let mut any_inbox = false;
     let mut total_trackers = 0_i64;
     let mut latest_otp: Option<String> = None;
@@ -4112,7 +4255,8 @@ fn recompute_thread_aggregates(
             folder_id = ?17,
             is_archived = CASE WHEN ?8 THEN 0 WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=?17 AND f.role='archive') THEN 1 ELSE is_archived END,
             last_sent_message_id = ?19,
-            last_sent_date = ?20
+            last_sent_date = ?20,
+            is_answered = ?21
         WHERE id = ?18
         "#,
         params![
@@ -4136,6 +4280,7 @@ fn recompute_thread_aggregates(
             thread_id,
             last_sent.map(|m| m.id.as_str()),
             last_sent.map(|m| m.date),
+            is_answered,
         ],
     )
     .map_err(|e| e.to_string())?;

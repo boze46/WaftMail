@@ -484,6 +484,7 @@ fn store_gmail_message(db: &Database, account_id: &str, msg: GmailMessage) -> Re
         date,
         is_unread,
         is_starred,
+        is_answered: false,
         is_draft,
         is_sent,
         is_trash,

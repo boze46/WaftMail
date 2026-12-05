@@ -385,7 +385,37 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     upgrade_to_v9(conn)?;
     upgrade_to_v10(conn)?;
     upgrade_to_v11(conn)?;
+    upgrade_to_v12(conn)?;
     revalidate_cached_otp(conn)
+}
+
+fn upgrade_to_v12(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= 12 {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 12 {
+        for (table, column) in [
+            ("messages", "is_answered"),
+            ("messages", "answered_here"),
+            ("threads", "is_answered"),
+        ] {
+            let present = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                params![table, column],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !present {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"
+                ))?;
+            }
+        }
+        // Read FLAGS once for existing IMAP messages, using their existing UIDs and bodies.
+        tx.execute("DELETE FROM sync_state WHERE scope LIKE 'imap_snapshot:%'", [])?;
+        tx.pragma_update(None, "user_version", 12)?;
+    }
+    tx.commit()
 }
 
 fn upgrade_to_v11(conn: &Connection) -> rusqlite::Result<()> {

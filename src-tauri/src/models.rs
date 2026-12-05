@@ -222,6 +222,8 @@ pub struct ThreadSummary {
     pub message_count: i64,
     pub is_unread: bool,
     pub is_starred: bool,
+    #[serde(default)]
+    pub is_answered: bool,
     pub is_important: bool,
     pub in_inbox: bool,
     pub is_archived: bool,
@@ -280,6 +282,8 @@ pub struct MessageDetail {
     pub date: i64,
     pub is_unread: bool,
     pub is_starred: bool,
+    #[serde(default)]
+    pub is_answered: bool,
     pub is_draft: bool,
     #[serde(default)]
     pub is_spam: bool,

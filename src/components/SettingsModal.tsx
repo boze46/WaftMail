@@ -1826,6 +1826,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                             unread: uiText("设为未读"),
                                             star: uiText("加星标"),
                                             unstar: uiText("取消星标"),
+                                            answered: uiText("已回复"),
+                                            saveSentCopy: uiText("保存服务器发件副本"),
                                             archive: uiText("归档"),
                                             unarchive: uiText("移回收件箱"),
                                             trash: uiText("移至废纸篓"),

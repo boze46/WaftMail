@@ -1,6 +1,6 @@
 use crate::models::{ComposeRequest, SendOutcome, SendResponse, ServerConfig};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
+use lettre::message::{header, Attachment, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::extension::ClientId;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -13,12 +13,12 @@ pub fn build_rfc5322_message(
     build_mime(from_name, from_email, req, false)
 }
 
-// Gmail addresses recipients from the MIME headers; SMTP uses its separate envelope.
+// Gmail needs Bcc in its API request; the private IMAP copy keeps it for the sender.
 pub(crate) fn build_mime(
     from_name: &str,
     from_email: &str,
     req: &ComposeRequest,
-    gmail: bool,
+    keep_bcc: bool,
 ) -> Result<Message, String> {
     let from_mbox: Mailbox = match format!("{from_name} <{from_email}>").parse() {
         Ok(m) => m,
@@ -29,7 +29,7 @@ pub(crate) fn build_mime(
 
     let mut builder = Message::builder().from(from_mbox).subject(&req.subject);
 
-    if gmail {
+    if keep_bcc {
         builder = builder.keep_bcc();
     }
     for addr in &req.to {
@@ -117,14 +117,23 @@ pub async fn test_smtp_connection(
     }
 }
 
+pub(crate) fn identify_message(message: &mut Message, rfc_id: &str, timestamp_ms: i64) {
+    let headers = message.headers_mut();
+    headers.set(header::MessageId::from(rfc_id.to_owned()));
+    if let Some(date) = chrono::DateTime::from_timestamp_millis(timestamp_ms) {
+        headers.set(header::Date::from(std::time::SystemTime::from(date)));
+    }
+}
+
 pub async fn send_via_smtp(
     cfg: &ServerConfig,
     from_name: &str,
     from_email: &str,
     password_or_token: &str,
     req: &ComposeRequest,
+    identity: Option<(&str, i64)>,
 ) -> SendResponse {
-    let message = match build_rfc5322_message(from_name, from_email, req) {
+    let mut message = match build_rfc5322_message(from_name, from_email, req) {
         Ok(m) => m,
         Err(detail) => {
             return SendResponse {
@@ -134,6 +143,10 @@ pub async fn send_via_smtp(
             }
         }
     };
+
+    if let Some((rfc_id, date)) = identity {
+        identify_message(&mut message, rfc_id, date);
+    }
 
     let creds = Credentials::new(from_email.to_string(), password_or_token.to_string());
     let mailer_res = if cfg.smtp_tls == "starttls" || cfg.smtp_port == 587 {
