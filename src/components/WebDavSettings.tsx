@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Cloud, ExternalLink, Loader2, LockKeyhole } from "lucide-react";
+import { ChevronDown, ChevronRight, Cloud, ExternalLink, Loader2 } from "lucide-react";
 import { PressButton } from "@/components/motion/PressButton";
 import { SettingsCard } from "@/components/SettingsRows";
 import { WebDavCredentialSettings } from "./WebDavCredentialSettings";
@@ -50,6 +50,7 @@ export function WebDavSettings() {
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const previewToken = useRef<string | null>(null);
+  const cardRef = useRef<HTMLElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
 
   async function loadStatus() {
@@ -103,6 +104,11 @@ export function WebDavSettings() {
   }
 
   const connected = !!status?.url;
+  const showSetup = expanded && !connected && !preview;
+  useEffect(() => {
+    if (showSetup) cardRef.current?.scrollIntoView({ block: "nearest" });
+  }, [showSetup]);
+
   const note = connected && status.lastSyncedAt
     ? uiText("{0} 个邮箱 · 同步于 {1}", status.accountCount, new Intl.DateTimeFormat(locale, {
         dateStyle: "short", timeStyle: "short",
@@ -137,22 +143,24 @@ export function WebDavSettings() {
   };
 
   return (
-    <section aria-label={uiText("WebDAV 同步")}>
+    <section ref={cardRef} className="scroll-mb-3" aria-label={uiText("WebDAV 同步")}>
       <SettingsCard>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-          <div className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-[var(--waftmail-wash)] text-[var(--waftmail-accent)]">
-            <LockKeyhole className="size-4" aria-hidden />
-          </div>
-          <div className="min-w-0 flex-1 basis-[10rem]" title={status?.url ?? undefined}>
-            <h3 className="text-[13px] font-medium">{uiText("WebDAV 同步")}</h3>
-            <p className="mt-0.5 text-[11px] leading-snug text-[var(--waftmail-ink-3)]">{note}</p>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
+          <div className="flex min-w-0 flex-1 basis-40 items-center gap-3">
+            <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)]">
+              <Cloud className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0" title={status?.url ?? undefined}>
+              <h3 className="text-[13px] font-medium leading-snug">{uiText("WebDAV 同步")}</h3>
+              <p className="mt-0.5 text-[11px] leading-snug text-[var(--waftmail-ink-2)]">{note}</p>
+            </div>
           </div>
           {connected ? (
-            <div className="flex flex-wrap gap-1">
-              <PressButton disabled={busy || !!preview || disconnecting} onClick={() => setDisconnecting(true)}>
+            <div className="ml-auto flex flex-wrap justify-end gap-1">
+              <PressButton className="rounded-full" disabled={busy || !!preview || disconnecting} onClick={() => setDisconnecting(true)}>
                 {uiText("断开连接")}
               </PressButton>
-              <PressButton variant="subtle" disabled={busy || !!preview || disconnecting} onClick={() => void perform(async () => {
+              <PressButton variant="subtle" className="rounded-full" disabled={busy || !!preview || disconnecting} onClick={() => void perform(async () => {
                 const result = await api.syncWebdavAccounts();
                 if (result) openPreview(result);
                 await loadStatus();
@@ -162,9 +170,12 @@ export function WebDavSettings() {
               </PressButton>
             </div>
           ) : (
-            <PressButton variant="subtle" disabled={!status || busy || !!preview} aria-expanded={expanded}
+            <PressButton variant="subtle" className="group ml-auto shrink-0 rounded-full px-3"
+              disabled={!status || busy || !!preview} aria-expanded={expanded}
+              aria-label={expanded ? uiText("收起") : uiText("连接 WebDAV")}
               onClick={() => { setExpanded(!expanded); setError(null); }}>
-              {expanded ? uiText("收起") : uiText("连接 WebDAV")}
+              {expanded ? uiText("收起") : uiText("连接")}
+              <ChevronDown className="size-3 shrink-0 group-aria-expanded:rotate-180" aria-hidden />
             </PressButton>
           )}
         </div>
@@ -173,7 +184,7 @@ export function WebDavSettings() {
 
         {issue && <p role="alert" className="break-words px-4 py-2.5 text-[11.5px] text-[var(--waftmail-amber)]">{issue}</p>}
 
-        {expanded && !connected && !preview && (
+        {showSetup && (
           <form className="space-y-2.5 px-4 py-3" onSubmit={(event) => {
             event.preventDefault();
             void perform(async () => openPreview(await api.previewWebdavSync(setup)));

@@ -2065,8 +2065,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             options={syncRangeOptions(settings.syncWindowDays)}
                           />
                         </SettingsCard>
-                        <WebDavSettings />
                         <AccountStoragePanel accounts={accounts} days={settings.syncWindowDays} />
+                        <WebDavSettings />
                       </>
                     )}
 
