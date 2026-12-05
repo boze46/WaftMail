@@ -50,7 +50,7 @@ export function WebDavSettings() {
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const previewToken = useRef<string | null>(null);
-  const cardRef = useRef<HTMLElement>(null);
+  const setupActions = useRef<HTMLDivElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
 
   async function loadStatus() {
@@ -106,7 +106,11 @@ export function WebDavSettings() {
   const connected = !!status?.url;
   const showSetup = expanded && !connected && !preview;
   useEffect(() => {
-    if (showSetup) cardRef.current?.scrollIntoView({ block: "nearest" });
+    if (!showSetup) return;
+    const frame = requestAnimationFrame(() => {
+      setupActions.current?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [showSetup]);
 
   const note = connected && status.lastSyncedAt
@@ -143,7 +147,7 @@ export function WebDavSettings() {
   };
 
   return (
-    <section ref={cardRef} className="scroll-mb-3" aria-label={uiText("WebDAV 同步")}>
+    <section aria-label={uiText("WebDAV 同步")}>
       <SettingsCard>
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
           <div className="flex min-w-0 flex-1 basis-40 items-center gap-3">
@@ -250,7 +254,7 @@ export function WebDavSettings() {
                 {uiText("至少 12 个字符。其他设备用同一个同步密码解密。")}
               </span>
             </label>
-            <div className="flex justify-end">
+            <div ref={setupActions} className="flex justify-end scroll-mb-6">
               <PressButton type="submit" variant="primary" disabled={busy}>
                 {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Cloud className="size-3.5" aria-hidden />}
                 {uiText("连接并预览")}

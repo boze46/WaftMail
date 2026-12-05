@@ -124,7 +124,10 @@ for (const engine of availableEngines()) {
         const pane = card.closest('.waftmail-scroll').getBoundingClientRect();
         const submit = card.querySelector('form button[type=submit]').getBoundingClientRect();
         return submit.top >= pane.top && submit.bottom <= pane.bottom + 1;
-      })()`);
+      })()`).catch(async (error) => {
+        await screenshot("webdav-account-setup-scroll-failure");
+        throw error;
+      });
       await run("darkMode");
       await until("document.documentElement.classList.contains('dark')");
       await screenshot(narrow ? "webdav-account-setup-dark-740" : "webdav-account-setup-dark");
