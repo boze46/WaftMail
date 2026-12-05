@@ -77,7 +77,8 @@ jobs:
       - name: Verify mail certificate diagnostics and retry
         env:
           WAFT_REQUIRE_BROWSER: "1"
-        run: node --test --test-name-pattern '^Chromium: certificate errors' tests/browser/mail-interactions.test.mjs
+        run: |
+          node --test --test-name-pattern '^Chromium: certificate errors' tests/browser/mail-interactions.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -88,6 +89,7 @@ jobs:
         run: cargo test --locked --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml
       - name: Verify Windows mail TLS with trusted and rejected certificates
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: pwsh
         run: ./.github/scripts/test-windows-mail-tls.ps1
       - name: Build, install and launch the macOS test disk image
