@@ -31,13 +31,97 @@ pub(crate) fn announce(app: &AppHandle, db: &Database) -> bool {
     {
         return false;
     }
-    let app = app.clone();
     let body = message(&settings.language);
+    #[cfg(target_os = "macos")]
+    if !tauri::is_dev() {
+        return macos::show(app, body);
+    }
+
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        match app.notification().builder().title("Waft").body(body).show() {
+        let notification = app.notification().builder().title("Waft").body(body);
+        #[cfg(target_os = "windows")]
+        let notification = notification.sound("Default");
+        #[cfg(target_os = "macos")]
+        let notification = notification.sound("NSUserNotificationDefaultSoundName");
+        match notification.show() {
             Ok(()) => tracing::debug!("desktop new-mail notification requested"),
             Err(error) => tracing::warn!(%error, "could not show desktop new-mail notification"),
         }
     });
     true
+}
+
+// Keep the native API available on the same versions of macOS as the app bundle.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod macos {
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
+    use objc2::{define_class, msg_send, AnyThread};
+    use objc2_foundation::{
+        NSObject, NSObjectProtocol, NSString, NSUserNotification, NSUserNotificationCenter,
+        NSUserNotificationCenterDelegate, NSUserNotificationDefaultSoundName,
+    };
+    use tauri::AppHandle;
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        struct WaftMailNotificationDelegate;
+
+        unsafe impl NSObjectProtocol for WaftMailNotificationDelegate {}
+
+        unsafe impl NSUserNotificationCenterDelegate for WaftMailNotificationDelegate {
+            #[unsafe(method(userNotificationCenter:shouldPresentNotification:))]
+            fn should_present(
+                &self,
+                _center: &NSUserNotificationCenter,
+                _notification: &NSUserNotification,
+            ) -> bool {
+                // Minimizing the last window can leave Waft as macOS's active app.
+                // The caller has already checked that no Waft window is in use.
+                true
+            }
+        }
+    );
+
+    thread_local! {
+        static DELEGATE: Retained<WaftMailNotificationDelegate> =
+            unsafe { msg_send![WaftMailNotificationDelegate::alloc(), init] };
+    }
+
+    fn notification(body: &str) -> Retained<NSUserNotification> {
+        let notification = NSUserNotification::new();
+        notification.setTitle(Some(&NSString::from_str("Waft")));
+        notification.setInformativeText(Some(&NSString::from_str(body)));
+        notification.setHasActionButton(false);
+        notification.setSoundName(Some(unsafe { NSUserNotificationDefaultSoundName }));
+        notification
+    }
+
+    pub(super) fn show(app: &AppHandle, body: &'static str) -> bool {
+        if let Err(error) = app.run_on_main_thread(move || {
+            let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+            DELEGATE.with(|delegate| {
+                // The delegate is unretained by the center. Keep it on the main thread.
+                unsafe { center.setDelegate(Some(ProtocolObject::from_ref(&**delegate))) };
+            });
+            center.deliverNotification(&notification(body));
+            tracing::debug!("desktop new-mail notification requested");
+        }) {
+            tracing::warn!(%error, "could not schedule desktop new-mail notification");
+            return false;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn new_mail_uses_the_macos_default_sound() {
+        let notification = notification(super::message("en"));
+        assert_eq!(
+            notification.soundName().as_deref(),
+            Some(unsafe { NSUserNotificationDefaultSoundName })
+        );
+    }
 }
