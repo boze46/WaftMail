@@ -1,0 +1,69 @@
+name: Waft v0.3.6 to v0.3.7 installation upgrade QA
+on:
+  push:
+    branches: [peng/waft-v0.3.7-desktop-qa]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    name: Install over v0.3.6 (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            bundle: dmg
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle: deb
+    env:
+      WAFT_CANDIDATE: '0c7cb6daf02f7cf151b087f7a98b7d23b46b29d9'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use the production candidate source without notification instrumentation
+        shell: bash
+        run: |
+          git restore --source "$WAFT_CANDIDATE" --worktree -- src-tauri/src/lib.rs
+          rm src-tauri/src/notification_qa.rs
+          git diff --exit-code "$WAFT_CANDIDATE" -- src public src-tauri package.json pnpm-lock.yaml
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install Linux build and test libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring xdg-utils xvfb xauth xdotool
+      - run: pnpm install --frozen-lockfile
+      - name: Build the v0.3.7 installer
+        env:
+          DEVELOPER_DIR: ${{ runner.os == 'macOS' && '/Applications/Xcode_26.3.app/Contents/Developer' || '' }}
+        run: pnpm tauri build --debug --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --ci --no-sign -- --locked
+      - name: Install the DMG over the signed v0.3.6 application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash .github/scripts/qa-v037-upgrade-mac.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg
+      - name: Upgrade an installed Windows v0.3.6 profile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $package = @(Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe)
+          if ($package.Count -ne 1) { throw 'Expected one Windows candidate.' }
+          ./.github/scripts/qa-v037-upgrade-windows.ps1 $package[0].FullName
+      - name: Upgrade the Linux DEB installation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash .github/scripts/qa-v037-upgrade-linux.sh src-tauri/target/x86_64-unknown-linux-gnu/debug/bundle/deb/*.deb

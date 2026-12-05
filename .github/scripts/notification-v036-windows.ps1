@@ -16,6 +16,12 @@ $app = $null
 try {
     $entry = Get-StartApps | Where-Object AppID -eq 'app.waftmail.desktop'
     if (!$entry) { throw 'The installer did not register the Waft notification identity.' }
+    $settingsPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+    foreach ($key in @($settingsPath, "$settingsPath\app.waftmail.desktop")) {
+        if (Test-Path $key) {
+            Get-ItemProperty $key | Format-List Enabled, ShowBanner, SoundFile, ShowInActionCenter, NOC_GLOBAL_SETTING_TOASTS_ENABLED | Out-String | Add-Content (Join-Path $report 'windows-settings.log')
+        }
+    }
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Windows.Forms
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -57,6 +63,9 @@ try {
     }
     cargo run --manifest-path .github/scripts/notification-v036-history/Cargo.toml --target-dir (Join-Path $env:RUNNER_TEMP 'waft-notification-history') | Tee-Object (Join-Path $report 'windows-history.log')
     if ($LASTEXITCODE -ne 0) { throw 'Windows history query could not run.' }
+    if (!(Select-String -Path (Join-Path $report 'windows-history.log') -SimpleMatch 'windows_history=received explicit_silent=false popup_suppressed=false' -Quiet)) {
+        throw 'The native toast was missing, silent, or marked to suppress the pop-up.'
+    }
 } finally {
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id }
     $uninstaller = Join-Path $installDir 'uninstall.exe'

@@ -15,11 +15,13 @@ fn observe() -> windows::core::Result<()> {
     );
     let records = ToastNotificationManager::History()?.GetHistoryWithId(&id)?;
     for i in 0..records.Size()? {
-        let xml = records.GetAt(i)?.Content()?.GetXml()?.to_string();
+        let toast = records.GetAt(i)?;
+        let xml = toast.Content()?.GetXml()?.to_string();
         if xml.contains("You have new mail.") {
             println!(
-                "windows_history=received explicit_silent={}",
-                xml.contains("silent=\"true\"")
+                "windows_history=received explicit_silent={} popup_suppressed={}",
+                xml.contains("silent=\"true\""),
+                toast.SuppressPopup()?
             );
             return Ok(());
         }

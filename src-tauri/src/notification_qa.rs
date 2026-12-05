@@ -1,4 +1,4 @@
-//! Temporary GitHub-hosted probe for the v0.3.6 inbox-to-notification path.
+//! Temporary GitHub-hosted probe for the inbox-to-notification path.
 use crate::{
     db::{Database, UpsertMessageInput},
     models::Participant,
@@ -140,11 +140,13 @@ fn macos_delivery() -> String {
                 .is_some_and(|body| body.to_string() == "You have new mail.")
             {
                 let sound: *const NSString = msg_send![&*note, soundName];
+                let presented: objc2::runtime::Bool = msg_send![&*note, isPresented];
                 return format!(
-                    "macos_history=received sound_configured={}",
+                    "macos_history=received sound_configured={} presented={}",
                     sound
                         .as_ref()
-                        .is_some_and(|name| !name.to_string().is_empty())
+                        .is_some_and(|name| !name.to_string().is_empty()),
+                    presented.as_bool()
                 );
             }
         }
