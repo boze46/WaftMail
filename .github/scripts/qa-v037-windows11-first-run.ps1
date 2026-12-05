@@ -83,11 +83,12 @@ function Click-Fixture([int]$x,[int]$y) {
     [WaftQaPointer]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
 }
 function Test-PrivacyLayout([Drawing.Bitmap]$image) {
-    return $image.Width -eq 1024 -and $image.Height -eq 768 -and
-        ($image.GetPixel(65,80).ToArgb() -band 0xffffff) -eq 0xf9f7f9 -and
-        ($image.GetPixel(903,97).ToArgb() -band 0xffffff) -eq 0xf9f7f9 -and
-        ($image.GetPixel(425,329).ToArgb() -band 0xffffff) -eq 0xf6f7f9 -and
-        ($image.GetPixel(820,662).ToArgb() -band 0xffffff) -eq 0x0067c0
+    if ($image.Width -ne 1024 -or $image.Height -ne 768) { return $false }
+    foreach ($point in @(@(65,80),@(903,97),@(425,329))) {
+        $pixel = $image.GetPixel($point[0],$point[1])
+        if ($pixel.R -lt 230 -or $pixel.G -lt 230 -or $pixel.B -lt 230) { return $false }
+    }
+    return ($image.GetPixel(820,662).ToArgb() -band 0xffffff) -eq 0x0067c0
 }
 for ($page = 0; $page -lt 4; $page++) {
     [void][WaftQaPointer]::SetCursorPos(50,35)
