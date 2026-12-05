@@ -1,3 +1,4 @@
+use super::tls;
 use crate::db::{Database, MutationOpPayload};
 use crate::models::{ServerConfig, TestConnectionResult};
 use async_imap::types::{Flag, NameAttribute};
@@ -7,10 +8,8 @@ use imap_proto::{AttributeValue, MailboxDatum, Response, Status};
 use mail_parser::MessageParser;
 use rustls::pki_types::ServerName;
 use std::path::Path;
-use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 
 pub(crate) trait AsyncRw: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug> AsyncRw for T {}
@@ -34,18 +33,6 @@ impl async_imap::Authenticator for XOAuth2Auth {
     }
 }
 
-pub(crate) fn build_tls_connector() -> Result<TlsConnector, String> {
-    let mut root_store = rustls::RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("初始化 TLS 协议版本失败: {e}"))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
-}
-
 pub(crate) async fn connect_imap(
     cfg: &ServerConfig,
     email: &str,
@@ -63,7 +50,7 @@ pub(crate) async fn connect_imap(
         .map_err(|e| format!("无法连接 IMAP 服务器 {addr}: {e}"))?;
 
     let stream: BoxedStream = if cfg.imap_tls {
-        let connector = build_tls_connector()?;
+        let connector = tls::connector()?;
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| format!("无效的 IMAP 主机名: {host}"))?;
         let tls = tokio::time::timeout(
@@ -72,7 +59,7 @@ pub(crate) async fn connect_imap(
         )
         .await
         .map_err(|_| format!("IMAP TLS 握手超时（{addr}）"))?
-        .map_err(|e| format!("IMAP TLS 握手失败: {e}"))?;
+        .map_err(|e| tls::connection_error("IMAP", "TLS 握手失败", &e))?;
         Box::new(tls)
     } else {
         // Plain TCP + STARTTLS upgrade
@@ -92,7 +79,7 @@ pub(crate) async fn connect_imap(
         .map_err(|_| "IMAP STARTTLS 协商超时".to_string())?
         .map_err(|e| format!("IMAP STARTTLS 不可用: {e}"))?;
         let inner = client.into_inner();
-        let connector = build_tls_connector()?;
+        let connector = tls::connector()?;
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| format!("无效的 IMAP 主机名: {host}"))?;
         let tls = tokio::time::timeout(
@@ -101,7 +88,7 @@ pub(crate) async fn connect_imap(
         )
         .await
         .map_err(|_| format!("IMAP STARTTLS 握手超时（{addr}）"))?
-        .map_err(|e| format!("IMAP STARTTLS 握手失败: {e}"))?;
+        .map_err(|e| tls::connection_error("IMAP", "STARTTLS 握手失败", &e))?;
         Box::new(tls)
     };
 
@@ -1408,6 +1395,7 @@ fn localized_folder_name(remote_name: &str, role: &str, delimiter: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn user_folders_with_system_words_keep_their_own_role() {
@@ -1982,7 +1970,7 @@ mod tests {
 
     #[test]
     fn builds_tls_connector_without_panicking() {
-        build_tls_connector().expect("TLS connector with explicit ring CryptoProvider");
+        tls::connector().expect("TLS connector with explicit ring CryptoProvider");
     }
 
     /// A one-folder IMAP server: UIDs 1 to 3 arrived in 2020, 4 to 6 yesterday. Each

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { availableEngines, buildTestBundle } from "./engines.mjs";
@@ -154,6 +155,34 @@ for (const engine of availableEngines()) {
       await run("click", "设置提醒");
       await until("!document.querySelector('dialog[open]')");
       assert.deepEqual(await read("fixture.pickedTimes()"), [await read("new Date(2090, 0, 5, 15, 30).getTime()")]);
+
+      await t.test("certificate errors stay readable and the connection test can be retried", async () => {
+        const assets = new URL("../../dist/assets/", import.meta.url);
+        const css = readdirSync(assets).filter(name => name.endsWith(".css"))
+          .map(name => readFileSync(new URL(name, assets), "utf8")).join("\n");
+        await read("document.head.appendChild(document.createElement('style')).textContent = " + JSON.stringify(css) + "; void 0");
+        await page.setViewport(740, 560);
+        for (const [language, mailbox, action, message] of [
+          ["zh-CN", "自定义邮箱", "测试收发连接", "无法验证 IMAP 服务器的证书。请检查网络或联系邮箱管理员。"],
+          ["en", "Custom mailbox", "Test connections", "Couldn’t verify the IMAP server certificate. Check your network or contact your mail administrator."],
+        ]) {
+          await run("open", "account", language);
+          await run("click", mailbox);
+          await until("!!document.querySelector('#waft-account-email')");
+          await run("type", "#waft-account-email", "certificate@example.test");
+          await run("type", "#waft-account-password", "fixture");
+          await run("click", action);
+          const result = "[...document.querySelectorAll('span')].find(s => s.textContent === " + JSON.stringify(message) + ")";
+          await until("!!" + result);
+          await until("(() => {const s = " + result + "; return s.clientWidth > 0 && s.scrollWidth <= s.clientWidth; })()");
+          assert.equal(await read("document.querySelector('#waft-account-email').value"), "certificate@example.test");
+          await run("click", action);
+          await until("fixture.accountsSubmitted().length === 2 && !!" + result);
+          assert.deepEqual((await read("fixture.accountsSubmitted()")).map(item => item.command), [
+            "test_imap_connection", "test_imap_connection",
+          ]);
+        }
+      });
 
       await t.test("testing a model key leaves sorting off and history requires its own action", async () => {
         await run("open", "decision");

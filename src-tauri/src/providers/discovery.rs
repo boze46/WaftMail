@@ -1424,7 +1424,7 @@ async fn tls_handshake(
     host: &str,
     tcp: TcpStream,
 ) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    let connector = crate::mail::imap::build_tls_connector().map_err(std::io::Error::other)?;
+    let connector = crate::mail::tls::connector().map_err(std::io::Error::other)?;
     let name = ServerName::try_from(host.to_string())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(name, tcp))

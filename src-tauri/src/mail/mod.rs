@@ -10,6 +10,7 @@ pub mod oauth;
 pub(crate) mod pop3;
 pub mod smtp;
 pub mod sync;
+pub(crate) mod tls;
 pub mod unsubscribe;
 pub(crate) mod watch;
 

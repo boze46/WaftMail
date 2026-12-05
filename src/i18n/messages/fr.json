@@ -829,6 +829,7 @@
   "POP3 登录被拒绝，请检查密码或邮箱授权码": "Connexion POP3 refusée. Vérifiez votre mot de passe ou mot de passe d’application",
   "POP3 服务器未接受 STLS 加密，请核对端口和加密方式": "Le serveur POP3 a refusé STLS. Vérifiez le port et les paramètres de chiffrement",
   "POP3 TLS 验证失败": "Échec de la validation TLS POP3",
+  "无法验证 {0} 服务器的证书。请检查网络或联系邮箱管理员。": "Impossible de vérifier le certificat du serveur {0}. Vérifiez votre connexion ou contactez votre administrateur de messagerie.",
   "无法连接 POP3 服务器": "Impossible de se connecter au serveur POP3",
   "POP3 服务器提前断开了连接": "Le serveur POP3 a fermé la connexion prématurément",
   "有 POP3 邮件超过 64 MiB 收信上限": "Certains messages POP3 dépassent la limite de 64 Mio",

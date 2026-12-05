@@ -279,7 +279,7 @@ async fn connect(
     let stream = timeout(COMMAND_TIMEOUT, tls.connect(server_name, tcp))
         .await
         .map_err(|_| "POP3 TLS 握手超时")?
-        .map_err(|e| format!("POP3 TLS 验证失败: {e}"))?;
+        .map_err(|e| super::tls::connection_error("POP3", "TLS 验证失败", &e))?;
     let mut session = Session::new(stream);
     if config.security == Pop3Security::Tls {
         session.greet().await?;
@@ -291,7 +291,7 @@ async fn connect(
 fn tls_connector() -> Result<&'static TlsConnector, String> {
     static CONNECTOR: OnceLock<Result<TlsConnector, String>> = OnceLock::new();
     CONNECTOR
-        .get_or_init(super::imap::build_tls_connector)
+        .get_or_init(super::tls::connector)
         .as_ref()
         .map_err(Clone::clone)
 }

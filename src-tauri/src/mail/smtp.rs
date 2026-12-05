@@ -113,7 +113,7 @@ pub async fn test_smtp_connection(
     match mailer.test_connection().await {
         Ok(true) => Ok(format!("SMTP {}:{} 握手与认证正常", cfg.smtp_host, cfg.smtp_port)),
         Ok(false) => Err("SMTP NOOP 测试未通过".into()),
-        Err(e) => Err(format!("SMTP 验证失败: {e}")),
+        Err(e) => Err(super::tls::connection_error("SMTP", "验证失败", &e)),
     }
 }
 
@@ -173,11 +173,13 @@ pub(crate) async fn deliver_smtp(
         },
         Err(e) => {
             let err_str = e.to_string();
+            let certificate_error = super::tls::certificate_message("SMTP", &e);
             // Connection drop / timeout after DATA is treated as Uncertain — never blindly resend
-            if err_str.contains("timed out")
-                || err_str.contains("connection reset")
-                || err_str.contains("unexpected EOF")
-                || err_str.contains("broken pipe")
+            if certificate_error.is_none()
+                && (err_str.contains("timed out")
+                    || err_str.contains("connection reset")
+                    || err_str.contains("unexpected EOF")
+                    || err_str.contains("broken pipe"))
             {
                 SendResponse {
                     outcome: SendOutcome::Uncertain,
@@ -188,7 +190,7 @@ pub(crate) async fn deliver_smtp(
                 SendResponse {
                     outcome: SendOutcome::Failed,
                     message_id: None,
-                    detail: format!("SMTP 发送失败: {err_str}"),
+                    detail: certificate_error.unwrap_or_else(|| format!("SMTP 发送失败: {err_str}")),
                 }
             }
         }

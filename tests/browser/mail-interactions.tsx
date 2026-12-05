@@ -87,7 +87,10 @@ export function open(view: "compose" | "snooze" | "account" | "decision", langua
       }
       case "test_imap_connection": {
         accountRequests.push({ command, args });
-        const { serverConfig } = args as { serverConfig: { pop3?: { port: number } } };
+        const { email, serverConfig } = args as { email: string; serverConfig: { pop3?: { port: number } } };
+        if (email === "certificate@example.test") {
+          return { ok: false, message: "无法验证 IMAP 服务器的证书。请检查网络或联系邮箱管理员。" };
+        }
         if (serverConfig.pop3?.port === 465) {
           return { ok: false, message: "这个端口提供的是 SMTP 发信服务，请填写 POP3 收信端口。" };
         }
