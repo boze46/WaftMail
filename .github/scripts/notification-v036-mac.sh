@@ -30,9 +30,18 @@ for frame in $(seq -w 0 90); do
   if grep -qs '^macos_test_authorization_request=true' "$report/inbox-notification.log" &&
      ! grep -qs '^macos_test_authorized' "$report/inbox-notification.log" &&
      [[ ! -f "$report/test-authorization-click.log" ]]; then
-    if "$install/allow-notifications" "$report/screen/$frame.png"; then
-      printf '%s\n' "Accepted the synthetic Waft permission prompt on frame $frame." >"$report/test-authorization-click.log"
+    if [[ ! -f "$report/opened-settings.log" ]]; then
+      open 'x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop'
+      touch "$report/opened-settings.log"
     fi
+    if "$install/allow-notifications" "$report/screen/$frame.png"; then
+      printf '%s\n' "Enabled permission for the synthetic Waft test on frame $frame." >"$report/test-authorization-click.log"
+    fi
+  fi
+  if grep -qs '^macos_test_authorized=true' "$report/inbox-notification.log" &&
+     [[ -f "$report/opened-settings.log" && ! -f "$report/returned-to-waft.log" ]]; then
+    open -a "$app"
+    touch "$report/returned-to-waft.log"
   fi
   if grep -qs '^fixture_completed=true\|^error=' "$report/inbox-notification.log"; then break; fi
   sleep 0.4

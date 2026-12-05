@@ -120,32 +120,53 @@ mod macos_control {
     use block2::RcBlock;
     use objc2::runtime::Bool;
     use objc2_foundation::NSError;
-    use objc2_user_notifications::{UNAuthorizationOptions, UNUserNotificationCenter};
-    use std::{path::Path, time::Duration};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter,
+    };
+    use std::{path::Path, ptr::NonNull, time::Duration};
     use tauri::AppHandle;
 
     pub(super) async fn authorize(app: &AppHandle, log: &Path) -> Result<(), String> {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let log = log.to_owned();
+        let request_log = log.to_owned();
         app.run_on_main_thread(move || {
             let center = UNUserNotificationCenter::currentNotificationCenter();
-            let _ = record(&log, "macos_test_authorization_request=true");
+            let _ = record(&request_log, "macos_test_authorization_request=true");
             let callback = RcBlock::new(move |granted: Bool, error: *mut NSError| {
                 let status = unsafe { error.as_ref() }.map_or_else(
                     || "none".into(),
                     |error| format!("{}/{} {}", error.domain(), error.code(), error.localizedDescription()),
                 );
-                let _ = record(&log, &format!("macos_test_authorized={} error={status}", granted.as_bool()));
-                let _ = tx.try_send(granted.as_bool());
+                let _ = record(&request_log, &format!("macos_prompt_granted={} error={status}", granted.as_bool()));
             });
             center.requestAuthorizationWithOptions_completionHandler(
                 UNAuthorizationOptions::Sound | UNAuthorizationOptions::Alert, &callback,
             );
         }).map_err(|error| error.to_string())?;
-        match tokio::time::timeout(Duration::from_secs(46), rx.recv()).await {
-            Ok(Some(true)) => Ok(()),
-            _ => Err("macOS did not grant the synthetic test bundle permission".into()),
+        for _ in 0..72 {
+            let tx = tx.clone();
+            app.run_on_main_thread(move || {
+                let callback = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                    let settings = unsafe { settings.as_ref() };
+                    let _ = tx.try_send((
+                        settings.authorizationStatus(),
+                        settings.alertSetting().0,
+                        settings.soundSetting().0,
+                        settings.alertStyle().0,
+                    ));
+                });
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .getNotificationSettingsWithCompletionHandler(&callback);
+            }).map_err(|error| error.to_string())?;
+            if let Ok(Some((UNAuthorizationStatus::Authorized, alerts, sound, style))) =
+                tokio::time::timeout(Duration::from_millis(700), rx.recv()).await
+            {
+                record(log, &format!("macos_test_authorized=true alerts={alerts} sound={sound} alert_style={style}"))?;
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(650)).await;
         }
+        Err("macOS did not grant the synthetic test bundle permission".into())
     }
 }
 
