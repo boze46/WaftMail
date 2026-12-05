@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { availableEngines, buildTestBundle } from "./engines.mjs";
@@ -173,6 +174,58 @@ for (const engine of availableEngines()) {
         await until("document.body.innerText.includes('开始补分拣')");
         assert.deepEqual(await read("fixture.backfillActions()"), [true, false]);
       });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(engine.name + ": certificate errors stay readable and the connection test can be retried", async (t) => {
+    if (!engine.path) {
+      if (process.env.WAFT_REQUIRE_BROWSER === "1") assert.fail(engine.missing);
+      return t.skip(engine.missing);
+    }
+    const browser = await engine.launch();
+    try {
+      const page = await browser.openPage();
+      const read = (expression) => page.evaluate(expression);
+      const run = (method, ...args) => read("fixture." + method + "(" + args.map(arg => JSON.stringify(arg)).join(",") + "); void 0");
+      const until = async (expression) => {
+        for (let attempt = 0; attempt < 140; attempt++) {
+          if (await read(expression)) return;
+          await delay(35);
+        }
+        assert.fail("Expected " + expression + "\n" + (await read("document.body.innerText")));
+      };
+
+      const assets = new URL("../../dist/assets/", import.meta.url);
+      const css = readdirSync(assets).filter(name => name.endsWith(".css"))
+        .map(name => readFileSync(new URL(name, assets), "utf8")).join("\n");
+      assert.ok(css.length > 10_000, "Use the built application stylesheet");
+      await read("document.head.appendChild(document.createElement('style')).textContent = " + JSON.stringify(css) + "; void 0");
+      await read((await (bundle ??= buildTestBundle("mail-interactions.tsx", "fixture"))) + "\n;void 0");
+      await page.setViewport(740, 560);
+      for (const [language, mailbox, action, message] of [
+        ["zh-CN", "自定义邮箱", "测试收发连接", "无法验证 IMAP 服务器的证书。请检查网络或联系邮箱管理员。"],
+        ["en", "Custom mailbox", "Test connections", "Couldn’t verify the IMAP server certificate. Check your network or contact your mail administrator."],
+      ]) {
+        await run("open", "account", language);
+        await run("click", mailbox);
+        await until("!!document.querySelector('#waft-account-email')");
+        await run("type", "#waft-account-email", "certificate@example.test");
+        await run("type", "#waft-account-password", "fixture");
+        const canTest = "[...document.querySelectorAll('button')].some(b => !b.disabled && b.textContent.trim().startsWith(" + JSON.stringify(action) + "))";
+        await until(canTest);
+        await run("click", action);
+        const result = "[...document.querySelectorAll('span')].find(s => s.textContent === " + JSON.stringify(message) + ")";
+        await until("(() => {const s = " + result + "; return s?.clientWidth > 0 && s.scrollWidth <= s.clientWidth; })()");
+        assert.equal(await read("document.querySelector('#waft-account-email').value"), "certificate@example.test");
+        await until(canTest);
+        await run("click", action);
+        await until("fixture.accountsSubmitted().length === 2 && !!" + result);
+        assert.deepEqual((await read("fixture.accountsSubmitted()")).map(item => item.command), [
+          "test_imap_connection", "test_imap_connection",
+        ]);
+      }
     } finally {
       await browser.close();
     }
