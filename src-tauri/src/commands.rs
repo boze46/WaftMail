@@ -939,9 +939,16 @@ pub fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
-) -> Result<(), String> {
+    account_organization_patch: Option<std::collections::BTreeMap<String, Option<crate::models::AccountOrganization>>>,
+) -> Result<AppSettings, String> {
     let previous = state.db.get_settings().ok();
-    state.db.save_settings(&settings)?;
+    let settings = match account_organization_patch {
+        Some(patch) => state.db.save_settings_with_organization_patch(settings, patch)?,
+        None => {
+            state.db.save_settings(&settings)?;
+            settings
+        }
+    };
     if previous.is_none_or(|saved| {
         saved.auto_extract_todos != settings.auto_extract_todos
             || saved.todo_scan_hours != settings.todo_scan_hours
@@ -950,7 +957,7 @@ pub fn save_settings(
     }
     crate::apply_window_theme(&app, &settings.theme);
     crate::tray::relabel(&app, &settings.language);
-    Ok(())
+    Ok(settings)
 }
 
 #[tauri::command(async)]

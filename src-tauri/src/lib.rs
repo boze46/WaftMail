@@ -1,3 +1,4 @@
+mod account_sync;
 pub mod ai;
 #[cfg(target_os = "macos")]
 mod agent;
@@ -304,6 +305,8 @@ pub fn run() {
 
             tauri::async_runtime::spawn(mail::sync::background_sync(app.handle().clone(), db.clone()));
             tauri::async_runtime::spawn(todos::background_scan(app.handle().clone(), db.clone()));
+            app.manage(account_sync::WebDavSync::default());
+            tauri::async_runtime::spawn(account_sync::background(app.handle().clone(), db.clone()));
             // Mail that arrived while the decision model was off or unreachable is caught up
             // on shortly after launch.
             let (decision_app, decision_db) = (app.handle().clone(), db.clone());
@@ -324,6 +327,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_startup_issue,
+            account_sync::webdav_status,
+            account_sync::preview_webdav_sync,
+            account_sync::confirm_webdav_sync,
+            account_sync::cancel_webdav_preview,
+            account_sync::sync_webdav_accounts,
+            account_sync::disconnect_webdav,
             #[cfg(target_os = "macos")]
             agent::get_agent_access,
             #[cfg(target_os = "macos")]

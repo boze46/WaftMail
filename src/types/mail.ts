@@ -86,6 +86,7 @@ export interface Folder {
   name: string;
   remoteName: string;
   imapPath?: string;
+  pathSegments?: string[];
   role: string;
   color?: string | null;
   unreadCount: number;
@@ -325,6 +326,44 @@ export interface AppSettings {
 export interface AccountOrganization {
   alias: string;
   group: string;
+}
+
+export interface WebDavSetup {
+  url: string;
+  username: string;
+  password: string;
+  passphrase: string;
+}
+
+export interface WebDavStatus {
+  url: string | null;
+  accountCount: number;
+  lastSyncedAt: number | null;
+  issue: string | null;
+}
+
+export type WebDavChoice = "local" | "cloud";
+
+export interface WebDavVersion {
+  displayName: string;
+  alias: string;
+  group: string;
+  color: string;
+  signature: string;
+  incoming: string | null;
+  outgoing: string | null;
+}
+
+export interface WebDavPreview {
+  token: string;
+  items: {
+    id: string;
+    email: string;
+    action: "upload" | "import" | "update" | "stopSharing" | "conflict";
+    keepLocalServer: boolean;
+    local: WebDavVersion | null;
+    cloud: WebDavVersion | null;
+  }[];
 }
 
 export interface MailTodo {

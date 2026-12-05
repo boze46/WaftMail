@@ -38,7 +38,9 @@ test("community feedback in the full desktop UI", async (t) => {
     await read("document.head.appendChild(document.createElement('style')).textContent = " + JSON.stringify(css) + "; void 0");
     await read((await buildTestBundle("community-feedback.tsx", "community")) + "\n;void 0");
     await run("mount");
-    await until("document.body.innerText.includes('供应商合同确认') && !!document.querySelector('[data-drop-folder=label-1]')");
+    await until("document.body.innerText.includes('供应商合同确认') && !!document.querySelector('details[data-folder-owner=work]')");
+    await read("document.querySelector('details[data-folder-owner=work]').parentElement.querySelector('summary').click(); void 0");
+    await read("document.querySelector('details[data-folder-owner=work] summary').click(); void 0");
     assert.equal(await read("document.title"), "WaftMail community QA");
     const label = (id) => "[data-drop-folder=label-" + id + "]";
     assert.ok(await read("parseFloat(getComputedStyle(document.querySelector('" + label(1) + "')).paddingLeft) > parseFloat(getComputedStyle(document.querySelector('" + label(0) + "')).paddingLeft)"));

@@ -71,19 +71,20 @@ impl Database {
     }
 
     pub(crate) fn rename_imap_folders(
-        &self, account: &str, renames: &[(String, String, String)],
+        &self, account: &str, renames: &[(String, String, String, Vec<String>)],
     ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut moved = HashMap::new();
-        for (old, new, display) in renames {
+        for (old, new, display, path) in renames {
+            let path = serde_json::to_string(path).map_err(|e| e.to_string())?;
             // Reusing a previously deleted name can have a different UID epoch and cached mail.
             // Let the next listing reconcile that name against the server.
             let changed = tx.execute(
-                "UPDATE folders SET remote_name=?3,name=?4
+                "UPDATE folders SET remote_name=?3,name=?4,display_path_json=?5
                  WHERE account_id=?1 AND remote_name=?2 AND is_present=1
                    AND NOT EXISTS (SELECT 1 FROM folders WHERE account_id=?1 AND remote_name=?3)",
-                params![account, old, new, display],
+                params![account, old, new, display, path],
             ).map_err(|e| e.to_string())?;
             if changed > 0 {
                 moved.insert(old.as_str(), new.as_str());

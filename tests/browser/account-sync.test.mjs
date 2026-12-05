@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+import { availableEngines, buildTestBundle } from "./engines.mjs";
+
+for (const engine of availableEngines()) {
+  test(engine.name + ": trash confirmation, grouped folders and WebDAV account sync", async (t) => {
+    if (!engine.path && process.env.WAFT_REQUIRE_BROWSER !== "1") return t.skip(engine.missing);
+    assert.ok(engine.path, engine.missing);
+    const browser = await engine.launch();
+    try {
+      const page = await browser.openPage();
+      await page.startErrorCapture?.();
+      if (page.setViewport) await page.setViewport(1280, 820);
+      const read = (expression) => page.evaluate(expression);
+      const run = (method, ...args) => read("community." + method + "(" + args.map(JSON.stringify).join(",") + "); void 0");
+      const until = async (expression) => {
+        for (let i = 0; i < 180; i++) {
+          if (await read(expression)) return;
+          await delay(35);
+        }
+        assert.fail("Expected " + expression + "\n" + (await read("document.body.innerText")).slice(0, 2100));
+      };
+      const screenshot = async (filename, selector) => {
+        const directory = process.env.WAFT_QA_SCREENSHOT_DIR;
+        if (!directory || !page.screenshot) return;
+        if (selector) await read("document.querySelector(" + JSON.stringify(selector) + ").scrollIntoView({block:'center'}); void 0");
+        await delay(350);
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(path.join(directory, filename + ".png"), await page.screenshot());
+      };
+      const cssDir = new URL("../../dist/assets/", import.meta.url);
+      const css = readdirSync(cssDir).filter((file) => file.endsWith(".css"))
+        .map((file) => readFileSync(new URL(file, cssDir), "utf8")).join("\n");
+      assert.ok(css.length > 10_000, "Use the built application stylesheet");
+      await read("document.head.appendChild(document.createElement('style')).textContent = " + JSON.stringify(css) + "; void 0");
+      await read((await buildTestBundle("community-feedback.tsx", "community")) + "\n;void 0");
+      await run("mount");
+
+      const work = "details[data-folder-owner=work]";
+      const personal = "details[data-folder-owner=personal]";
+      await until("!!document.querySelector('" + personal + "') && document.body.innerText.includes('供应商合同确认')");
+      assert.equal(await read("document.querySelector('" + work + "').parentElement.open"), false);
+      await read("document.querySelector('" + work + "').parentElement.querySelector('summary').click(); void 0");
+      await read("document.querySelector('" + work + " summary').click(); document.querySelector('" + personal + " summary').click(); void 0");
+      assert.ok(await read("document.querySelector('" + work + "').innerText.includes('团队邮箱') && document.querySelector('" + personal + "').innerText.includes('私人邮箱')"));
+      const groupOwnership = "[...document.querySelectorAll('[data-drop-name$=github]')].map(tab=>tab.closest('[data-folder-owner]').dataset.folderOwner)";
+      assert.deepEqual(await read(groupOwnership), ["work", "personal"]);
+      await run("selectThread", "thread-0");
+      const reader = "[data-tour=reader]";
+      const trash = reader + ' [aria-label="移至废纸篓"]';
+      await until("!!document.querySelector(" + JSON.stringify(trash) + ")");
+      await screenshot("account-folders-light");
+
+      await run("openGeneral");
+      await until("[...document.querySelectorAll('label')].some(el => el.textContent === '移至废纸篓前显示确认')");
+      if (!await read("community.state().settings.confirmBeforeTrash")) {
+        await run("toggle", "移至废纸篓前显示确认");
+      }
+      await until("community.state().settings.confirmBeforeTrash === true");
+      await run("click", "关闭设置");
+      await until("!document.querySelector('[role=dialog]')");
+      await read("window.confirm = () => { throw new Error('Unexpected native confirmation'); }; void 0");
+      await run("click", "移至废纸篓", reader);
+      await until("document.querySelector('dialog[open] #mail-confirm-title')?.textContent === '移至废纸篓？'");
+      assert.equal(await read("document.activeElement.textContent"), "取消");
+      assert.ok(await read("document.querySelector('dialog[open]').innerText.includes('1')"));
+      assert.deepEqual(await read("community.state().mutations"), []);
+      await screenshot("trash-confirmation-light");
+      await read("document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true})); void 0");
+      await until("!document.querySelector('dialog[open]')");
+      assert.deepEqual(await read("community.state().mutations"), []);
+
+      await read("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true})); void 0");
+      await until("!!document.querySelector('dialog[open] #mail-confirm-title')");
+      await run("click", "移至废纸篓", "dialog[open]");
+      await until("community.state().mutations.length === 1 && !document.querySelector('dialog[open]')");
+      assert.deepEqual(await read("community.state().mutations[0].threadIds"), ["thread-0"]);
+      await run("confirmTrash", false);
+      await run("selectThread", "thread-1");
+      await until("community.state().selected === 'thread-1' && !community.state().settings.confirmBeforeTrash");
+      await run("click", "移至废纸篓", reader);
+      await until("community.state().mutations.length === 2");
+      assert.ok(!await read("document.querySelector('dialog[open]')"));
+
+      await run("clearToasts");
+      await run("openAccounts");
+      const card = 'section[aria-label="WebDAV 同步"]';
+      const button = (label) => "[...document.querySelectorAll(" + JSON.stringify(card + " button") + ")].find(button=>button.textContent.trim()===" + JSON.stringify(label) + ")";
+      await until(button("连接 WebDAV") + "?.disabled === false");
+      await run("click", "连接 WebDAV", card);
+      await until("!!document.querySelector(" + JSON.stringify(card + " form") + ")");
+      await screenshot("webdav-setup-light", card);
+      await run("edit", "WebDAV 文件夹地址", "https://dav.example.test/waft");
+      await run("edit", "WebDAV 用户名", "fixture");
+      await run("edit", "WebDAV 应用密码", "fixture-app-password");
+      await run("edit", "同步密码", "fixture wrong sync phrase");
+      await run("click", "连接并预览", card);
+      await until("document.body.innerText.includes('同步密码错误或 WebDAV 文件已损坏')");
+      assert.deepEqual(await read("community.state().webdavCalls"), ["preview"]);
+      await run("edit", "同步密码", "fixture correct sync phrase");
+      await run("click", "连接并预览", card);
+      await until("document.body.innerText.includes('添加 · 待登录')");
+      assert.deepEqual(await read("community.state().webdavCalls"), ["preview", "preview"]);
+      await run("click", "开始同步", card);
+      await until(button("立即同步") + "?.disabled === false && document.body.innerText.includes('studio@example.test')");
+      assert.ok(await read("document.body.innerText.includes('需重新授权')"));
+      assert.ok(await read("community.state().webdavCalls.includes('confirmed:setup:')"));
+
+      await run("darkMode");
+      const narrow = page.setViewport && !process.env.WAFT_TEST_KEEP_WIDE;
+      if (narrow) await page.setViewport(740, 560);
+      await run("click", "立即同步", card);
+      await until("document.body.innerText.includes('选择保留的版本') && " + button("应用同步") + "?.disabled === true");
+      await screenshot(narrow ? "webdav-conflict-dark-740" : "webdav-conflict-dark", card);
+      assert.ok(await read("(()=>{const c=document.querySelector(" + JSON.stringify(card) + ");const rect=c.getBoundingClientRect();return rect.left>=0 && rect.right<=innerWidth+1 && c.scrollWidth<=c.clientWidth+1})()"));
+      await read("[...document.querySelectorAll(" + JSON.stringify(card + " input[type=radio]") + ")].at(-1).click(); void 0");
+      await until(button("应用同步") + "?.disabled === false");
+      await run("click", "应用同步", card);
+      await until(button("立即同步") + "?.disabled === false && community.state().webdavCalls.includes('confirmed:conflict:cloud')");
+      await run("click", "断开连接", card);
+      await run("click", "确认断开", card);
+      await until(button("连接 WebDAV") + "?.disabled === false");
+      assert.ok(await read("document.body.innerText.includes('studio@example.test')"));
+      assert.deepEqual(page.getApplicationErrors?.() ?? [], []);
+    } finally {
+      await browser.close();
+    }
+  });
+}

@@ -4,6 +4,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { UiLanguage } from "@/i18n/languages";
 import type {
   Account,
+  AccountOrganization,
   AiConfig,
   DecisionConfig,
   MessageTriage,
@@ -47,6 +48,10 @@ import type {
   TranslationConfig,
   TranslationTestResult,
   UnsubscribeOutcome,
+  WebDavChoice,
+  WebDavPreview,
+  WebDavSetup,
+  WebDavStatus,
 } from "@/types/mail";
 
 export interface StartupIssue {
@@ -235,8 +240,17 @@ export const api = {
   listAllowedImageSenders: () =>
     invoke<string[]>("list_allowed_image_senders"),
   getSettings: () => invoke<AppSettings>("get_settings"),
-  saveSettings: (settings: AppSettings) =>
-    invoke<void>("save_settings", { settings }),
+  saveSettings: (settings: AppSettings, accountOrganizationPatch: Record<string, AccountOrganization | null> = {}) =>
+    invoke<AppSettings>("save_settings", { settings, accountOrganizationPatch }),
+  webdavStatus: () => invoke<WebDavStatus>("webdav_status"),
+  previewWebdavSync: (request: WebDavSetup) =>
+    invoke<WebDavPreview>("preview_webdav_sync", { request }),
+  confirmWebdavSync: (token: string, choices: Record<string, WebDavChoice>) =>
+    invoke<void>("confirm_webdav_sync", { token, choices }),
+  cancelWebdavPreview: (token: string) =>
+    invoke<void>("cancel_webdav_preview", { token }),
+  syncWebdavAccounts: () => invoke<WebDavPreview | null>("sync_webdav_accounts"),
+  disconnectWebdav: () => invoke<void>("disconnect_webdav"),
   getCacheStats: () => invoke<[number, number]>("get_cache_stats"),
   getCachedSecurityAnalysis: (messageId: string) =>
     invoke<SecurityAnalysis | null>("get_cached_security_analysis", {
@@ -337,4 +351,6 @@ export const api = {
     listen<SyncStatusPayload>("waftmail://sync-status", (e) => cb(e.payload)),
   onDataChanged: (cb: (change: SyncDataChange | null) => void): Promise<UnlistenFn> =>
     listen<SyncDataChange | null>("waftmail://data-changed", (e) => cb(e.payload)),
+  onAccountSyncChanged: (cb: (accountsChanged: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("waftmail://account-sync-changed", (e) => cb(e.payload)),
 };

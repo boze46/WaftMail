@@ -48,6 +48,28 @@ fn ai_entry(provider: &str, base: &str) -> Result<Entry, String> {
     Entry::new(SERVICE_NAME, &id).map_err(|e| e.to_string())
 }
 
+const WEBDAV_VAULT_ERROR: &str = "无法访问系统凭据存储，请解锁后重试";
+
+fn webdav_entry(id: &str) -> Result<Entry, String> {
+    Entry::new(SERVICE_NAME, &format!("webdav:{id}")).map_err(|_| WEBDAV_VAULT_ERROR.into())
+}
+
+pub(crate) fn save_webdav_secret(id: &str, value: &[u8]) -> Result<(), String> {
+    webdav_entry(id)?.set_secret(value).map_err(|_| WEBDAV_VAULT_ERROR.into())
+}
+
+pub(crate) fn load_webdav_secret(id: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    webdav_entry(id)?.get_secret().map(zeroize::Zeroizing::new)
+        .map_err(|_| WEBDAV_VAULT_ERROR.into())
+}
+
+pub(crate) fn delete_webdav_secret(id: &str) -> Result<(), String> {
+    match webdav_entry(id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(WEBDAV_VAULT_ERROR.into()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSecret {

@@ -7,7 +7,7 @@ import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
 import { applyWindowsAppearance } from "@/lib/windowsAppearance";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
-import type { Account, AppSettings, Folder, MailTodo, ThreadDetail } from "@/types/mail";
+import type { Account, AppSettings, Folder, MailTodo, ThreadDetail, WebDavPreview, WebDavSetup, WebDavStatus } from "@/types/mail";
 import { open as openComposer, paste, pasteImage, stagedImages } from "./mail-interactions";
 
 const work = {
@@ -27,6 +27,13 @@ const folders: Folder[] = labels.map((label, index) => ({
   imapPath: index > 0 && index < 6 ? "官方邮件/" + label : undefined,
   unreadCount: 0, totalCount: 0, isPinned: false, sortOrder: index, isSystem: false, isHidden: false,
 }));
+folders.push({
+  ...folders[0], id: "outlook-team", accountId: personal.id,
+  remoteName: "outlook-team", pathSegments: ["官方邮件"],
+}, {
+  ...folders[1], id: "outlook-github", accountId: personal.id,
+  remoteName: "outlook-github", imapPath: undefined, pathSegments: ["官方邮件", "github"],
+});
 const subjects = ["供应商合同确认", "项目评审材料", "报销单已受理"];
 const actions = ["确认合同的交付日期", "提交项目评审反馈"];
 const sender = { name: "示例团队", email: "projects@example.test" };
@@ -71,6 +78,25 @@ let settings: AppSettings = {
 let todos: MailTodo[] = [];
 const requests: { accountId?: string; messageId?: string }[] = [];
 const profileUpdates: unknown[] = [];
+const mutations: unknown[] = [];
+const removed = new Set<string>();
+const webdavCalls: string[] = [];
+let webdav: WebDavStatus = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
+const importPreview: WebDavPreview = {
+  token: "setup",
+  items: [
+    { id: "work", email: work.email, action: "upload", keepLocalServer: false, local: null, cloud: null },
+    { id: "archive", email: "studio@example.test", action: "import", keepLocalServer: false, local: null, cloud: null },
+  ],
+};
+const profile = { displayName: "林舟", alias: "团队邮箱", group: "工作", color: "#397afb", signature: "", incoming: "imap.example.test:993", outgoing: "smtp.example.test:587" };
+const conflictPreview: WebDavPreview = {
+  token: "conflict",
+  items: [{
+    id: "work", email: work.email, action: "conflict", keepLocalServer: true,
+    local: profile, cloud: { ...profile, alias: "项目邮箱", incoming: "imap.studio.example.test:993" },
+  }],
+};
 
 function addTodos(items: MailTodo[]) {
   const additions = items.filter((row) => !todos.some((saved) => saved.id === row.id));
@@ -104,7 +130,11 @@ export function mount() {
   applyUiLanguage("zh-CN");
   mockWindows("main");
   mockIPC((command, raw) => {
-    const args = (raw ?? {}) as { accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings };
+    const args = (raw ?? {}) as {
+      accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings;
+      req?: { threadIds: string[]; action: string }; request?: WebDavSetup; token?: string;
+      choices?: Record<string, "local" | "cloud">;
+    };
     switch (command) {
       case "get_settings": return settings;
       case "save_settings": settings = args.settings!; return null;
@@ -114,8 +144,38 @@ export function mount() {
       case "list_allowed_image_senders":
       case "review_sync_ops": return [];
       case "get_cache_stats": return [0, 0];
-      case "list_threads": return !args.accountId || args.accountId === work.id ? letters.map((letter) => letter.summary) : [];
+      case "list_threads": return !args.accountId || args.accountId === work.id
+        ? letters.filter((letter) => !removed.has(letter.summary.id)).map((letter) => letter.summary) : [];
       case "get_thread_detail": return letters.find((letter) => letter.summary.id === args.threadId) ?? null;
+      case "mutate_threads":
+        mutations.push(args.req);
+        if (args.req?.action === "trash") args.req.threadIds.forEach((id) => removed.add(id));
+        return null;
+      case "webdav_status": return webdav;
+      case "preview_webdav_sync":
+        webdavCalls.push("preview");
+        if (args.request?.passphrase !== "fixture correct sync phrase") throw new Error("同步密码错误或 WebDAV 文件已损坏");
+        return importPreview;
+      case "confirm_webdav_sync":
+        webdavCalls.push("confirmed:" + args.token + ":" + (args.choices?.work ?? ""));
+        if (args.token === "setup") {
+          accounts.push({ ...personal, id: "studio", email: "studio@example.test", displayName: "工作室邮箱", needsReauth: true, lastSyncedAt: null });
+          webdav = { url: "https://dav.example.test/waft/", accountCount: 2, lastSyncedAt: Date.now(), issue: null };
+        } else if (args.token === "conflict") {
+          settings = { ...settings, accountOrganization: { ...settings.accountOrganization, work: { alias: "项目邮箱", group: "工作" } } };
+        }
+        void emit("waftmail://account-sync-changed", true);
+        return null;
+      case "cancel_webdav_preview":
+        webdavCalls.push("cancelled:" + args.token);
+        return null;
+      case "sync_webdav_accounts":
+        webdavCalls.push("sync");
+        return conflictPreview;
+      case "disconnect_webdav":
+        webdav = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
+        webdavCalls.push("disconnect");
+        return null;
       case "get_ai_config": return { enabled: true, hasApiKey: true, providerPreset: "custom", baseUrl: "https://ai.example.test", model: "sample" };
       case "list_mail_todos":
         return (!args.accountId || args.accountId === work.id) ? todos : [];
@@ -146,7 +206,9 @@ export function click(text: string, scope = "body") {
 }
 
 export function edit(label: string, value: string) {
-  const input = [...document.querySelectorAll("label")].find((item) => item.textContent?.trim() === label)!.querySelector("input")!;
+  const input = [...document.querySelectorAll("label")]
+    .find((item) => item.textContent?.trim() === label || item.firstElementChild?.textContent?.trim() === label)!
+    .querySelector("input")!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -179,10 +241,13 @@ export function clickTodo(title: string) {
 }
 
 export const openAccounts = () => useWaftmailStore.getState().setSettingsOpen(true, "accounts");
+export const openGeneral = () => useWaftmailStore.getState().setSettingsOpen(true, "general");
+export const selectThread = (id: string) => useWaftmailStore.getState().selectThread(id);
+export const confirmTrash = (confirmBeforeTrash: boolean) => useWaftmailStore.getState().updateSettings({ confirmBeforeTrash });
 export const darkMode = () => useWaftmailStore.getState().updateSettings({ theme: "dark" });
 export const clearToasts = () => toast.dismiss();
 export const state = () => ({
-  requests, profileUpdates, settings,
+  requests, profileUpdates, settings, mutations, webdavCalls,
   selected: useWaftmailStore.getState().selectedThreadId,
   todo: useWaftmailStore.getState().todoSelection,
 });

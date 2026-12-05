@@ -49,6 +49,7 @@ import {
   SettingsToggleRow,
 } from "@/components/SettingsRows";
 import { AccountPasswordForm } from "@/components/AccountPasswordForm";
+import { WebDavSettings } from "@/components/WebDavSettings";
 import { ContactSettings } from "@/components/ContactSettings";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
@@ -2064,6 +2065,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             options={syncRangeOptions(settings.syncWindowDays)}
                           />
                         </SettingsCard>
+                        <WebDavSettings />
                         <AccountStoragePanel accounts={accounts} days={settings.syncWindowDays} />
                       </>
                     )}

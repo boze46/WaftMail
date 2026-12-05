@@ -44,12 +44,14 @@ export function MovePicker() {
 
 function MovePickerPanel({ threadIds }: { threadIds: string[] }) {
   useUiLanguage();
-  const { threads, activeDetail, folders, activeFolderId, closeMovePicker, moveThreads } =
+  const { threads, activeDetail, folders, activeFolderId, accounts, settings, closeMovePicker, moveThreads } =
     useWaftmailSelect(
       "threads",
       "activeDetail",
       "folders",
       "activeFolderId",
+      "accounts",
+      "settings",
       "closeMovePicker",
       "moveThreads"
     );
@@ -83,8 +85,8 @@ function MovePickerPanel({ threadIds }: { threadIds: string[] }) {
   }, [threadIds, threads, activeDetail]);
 
   const options = useMemo(
-    () => moveOptions(targets, folders, activeFolderId),
-    [targets, folders, activeFolderId]
+    () => moveOptions(targets, folders, activeFolderId, accounts, settings.accountOrganization),
+    [targets, folders, activeFolderId, accounts, settings.accountOrganization]
   );
 
   const q = query.trim().toLowerCase();
@@ -93,7 +95,7 @@ function MovePickerPanel({ threadIds }: { threadIds: string[] }) {
       .map((option, index) => ({
         option,
         index,
-        score: matchScore(option.name, q),
+        score: matchScore([option.name, option.mailbox].filter(Boolean).join(" "), q),
         rank: recentRank(option, recent),
       }))
       .filter((row) => row.score > 0);
@@ -148,7 +150,10 @@ function MovePickerPanel({ threadIds }: { threadIds: string[] }) {
           className="w-3.5 h-3.5 shrink-0 text-[var(--waftmail-ink-3)]"
           style={option.color ? { color: option.color } : undefined}
         />
-        <span className="truncate flex-1">{option.name}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate" title={option.name}>{option.name}</span>
+          {option.mailbox && <span className="block truncate text-[10.5px] text-[var(--waftmail-ink-3)]">{option.mailbox}</span>}
+        </span>
         {index === current && (
           <kbd className="text-[11px] font-mono text-[var(--waftmail-ink-3)]">↵</kbd>
         )}

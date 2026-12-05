@@ -37,32 +37,43 @@ interface LabelRow {
   hasChildren: boolean;
 }
 
+export function folderPath(folder: Folder): string {
+  return folder.pathSegments?.join(" › ") ?? folder.imapPath ?? folder.name;
+}
+
+export function folderSegments(folder: Folder, gmail: boolean): string[] {
+  const fallback = folder.imapPath ?? folder.name;
+  const path = folder.pathSegments ?? (gmail ? fallback.split("/") : [fallback]);
+  return path.length > 0 && path.every(Boolean) ? path : [fallback];
+}
+
 export function labelRows(folders: Folder[], accounts: Account[], collapsed: ReadonlySet<string>): LabelRow[] {
-  const gmail = new Map(accounts.filter(usesGmailLabels).map((account) => [account.id, account]));
+  const gmail = new Set(accounts.filter(usesGmailLabels).map((account) => account.id));
   const roots = new Map<string, LabelNode>();
   for (const folder of folders) {
-    const account = gmail.get(folder.accountId);
-    if (folder.isSystem || !account) {
+    if (folder.isSystem || (!folder.pathSegments && !gmail.has(folder.accountId))) {
       roots.set(folder.id, { key: folder.id, label: folder.name, folder, children: new Map() });
       continue;
     }
+    const segments = folderSegments(folder, gmail.has(folder.accountId));
     // OAuth returns the decoded path as the label name. IMAP has a separate decoded
     // path so its existing leaf display name and the server mailbox ID stay intact.
-    const path = account.authMethod === "oauth" ? folder.name : folder.imapPath ?? folder.name;
-    const segments = path.split("/");
-    const names = segments.every(Boolean) ? segments : [folder.name];
     let level = roots;
     let node: LabelNode | undefined;
-    for (let i = 0; i < names.length; i++) {
-      const key = JSON.stringify([folder.accountId, ...names.slice(0, i + 1)]);
+    for (let i = 0; i < segments.length; i++) {
+      const key = JSON.stringify([folder.accountId, ...segments.slice(0, i + 1)]);
       node = level.get(key);
       if (!node) {
-        node = { key, label: names[i], children: new Map() };
+        node = { key, label: segments[i], children: new Map() };
         level.set(key, node);
       }
       level = node.children;
     }
-    if (node) node.folder = folder;
+    if (node?.folder) {
+      roots.set(folder.id, { key: folder.id, label: folderPath(folder), folder, children: new Map() });
+    } else if (node) {
+      node.folder = folder;
+    }
   }
 
   const rows: LabelRow[] = [];

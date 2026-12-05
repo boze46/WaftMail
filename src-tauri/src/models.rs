@@ -118,7 +118,7 @@ pub struct ProviderPreset {
     pub accent_color: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
     pub imap_host: String,
@@ -133,7 +133,7 @@ pub struct ServerConfig {
     pub oauth_client_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Pop3Config {
     pub host: String,
@@ -191,6 +191,8 @@ pub struct Folder {
     pub remote_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imap_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_segments: Option<Vec<String>>,
     pub role: String, // "inbox" | "starred" | "snoozed" | "sent" | "drafts" | "archive" | "spam" | "trash" | "label"
     pub color: Option<String>,
     pub unread_count: i64,
@@ -533,7 +535,7 @@ pub struct AppSettings {
     pub todo_scan_hours: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountOrganization {
     pub alias: String,
     pub group: String,

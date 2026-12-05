@@ -1139,7 +1139,7 @@ export const ThreadReader = memo(function ThreadReader({
 
   // Same destinations as the V picker, most recently used first.
   const recentTargets = recentMoveTargets();
-  const moveChoices = moveOptions([summary], folders, activeFolderId)
+  const moveChoices = moveOptions([summary], folders, activeFolderId, accounts, settings.accountOrganization)
     .map((option, index) => ({ option, index, rank: recentRank(option, recentTargets) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ option }) => option);
@@ -1385,7 +1385,10 @@ export const ThreadReader = memo(function ThreadReader({
                               className="w-3.5 h-3.5 shrink-0 opacity-70"
                               style={option.color ? { color: option.color } : undefined}
                             />
-                            <span className="truncate">{option.name}</span>
+                            <span className="max-w-52 min-w-0" title={option.name}>
+                              <span className="block truncate">{option.name}</span>
+                              {option.mailbox && <span className="block truncate text-[10.5px] opacity-70">{option.mailbox}</span>}
+                            </span>
                           </DropdownMenu.Item>
                         );
                       })}

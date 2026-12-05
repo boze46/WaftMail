@@ -261,6 +261,15 @@ function loadSettings() {
   return settingsLoad;
 }
 
+export function refreshSyncedAccountSettings() {
+  settingsWrites = settingsWrites.then(async () => {
+    await loadSettings();
+    const fresh = await api.getSettings();
+    showSettings({ ...useWaftmailStore.getState().settings, accountOrganization: fresh.accountOrganization });
+  }).catch(() => {});
+  return settingsWrites;
+}
+
 if (typeof window !== "undefined") {
   applyThemeClass(DEFAULT_SETTINGS.theme);
   window
@@ -1059,8 +1068,10 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
 
   mutateThreads: async (threadIds, action, opts) => {
     if (threadIds.length === 0) return false;
+    const origin = get();
+    const originScope = listScopeVersion;
     if (action === "spam" && !opts?.silent) {
-      const selected = get().threads.filter((t) => threadIds.includes(t.id));
+      const selected = origin.threads.filter((t) => threadIds.includes(t.id));
       const count = selected.reduce((sum, t) => sum + t.messageCount, 0);
       const confirmed = await confirmMailAction({
         title: uiText("将选中的会话移入垃圾邮件？"),
@@ -1074,17 +1085,18 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       });
       if (!confirmed) return false;
     }
-    if (
-      action === "trash" &&
-      !opts?.silent &&
-      get().settings.confirmBeforeTrash &&
-      !window.confirm(uiText("确定将选中的 {0} 封邮件移至废纸篓吗？", threadIds.length))
-    ) {
-      return false;
+    if (action === "trash" && !opts?.silent && origin.settings.confirmBeforeTrash) {
+      const confirmed = await confirmMailAction({
+        title: uiText("移至废纸篓？"),
+        reason: uiText("所选会话可在废纸篓中找回。"),
+        rows: [{ label: uiText("会话"), value: String(threadIds.length) }],
+        cancel: uiText("取消"),
+        accept: uiText("移至废纸篓"),
+      });
+      if (!confirmed) return false;
     }
 
-    const origin = get();
-    const originScope = listScopeVersion;
+    if (originScope !== listScopeVersion) return false;
     const refreshAfterCommit = () => get().refreshAll().catch(() => {
       toast.error(uiText("操作已保存，刷新邮箱失败"));
     });
@@ -1525,9 +1537,17 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const saved = get().settings;
       const patch = typeof change === "function" ? change(saved) : change;
       const next = { ...saved, ...patch };
+      const before = saved.accountOrganization ?? {};
+      const after = next.accountOrganization ?? {};
+      const organizationPatch = Object.fromEntries(
+        [...new Set([...Object.keys(before), ...Object.keys(after)])]
+          .filter((id) => before[id]?.alias !== after[id]?.alias || before[id]?.group !== after[id]?.group)
+          .map((id) => [id, after[id] ?? null]),
+      );
       showSettings(next);
       try {
-        await api.saveSettings(next);
+        const persisted = await api.saveSettings(next, organizationPatch);
+        if (persisted) showSettings(persisted);
       } catch (error) {
         showSettings(saved);
         throw error;

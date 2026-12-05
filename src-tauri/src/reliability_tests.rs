@@ -350,7 +350,9 @@ fn renamed_imap_folder_keeps_the_mail_and_queued_flag_change() {
     let op = db.mutate_threads(&ThreadMutationRequest {
         thread_ids: vec![thread], action: "read".into(), target_folder_id: None, snooze_until: None,
     }).unwrap().remove(0);
-    db.rename_imap_folders(&account, &[("Projects/Old".into(), "Projects/New".into(), "New".into())]).unwrap();
+    db.rename_imap_folders(&account, &[(
+        "Projects/Old".into(), "Projects/New".into(), "New".into(), vec!["Projects".into(), "New".into()],
+    )]).unwrap();
     assert_eq!(db.imap_location(&mail_id).unwrap(), ("Projects/New".into(), 17, 7));
     let queued = db.list_due_pending_ops(&account).unwrap().remove(0);
     assert_eq!(queued.op_id, op.op_id);
@@ -1883,6 +1885,7 @@ async fn graph_discovers_paged_and_nested_folders_and_resets_expired_delta() {
         .into_iter()
         .find(|f| f.name == "Nested")
         .unwrap();
+    assert_eq!(folder.path_segments.as_ref().unwrap(), &["Projects", "Nested"]);
     assert_eq!(folder.total_count, 1);
     assert!(db
         .get_message_for_security(&format!("{a}:graph:leaf"))
@@ -2933,7 +2936,7 @@ async fn cpanel_sent_copy_survives_lost_append_confirmation_without_duplicates()
     assert_eq!(format!("<{wire_id}>"), rfc_id);
     assert_eq!(parsed.bcc().and_then(|bcc| bcc.first()).and_then(|addr| addr.address()), Some(request.bcc[0].as_str()));
     assert_eq!(parsed.attachment(0).unwrap().contents(), b"hello");
-    let folder = db.upsert_catalog_folder(&a.id, "Sent", "INBOX.Sent", "sent", None, 42, Some(true)).unwrap();
+    let folder = db.upsert_catalog_folder(&a.id, "Sent", "INBOX.Sent", "sent", None, 42, Some(true), None).unwrap();
     let mut remote = source(&a.id, &folder, 10, &request.subject);
     remote.rfc_message_id = format!("<{wire_id}>");
     remote.in_inbox = false;
@@ -3088,7 +3091,7 @@ async fn ninety_nine_gmail_reads_batch_across_labels_and_keep_later_unread_order
     let db = Database::open_in_memory().unwrap();
     let account = own_account(&db, "batch-gmail", ProviderKind::Gmail, AuthMethod::Password);
     let folders: Vec<_> = ["INBOX", "A", "B"].into_iter().map(|name| {
-        db.upsert_catalog_folder(&account.id, name, name, "label", None, 1, None).unwrap()
+        db.upsert_catalog_folder(&account.id, name, name, "label", None, 1, None, None).unwrap()
     }).collect();
     let mut threads = Vec::new();
     for uid in 1..=99 {
