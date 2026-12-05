@@ -26,7 +26,7 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 for frame in $(seq -w 0 90); do
   kill -0 "$pid"
   if grep -qs '^macos_test_authorization_request=true' "$report/inbox-notification.log" &&
-     ! grep -qs '^macos_test_authorized' "$report/inbox-notification.log" &&
+     ! grep -qs '^macos_test_settings_clicked' "$report/inbox-notification.log" &&
      [[ ! -f "$report/opened-settings.log" ]]; then
     open 'x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop'
     touch "$report/opened-settings.log"
@@ -38,13 +38,13 @@ for frame in $(seq -w 0 90); do
   fi
   printf '%s\t%s\n' "$frame" "$(date -u +%s)" >>"$report/frames.tsv"
   if grep -qs '^macos_test_authorization_request=true' "$report/inbox-notification.log" &&
-     ! grep -qs '^macos_test_authorized' "$report/inbox-notification.log" &&
+     ! grep -qs '^macos_test_settings_clicked' "$report/inbox-notification.log" &&
      [[ ! -f "$report/test-authorization-click.log" ]]; then
     if "$install/allow-notifications" "$report/screen/$frame.png"; then
       printf '%s\n' "Enabled permission for the synthetic Waft test on frame $frame." >"$report/test-authorization-click.log"
     fi
   fi
-  if grep -qs '^macos_test_authorized=true' "$report/inbox-notification.log" &&
+  if grep -qs '^macos_test_settings_clicked=true' "$report/inbox-notification.log" &&
      [[ -f "$report/opened-settings.log" && ! -f "$report/returned-to-waft.log" ]]; then
     open -a "$app"
     touch "$report/returned-to-waft.log"
@@ -57,7 +57,7 @@ for attempt in $(seq 1 20); do
   sleep 1
 done
 cat "$report/inbox-notification.log"
-grep -q '^macos_test_authorized=true' "$report/inbox-notification.log"
+grep -q '^macos_test_settings_clicked=true' "$report/inbox-notification.log"
 grep -q '^initial_sync_announced=false' "$report/inbox-notification.log"
 grep -q '^window_minimized=true' "$report/inbox-notification.log"
 grep -q '^incremental_mail_committed=true' "$report/inbox-notification.log"
