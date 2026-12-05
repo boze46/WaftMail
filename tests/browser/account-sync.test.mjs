@@ -106,18 +106,12 @@ for (const engine of availableEngines()) {
 
       if (narrow) await page.setViewport(740, 560);
       await read(connect + ".scrollIntoView({block:'nearest'}); void 0");
-      const connectPoint = `(() => {
+      await until(`(() => {
         const target = ${connect};
         const rect = target.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        return target.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
-      })()`;
-      await until(connectPoint + " !== null");
-      const [x, y] = await read(connectPoint);
-      await page.pointer("move", x, y, "none", 0);
-      await page.pointer("down", x, y, "left", 1);
-      await page.pointer("up", x, y, "left", 0);
+        return target.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      })()`);
+      await run("click", "连接 WebDAV", card);
       await until(guide + "?.open === false");
       await until(`(() => {
         const card = ${section};
