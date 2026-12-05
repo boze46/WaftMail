@@ -26,6 +26,8 @@ pub mod translate;
 mod tray;
 mod todos;
 mod mail_notifications;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod notification_qa;
 #[cfg(target_os = "windows")]
 mod windows_appearance;
 
@@ -315,6 +317,8 @@ pub fn run() {
                 decision::schedule(&decision_app, &decision_db);
             });
 
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            notification_qa::start(app.handle(), &db);
             app.manage(AppState { db });
             #[cfg(target_os = "macos")]
             {

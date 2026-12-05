@@ -1,0 +1,64 @@
+param([Parameter(Mandatory)][string]$BundleDirectory)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Expected an isolated Actions runner.' }
+$database = Join-Path $env:APPDATA 'app.waftmail.desktop\waftmail.sqlite'
+if (Test-Path -LiteralPath $database) { throw 'Expected an empty Waft profile.' }
+$report = $env:WAFT_NOTIFICATION_QA_DIR
+$screen = (New-Item -ItemType Directory -Path (Join-Path $report 'screen') -Force).FullName
+$installDir = Join-Path $env:RUNNER_TEMP 'WaftNotificationV036'
+$installer = @(Get-ChildItem -LiteralPath $BundleDirectory -Filter '*-setup.exe' -File)
+if ($installer.Count -ne 1) { throw 'Expected one candidate installer.' }
+$install = Start-Process $installer[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+if ($install.ExitCode -ne 0) { throw 'Candidate installation failed.' }
+$app = $null
+try {
+    $entry = Get-StartApps | Where-Object AppID -eq 'app.waftmail.desktop'
+    if (!$entry) { throw 'The installer did not register the Waft notification identity.' }
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $app = Start-Process (Join-Path $installDir 'Waft.exe') -PassThru -RedirectStandardOutput (Join-Path $report 'app.log') -RedirectStandardError (Join-Path $report 'app-error.log')
+    $log = Join-Path $report 'inbox-notification.log'
+    $startup = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $startup) {
+        if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch 'window_minimized=true' -Quiet)) { break }
+        $app.Refresh()
+        if ($app.HasExited) { throw 'Waft exited before the probe.' }
+        Start-Sleep -Milliseconds 200
+    }
+    for ($frame = 0; $frame -lt 32; $frame++) {
+        $app.Refresh()
+        if ($app.HasExited) { throw 'Waft exited during the probe.' }
+        $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+        $context = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $context.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
+            $bitmap.Save((Join-Path $screen ('{0:D2}.png' -f $frame)), [Drawing.Imaging.ImageFormat]::Png)
+            Add-Content (Join-Path $report 'frames.tsv') ("{0:D2}`t{1}" -f $frame, [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+        } catch {
+            Write-Warning 'Desktop screenshots are unavailable in this session.'
+            break
+        } finally {
+            $context.Dispose()
+            $bitmap.Dispose()
+        }
+        Start-Sleep -Milliseconds 400
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch 'fixture_completed=true' -Quiet)) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    Get-Content $log
+    foreach ($expected in @('initial_sync_announced=false', 'window_minimized=true', 'incremental_mail_committed=true', 'incremental_mail_announced=true', 'fixture_completed=true')) {
+        if (!(Select-String -Path $log -SimpleMatch $expected -Quiet)) { throw "Missing evidence: $expected" }
+    }
+    cargo run --manifest-path .github/scripts/notification-v036-history/Cargo.toml --target-dir (Join-Path $env:RUNNER_TEMP 'waft-notification-history') | Tee-Object (Join-Path $report 'windows-history.log')
+    if ($LASTEXITCODE -ne 0) { throw 'Windows history query could not run.' }
+} finally {
+    if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id }
+    $uninstaller = Join-Path $installDir 'uninstall.exe'
+    if (Test-Path -LiteralPath $uninstaller) { Start-Process $uninstaller -ArgumentList '/S' -Wait }
+}
