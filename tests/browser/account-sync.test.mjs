@@ -23,15 +23,6 @@ for (const engine of availableEngines()) {
         }
         assert.fail("Expected " + expression + "\n" + (await read("document.body.innerText")).slice(0, 2100));
       };
-      const pointerClick = async (element) => {
-        const [x, y] = await read(`(() => {
-          const rect = ${element}.getBoundingClientRect();
-          return [rect.x + rect.width / 2, rect.y + rect.height / 2];
-        })()`);
-        await page.pointer("move", x, y, "none", 0);
-        await page.pointer("down", x, y, "left", 1);
-        await page.pointer("up", x, y, "left", 0);
-      };
       const screenshot = async (filename, selector) => {
         const directory = process.env.WAFT_QA_SCREENSHOT_DIR;
         if (!directory || !page.screenshot) return;
@@ -95,10 +86,7 @@ for (const engine of availableEngines()) {
       assert.ok(!await read("document.querySelector('dialog[open]')"));
 
       await run("clearToasts");
-      await run("openGeneral");
-      const accountTab = "[...document.querySelectorAll('[role=dialog] aside button')].find(button => button.textContent.trim() === '账号')";
-      await until("!!" + accountTab);
-      await pointerClick(accountTab);
+      await run("openAccounts");
       const card = 'section[aria-label="WebDAV 同步"]';
       const section = "document.querySelector(" + JSON.stringify(card) + ")";
       const guideSelector = card + " form details";
@@ -113,11 +101,23 @@ for (const engine of availableEngines()) {
         JSON.stringify(accountSections) + ".filter(label => row.innerText.trimStart().startsWith(label)))");
       assert.deepEqual(actualOrder, accountSections);
       assert.equal(await read(connect + ".getAttribute('aria-expanded')"), "false");
+      await read("document.activeElement.blur(); void 0");
       await screenshot("webdav-account-placement-light");
 
       if (narrow) await page.setViewport(740, 560);
       await read(connect + ".scrollIntoView({block:'nearest'}); void 0");
-      await pointerClick(connect);
+      const connectPoint = `(() => {
+        const target = ${connect};
+        const rect = target.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        return target.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+      })()`;
+      await until(connectPoint + " !== null");
+      const [x, y] = await read(connectPoint);
+      await page.pointer("move", x, y, "none", 0);
+      await page.pointer("down", x, y, "left", 1);
+      await page.pointer("up", x, y, "left", 0);
       await until(guide + "?.open === false");
       await until(`(() => {
         const card = ${section};
