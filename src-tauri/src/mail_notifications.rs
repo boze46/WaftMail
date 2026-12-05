@@ -80,6 +80,7 @@ mod macos {
             ) -> bool {
                 // Minimizing the last window can leave Waft as macOS's active app.
                 // The caller has already checked that no Waft window is in use.
+                tracing::debug!("legacy foreground presentation delegate invoked");
                 true
             }
         }

@@ -51,6 +51,8 @@ async fn run(app: &AppHandle, db: &Database, file: &Path) -> Result<(), String> 
     settings.language = "en".into();
     settings.new_mail_notifications = true;
     db.save_settings(&settings)?;
+    #[cfg(target_os = "macos")]
+    macos_control::query(app, file, false)?;
     let initial = db.track_sync_changes(account).track_new_inbox(None);
     let now = Utc::now().timestamp_millis();
     initial.upsert_received_message(message(account, "initial", now), Some(now))?;
@@ -99,6 +101,7 @@ async fn run(app: &AppHandle, db: &Database, file: &Path) -> Result<(), String> 
     #[cfg(target_os = "macos")]
     {
         tokio::time::sleep(Duration::from_secs(5)).await;
+        macos_control::query(app, file, true)?;
         let file = file.to_owned();
         app.run_on_main_thread(move || {
             let report = macos_delivery();
@@ -110,6 +113,98 @@ async fn run(app: &AppHandle, db: &Database, file: &Path) -> Result<(), String> 
     #[cfg(target_os = "windows")]
     record(file, "fixture_completed=true")?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod macos_control {
+    use super::record;
+    use block2::RcBlock;
+    use objc2::{define_class, msg_send, rc::Retained, runtime::{Bool, ProtocolObject}, AnyThread};
+    use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
+    use objc2_user_notifications::*;
+    use std::{path::Path, ptr::NonNull};
+    use tauri::AppHandle;
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        struct WaftMacQANotificationDelegate;
+        unsafe impl NSObjectProtocol for WaftMacQANotificationDelegate {}
+        unsafe impl UNUserNotificationCenterDelegate for WaftMacQANotificationDelegate {
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                completion: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                tracing::info!("modern foreground presentation delegate invoked");
+                completion.call((UNNotificationPresentationOptions::Sound |
+                    UNNotificationPresentationOptions::List |
+                    UNNotificationPresentationOptions::Banner,));
+            }
+        }
+    );
+
+    thread_local! {
+        static DELEGATE: Retained<WaftMacQANotificationDelegate> =
+            unsafe { msg_send![WaftMacQANotificationDelegate::alloc(), init] };
+    }
+
+    pub(super) fn query(app: &AppHandle, log: &Path, send_control: bool) -> Result<(), String> {
+        let log = log.to_owned();
+        app.run_on_main_thread(move || {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            DELEGATE.with(|delegate| {
+                center.setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
+            });
+            let callback = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                let settings = unsafe { settings.as_ref() };
+                let status = settings.authorizationStatus();
+                let _ = record(&log, &format!(
+                    "macos_settings control={send_control} authorization={} alerts={} sound={} alert_style={} center={}",
+                    status.0, settings.alertSetting().0, settings.soundSetting().0,
+                    settings.alertStyle().0, settings.notificationCenterSetting().0
+                ));
+                if !send_control {
+                    return;
+                }
+                let center = UNUserNotificationCenter::currentNotificationCenter();
+                if status == UNAuthorizationStatus::NotDetermined {
+                    let log = log.clone();
+                    let grant = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+                        let _ = record(&log, &format!("modern_request_authorization granted={} error={}", granted.as_bool(), !error.is_null()));
+                        if granted.as_bool() {
+                            deliver_control(&log);
+                        }
+                    });
+                    center.requestAuthorizationWithOptions_completionHandler(
+                        UNAuthorizationOptions::Sound | UNAuthorizationOptions::Alert, &grant
+                    );
+                } else {
+                    deliver_control(&log);
+                }
+            });
+            center.getNotificationSettingsWithCompletionHandler(&callback);
+        }).map_err(|error| error.to_string())
+    }
+
+    fn deliver_control(log: &Path) {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str("Waft system notification check"));
+        content.setBody(&NSString::from_str("This is a synthetic macOS notification."));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str("waft-test-control"), &content, None
+        );
+        let log = log.to_owned();
+        let callback = RcBlock::new(move |error: *mut NSError| {
+            let _ = record(&log, &format!("modern_delivery_error={}",
+                unsafe { error.as_ref() }.map_or("none".into(), |e| e.localizedDescription().to_string())
+            ));
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .addNotificationRequest_withCompletionHandler(&request, Some(&callback));
+    }
 }
 
 #[cfg(target_os = "macos")]

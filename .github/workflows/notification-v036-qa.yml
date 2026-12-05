@@ -1,7 +1,7 @@
-name: Waft v0.3.7 desktop notification QA
+name: Waft v0.3.7 macOS notification authorization QA
 on:
   push:
-    branches: [peng/waft-v0.3.7-desktop-qa]
+    branches: [peng/waft-v0.3.7-notification-mac-qa]
 permissions:
   contents: read
 jobs:
@@ -16,13 +16,10 @@ jobs:
           - runner: macos-26
             target: aarch64-apple-darwin
             bundle: app
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            bundle: nsis
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
-      RUST_LOG: 'waftmail_lib::mail_notifications=debug'
+      RUST_LOG: 'waftmail_lib::mail_notifications=debug,waftmail_lib::notification_qa=debug'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -44,6 +41,14 @@ jobs:
         env:
           WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v037
         run: bash .github/scripts/notification-v036-mac.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/macos/Waft.app
+      - name: Inspect Notification Center's system delivery decisions
+        if: always()
+        shell: bash
+        run: |
+          /usr/bin/log show --last 3m --style compact --info \
+            --predicate 'process == "usernoted" OR process == "NotificationCenter"' |
+            grep -Ei 'waft|authorization|present|banner|suppress|focus|dnd' |
+            tail -150 > "$RUNNER_TEMP/waft-notification-v037/system-notifications.log" || true
       - name: Observe Windows after new mail arrives with Waft minimized
         if: runner.os == 'Windows'
         shell: powershell
