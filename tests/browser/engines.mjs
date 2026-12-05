@@ -4,9 +4,10 @@
 // the test bundle in it; nothing is fetched from the network.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -96,7 +97,7 @@ function stop(child, profile, ownGroup = false) {
       resolve();
     };
     for (const stream of child.stdio) stream?.destroy();
-    if (child.exitCode !== null || child.signalCode !== null) return done();
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return done();
     child.once("exit", done);
     try {
       // WebKit starts through a shell script; the group takes the browser with it.
@@ -106,6 +107,44 @@ function stop(child, profile, ownGroup = false) {
       child.kill("SIGKILL");
     }
   });
+}
+
+async function waitForChromiumPage(child, profile) {
+  let output = "";
+  let spawnError;
+  child.once("error", (error) => { spawnError = error; });
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (chunk) => { output = (output + chunk).slice(-2400); });
+  }
+  const activePort = path.join(profile, "DevToolsActivePort");
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (spawnError) throw spawnError;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error("Chromium exited with " + (child.exitCode ?? child.signalCode) + ": " + output);
+    }
+    let port;
+    try {
+      port = readFileSync(activePort, "utf8").match(/^(\d+)\r?\n/)?.[1];
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    port ??= output.match(/DevTools listening on ws:\/\/[^/]+:(\d+)\//)?.[1];
+    if (port) {
+      try {
+        const response = await fetch("http://127.0.0.1:" + port + "/json/list", {
+          signal: AbortSignal.timeout(800),
+        });
+        const targets = await response.json();
+        const page = targets.find((target) => target.type === "page");
+        if (page) return page;
+      } catch {
+        // The listening socket and the blank page may become available on different ticks.
+      }
+    }
+    await delay(75);
+  }
+  throw new Error("Chromium DevTools did not start within " + START_TIMEOUT_MS + " ms: " + output);
 }
 
 export async function launchChromium(executable) {
@@ -120,29 +159,12 @@ export async function launchChromium(executable) {
     "--disable-extensions",
     "--disable-background-networking",
     "--window-size=1100,800",
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
+    ...(process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : []),
     "about:blank",
   ];
-  const child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(executable, args, { stdio: ["ignore", "pipe", "pipe"] });
   try {
-    let stderr = "";
-    const browserUrl = await withTimeout(
-      new Promise((resolve, reject) => {
-        child.stderr.on("data", (chunk) => {
-          stderr += chunk;
-          const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
-          if (match) resolve(match[1]);
-        });
-        child.once("error", reject);
-        child.once("exit", (code) => reject(new Error("Chromium exited with " + code + ": " + stderr.slice(-400))));
-      }),
-      START_TIMEOUT_MS,
-      "Chromium"
-    );
-    const port = new URL(browserUrl).port;
-    const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-    const page = targets.find((target) => target.type === "page");
-    if (!page) throw new Error("Chromium opened no page");
+    const page = await waitForChromiumPage(child, profile);
 
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await withTimeout(
