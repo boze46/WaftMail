@@ -59,6 +59,20 @@ pub(crate) struct Profile {
     pub signature: String,
     pub organization: AccountOrganization,
     server: Option<ServerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gmail_client_id: Option<String>,
+}
+
+fn is_google_client_id(id: &str) -> bool {
+    id.len() <= 255
+        && id
+            .strip_suffix(".apps.googleusercontent.com")
+            .is_some_and(|prefix| {
+                !prefix.is_empty()
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
 }
 
 impl Profile {
@@ -73,6 +87,18 @@ impl Profile {
             oauth_client_id: None,
             ..account.server_config.clone()
         });
+        // Older installations can reauthorize an existing Gmail account with its public
+        // registration ID even when the current build has no default Google registration.
+        let gmail_client_id = account
+            .server_config
+            .oauth_client_id
+            .as_deref()
+            .filter(|id| {
+                account.provider == ProviderKind::Gmail
+                    && account.auth_method == AuthMethod::Oauth
+                    && is_google_client_id(id)
+            })
+            .map(str::to_owned);
         Some(Self {
             email: account.email.clone(),
             provider: account.provider.clone(),
@@ -82,6 +108,7 @@ impl Profile {
             signature: account.signature.clone(),
             organization,
             server,
+            gmail_client_id,
         })
     }
 
@@ -103,6 +130,7 @@ impl Profile {
         if let Some(existing) = existing {
             result.email = existing.profile.email.clone();
             result.server = existing.profile.server.clone();
+            result.gmail_client_id = existing.profile.gmail_client_id.clone();
         }
         result
     }
@@ -116,7 +144,10 @@ impl Profile {
             auth_method: self.auth_method.clone(),
             color: self.color.clone(),
             signature: self.signature.clone(),
-            server_config: self.server.clone().unwrap_or_default(),
+            server_config: self.server.clone().unwrap_or_else(|| ServerConfig {
+                oauth_client_id: self.gmail_client_id.clone(),
+                ..Default::default()
+            }),
             capabilities: capabilities_for(&self.provider),
             needs_reauth: true,
             last_synced_at: None,
@@ -139,6 +170,11 @@ impl Profile {
                 .chars()
                 .any(|c| c.is_control() || c.is_whitespace())
             && self.provider != ProviderKind::Demo
+            && self.gmail_client_id.as_deref().is_none_or(|id| {
+                self.provider == ProviderKind::Gmail
+                    && self.auth_method == AuthMethod::Oauth
+                    && is_google_client_id(id)
+            })
             && match (&self.auth_method, &self.server) {
                 (AuthMethod::Oauth, None) => {
                     matches!(self.provider, ProviderKind::Gmail | ProviderKind::Outlook)
@@ -463,8 +499,7 @@ pub(crate) async fn preview_webdav_sync(
     }
     sync.clear_preview(None);
     if !(12..=1024).contains(&passphrase.len())
-        || passphrase.chars().count() < 12
-        || passphrase.trim().is_empty()
+        || passphrase.trim().chars().count() < 12
         || *password == *passphrase
     {
         return Err("同步密码至少 12 个字符，并且须与 WebDAV 登录密码不同".into());

@@ -105,6 +105,9 @@ pub(super) fn build(
             if upload.server == prev_local.server {
                 upload.server = prev_cloud.server.clone();
             }
+            if upload.gmail_client_id == prev_local.gmail_client_id {
+                upload.gmail_client_id = prev_cloud.gmail_client_id.clone();
+            }
         }
         let upload = upload.as_ref();
         let conflict = local_changed && cloud_changed && upload != cloud;

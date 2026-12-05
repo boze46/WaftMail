@@ -22,6 +22,7 @@ fn profile(email: &str, name: &str) -> Profile {
             alias: name.into(),
             group: "Example".into(),
         },
+        gmail_client_id: None,
         server: Some(ServerConfig {
             imap_host: "imap.example.test".into(),
             imap_port: 993,
@@ -206,6 +207,35 @@ fn webdav_rejects_rollback_and_does_not_remove_remote_deleted_accounts_locally()
     };
     assert!(read_snapshot(Some(&old), &secret(), &state.salt, Some(&removed)).is_err());
     assert!(read_snapshot(None, &secret(), &state.salt, Some(&state)).is_err());
+}
+
+#[test]
+fn webdav_restores_public_legacy_gmail_registration_for_fresh_authorization() {
+    let db = Database::open_in_memory().unwrap();
+    let registration = "123456-fixture.apps.googleusercontent.com";
+    let mut gmail = profile("mailbox@gmail.example.test", "Legacy");
+    gmail.provider = ProviderKind::Gmail;
+    gmail.auth_method = AuthMethod::Oauth;
+    gmail.server = None;
+    gmail.gmail_client_id = Some(registration.into());
+    let source = gmail.disconnected_account();
+    assert_eq!(
+        Profile::from_account(&source, gmail.organization.clone())
+            .unwrap()
+            .gmail_client_id,
+        gmail.gmail_client_id
+    );
+    let snapshot = initial(gmail);
+    snapshot.validate().unwrap();
+    let mut state = stored(snapshot, Profiles::new());
+    assert!(db.apply_account_sync(&Local::new(), &mut state).unwrap());
+    let imported = db.list_accounts().unwrap().remove(0);
+    assert_eq!(
+        imported.server_config.oauth_client_id.as_deref(),
+        Some(registration)
+    );
+    assert!(imported.needs_reauth);
+    assert!(crate::credentials::load_secret(&imported.id).is_err());
 }
 
 #[test]
@@ -399,6 +429,56 @@ async fn webdav_two_devices_merge_restore_and_refuse_stale_or_unconditional_writ
         a.get_account(&account_a.id).unwrap().unwrap().display_name,
         "From new device"
     );
+
+    a.update_account_profile(
+        &account_a.id,
+        "Applied before disconnect",
+        &account_a.color,
+        "",
+    )
+    .unwrap();
+    let a_prepared = prepare(&dav, &a, &url).await;
+    let a_prev = a.account_sync_state().unwrap().unwrap();
+    let pending = plan::build(
+        Some(&a_prev),
+        &a_prepared.local,
+        &a_prepared.snapshot.profiles,
+        &Choices::new(),
+    );
+    fixture.lock().unwrap().lose_next_ack = true;
+    let result = apply(&a, &dav, &a_prepared, pending.profiles).await;
+    assert!(!matches!(result, Ok(Some(_))));
+    assert_eq!(
+        a.account_sync_state().unwrap().unwrap().remote.revision,
+        a_prev.remote.revision
+    );
+    let received = prepare(&dav, &a, &url).await;
+    let retry = plan::build(
+        Some(&a_prev),
+        &received.local,
+        &received.snapshot.profiles,
+        &Choices::new(),
+    );
+    assert!(!retry.unresolved());
+    let after_lost_ack = fixture.lock().unwrap().etag;
+    assert!(!apply(&a, &dav, &received, retry.profiles)
+        .await
+        .unwrap()
+        .unwrap());
+    assert_eq!(
+        fixture.lock().unwrap().etag,
+        after_lost_ack,
+        "an acknowledged retry needs no second write"
+    );
+
+    fixture.lock().unwrap().weak_etag = true;
+    let weak = dav
+        .read("fixture", &secret().password)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(weak.etag.is_none());
+    assert!(read_snapshot(Some(&weak), &secret(), &[7; 16], None).is_err());
     task.abort();
 }
 
@@ -429,6 +509,8 @@ async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
 struct Fixture {
     blob: Option<Vec<u8>>,
     etag: u64,
+    lose_next_ack: bool,
+    weak_etag: bool,
 }
 
 async fn server() -> (reqwest::Url, Arc<Mutex<Fixture>>, JoinHandle<()>) {
@@ -476,7 +558,14 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>) {
             ("207 Multi-Status", String::new(), vec![])
         } else if request.starts_with("GET /files/waftmail-accounts.v1.enc ") {
             match &fixture.blob {
-                Some(bytes) => ("200 OK", format!("ETag: {etag}\r\n"), bytes.clone()),
+                Some(bytes) => {
+                    let tag = if fixture.weak_etag {
+                        format!("W/{etag}")
+                    } else {
+                        etag
+                    };
+                    ("200 OK", format!("ETag: {tag}\r\n"), bytes.clone())
+                }
                 None => ("404 Not Found", String::new(), vec![]),
             }
         } else if request.starts_with("PUT /files/waftmail-accounts.v1.enc ") {
@@ -490,6 +579,9 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>) {
             if allowed {
                 fixture.etag += 1;
                 fixture.blob = Some(body);
+                if std::mem::take(&mut fixture.lose_next_ack) {
+                    return;
+                }
                 ("201 Created", String::new(), vec![])
             } else {
                 ("412 Precondition Failed", String::new(), vec![])
