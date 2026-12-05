@@ -1,4 +1,13 @@
 {
+  "邮箱凭据已更改，请撤回备份后重新选择": "Mailbox credentials changed. Withdraw the backup before choosing mailboxes again.",
+  "备份结果待确认": "Backup needs confirmation",
+  "撤回备份待完成": "Withdrawal pending",
+  "重试备份": "Retry backup",
+  "撤回备份": "Withdraw backup",
+  "继续撤回": "Resume withdrawal",
+  "请先处理待确认的邮箱凭据备份": "Resolve the pending credential backup first.",
+  "邮箱资料已更新，请重新打开编辑": "Mailbox details changed. Reopen the editor.",
+  "WebDAV 服务器不支持安全的条件写入": "This WebDAV server does not support safe conditional writes.",
   "加密同步邮箱账号配置。": "Sync mailbox settings with encryption.",
   "仅可选择已用密码或授权码登录的邮箱。": "Choose mailboxes signed in with a password or app password.",
   "保存恢复密钥": "Save your recovery key",

@@ -1,4 +1,6 @@
+mod backup;
 mod format;
+pub(crate) use backup::BackupOperation;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +28,10 @@ use crate::{
     models::Account,
 };
 
-use self::format::{Anchor, Binding, Entries, Entry, Password, Snapshot};
+use self::{
+    backup::{Phase, UNFINISHED},
+    format::{Anchor, Binding, Entries, Entry, Password, Snapshot},
+};
 use super::{
     crypto::{self, Key},
     dav::{self, Dav, RemoteFile},
@@ -127,6 +132,16 @@ impl Service {
         key: &Key,
     ) -> Result<Anchor, String> {
         let (bytes, anchor) = format::seal(snapshot, key)?;
+        self.write_bytes(before, bytes).await?;
+        Ok(anchor)
+    }
+
+    async fn write_bytes(&self, before: Option<&RemoteFile>, bytes: Vec<u8>) -> Result<(), String> {
+        if !self.connection.verified_writes {
+            self.dav
+                .check_writes(&self.connection.username, &self.password)
+                .await?;
+        }
         if !self
             .dav
             .write(&self.connection.username, &self.password, before, bytes)
@@ -134,6 +149,25 @@ impl Service {
         {
             return Err(CHANGED.into());
         }
+        Ok(())
+    }
+
+    async fn verify_write(&self, bytes: &[u8]) -> Result<(), String> {
+        self.dav
+            .verify_write(&self.connection.username, &self.password, bytes)
+            .await
+            .map(|_| ())
+    }
+
+    async fn write_verified(
+        &self,
+        before: Option<&RemoteFile>,
+        snapshot: &Snapshot,
+        key: &Key,
+    ) -> Result<Anchor, String> {
+        let (bytes, anchor) = format::seal(snapshot, key)?;
+        self.write_bytes(before, bytes.clone()).await?;
+        self.verify_write(&bytes).await?;
         Ok(anchor)
     }
 }
@@ -237,6 +271,7 @@ pub(crate) struct Status {
     enabled: bool,
     selected_ids: Vec<String>,
     issue: Option<String>,
+    operation: Option<Phase>,
 }
 
 #[derive(Serialize)]
@@ -327,6 +362,21 @@ fn read_entry(id: &str, binding: Binding) -> Result<Entry, String> {
     })
 }
 
+fn read_approved_entries(
+    db: &Database,
+    approved: &BTreeMap<String, [u8; 32]>,
+) -> Result<Entries, String> {
+    let ids: Vec<_> = approved.keys().cloned().collect();
+    let mut entries = Entries::new();
+    for (id, binding) in selection(db, &ids)? {
+        if approved.get(&id) != Some(&binding.fingerprint()?) {
+            return Err(LOCAL_CHANGED.into());
+        }
+        entries.insert(binding.identity(), read_entry(&id, binding)?);
+    }
+    Ok(entries)
+}
+
 fn next_revision(revision: u64) -> Result<u64, String> {
     revision.checked_add(1).ok_or_else(|| INVALID_DATA.into())
 }
@@ -347,16 +397,28 @@ pub(crate) fn webdav_credentials_status(
     state: State<'_, AppState>,
     sync: State<'_, WebDavSync>,
 ) -> Result<Status, String> {
-    let selected_ids = if let Some(stored) = state.db.account_sync_state()? {
-        preferences(&state.db, &stored.connection)?
+    let (selected_ids, operation) = if let Some(stored) = state.db.account_sync_state()? {
+        let operation = state
+            .db
+            .mail_credential_backup(&stored.connection.vault_id)?
+            .map(|backup| {
+                if backup.phase() == Phase::Backup {
+                    Phase::Backup
+                } else {
+                    Phase::Withdraw
+                }
+            });
+        let selected = preferences(&state.db, &stored.connection)?
             .map(|prefs| prefs.selected.into_keys().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (selected, operation)
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     Ok(Status {
         enabled: !selected_ids.is_empty(),
         selected_ids,
+        operation,
         issue: sync
             .credentials
             .issue
@@ -381,6 +443,13 @@ pub(crate) async fn prepare_webdav_credentials(
     let selected = selection(&state.db, &account_ids)?;
     let service = Service::open(&state.db).await?;
     let connection = &service.connection;
+    if state
+        .db
+        .mail_credential_backup(&connection.vault_id)?
+        .is_some()
+    {
+        return Err(UNFINISHED.into());
+    }
     let previous = preferences(&state.db, connection)?;
     let remote = service.read().await?;
     let mut requires_key = false;
@@ -469,28 +538,24 @@ pub(crate) async fn confirm_webdav_credentials(
     if pending.connection_id != service.connection.vault_id {
         return Err(EXPIRED.into());
     }
-    if service.read().await? != pending.remote {
-        return Err(CHANGED.into());
+    if state
+        .db
+        .mail_credential_backup(&service.connection.vault_id)?
+        .is_some()
+    {
+        return Err(UNFINISHED.into());
     }
     let account_ids: Vec<_> = selected.iter().map(|(id, _)| id.clone()).collect();
     if selection(&state.db, &account_ids)? != selected {
         return Err(LOCAL_CHANGED.into());
     }
-    let approved = selected
+    let approved: BTreeMap<_, _> = selected
         .iter()
         .map(|(id, binding)| binding.fingerprint().map(|hash| (id.clone(), hash)))
         .collect::<Result<_, _>>()?;
-    let slot = key_slot(&service.connection.vault_id, &id);
-    let to_save = slot.clone();
-    let (entries, key) = native(move || {
-        let mut entries = Entries::new();
-        for (id, binding) in selected {
-            entries.insert(binding.identity(), read_entry(&id, binding)?);
-        }
-        save_webdav_secret(&to_save, &*key)?;
-        Ok((entries, key))
-    })
-    .await?;
+    let database = state.db.clone();
+    let approved_for_read = approved.clone();
+    let entries = native(move || read_approved_entries(&database, &approved_for_read)).await?;
     let previous = preferences(&state.db, &service.connection)?;
     let snapshot = Snapshot {
         id,
@@ -500,30 +565,76 @@ pub(crate) async fn confirm_webdav_credentials(
         updated_at: Utc::now().timestamp_millis(),
         entries,
     };
-    let anchor = match service
-        .write(pending.remote.as_ref(), &snapshot, &key)
-        .await
-    {
-        Ok(anchor) => anchor,
-        Err(error) => {
-            if !previous
-                .as_ref()
-                .is_some_and(|prefs| prefs.enabled() && prefs.key_slot() == slot)
-            {
-                let _ = native(move || delete_webdav_secret(&slot)).await;
-            }
-            return Err(error);
+    let operation = BackupOperation::approved(
+        &service.connection,
+        approved,
+        pending.remote.as_ref(),
+        &snapshot,
+        &key,
+    )?;
+    let slot = operation.key_slot();
+    let to_save = slot.clone();
+    let key = native(move || {
+        save_webdav_secret(&to_save, &*key)?;
+        Ok(key)
+    })
+    .await?;
+    if let Err(error) = state.db.save_mail_credential_backup(&operation) {
+        if !previous
+            .as_ref()
+            .is_some_and(|prefs| prefs.enabled() && prefs.key_slot() == slot)
+        {
+            let _ = native(move || delete_webdav_secret(&slot)).await;
         }
-    };
-    state.db.save_mail_credential_sync(&Preferences {
-        connection_id: service.connection.vault_id,
-        selected: approved,
-        scope_id: Some(snapshot.scope_id),
-        anchor,
-    })?;
+        return Err(error);
+    }
+    let _ = app.emit(EVENT, ());
+    operation
+        .publish(&state.db, &service, &key, read_approved_entries)
+        .await?;
     sync.credentials.set_issue(&app, None);
     let _ = app.emit(EVENT, ());
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn retry_webdav_credentials(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sync: State<'_, WebDavSync>,
+    recovery_key: Option<String>,
+) -> Result<bool, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
+    let _gate = sync.gate.lock().await;
+    let service = Service::open(&state.db).await?;
+    if let Some(operation) = state
+        .db
+        .mail_credential_backup(&service.connection.vault_id)?
+    {
+        if operation.phase() != Phase::Backup {
+            return Err(UNFINISHED.into());
+        }
+        let supplied = recovery_key.is_some();
+        let Some(key) = operation.read_or_recover_key(recovery_key).await? else {
+            return Ok(false);
+        };
+        let key = if supplied {
+            let slot = operation.key_slot();
+            native(move || {
+                save_webdav_secret(&slot, &*key)?;
+                Ok(key)
+            })
+            .await?
+        } else {
+            key
+        };
+        operation
+            .publish(&state.db, &service, &key, read_approved_entries)
+            .await?;
+    }
+    sync.credentials.set_issue(&app, None);
+    let _ = app.emit(EVENT, ());
+    Ok(true)
 }
 
 fn plan_restore(entries: Entries, accounts: &[Account]) -> (Vec<Target>, Vec<RestoreRow>) {
@@ -792,44 +903,63 @@ pub(crate) async fn disable_webdav_credentials(
     app: AppHandle,
     state: State<'_, AppState>,
     sync: State<'_, WebDavSync>,
-) -> Result<(), String> {
+    recovery_key: Option<String>,
+) -> Result<bool, String> {
     let _activity = crate::desktop_update::begin_activity()?;
     let _gate = sync.gate.lock().await;
     sync.credentials.clear(None);
     let service = Service::open(&state.db).await?;
-    let Some(mut prefs) = preferences(&state.db, &service.connection)?.filter(Preferences::enabled)
-    else {
-        return Ok(());
+    let mut operation = match state
+        .db
+        .mail_credential_backup(&service.connection.vault_id)?
+    {
+        Some(operation) => operation,
+        None => {
+            let Some(prefs) =
+                preferences(&state.db, &service.connection)?.filter(Preferences::enabled)
+            else {
+                return Ok(true);
+            };
+            BackupOperation::begin_withdrawal(prefs)
+        }
     };
-    if let Some(file) = service.read().await? {
-        let key = read_key(prefs.key_slot()).await?;
-        let (mut snapshot, current) = open_remote(&file, &key, Some(&prefs))?;
-        prefs.anchor = if snapshot.publisher.as_deref() == Some(&service.connection.vault_id) {
-            snapshot.publisher = None;
-            snapshot.entries.clear();
-            snapshot.revision = next_revision(snapshot.revision)?;
-            snapshot.updated_at = Utc::now().timestamp_millis();
-            service.write(Some(&file), &snapshot, &key).await?
-        } else {
-            current
+    if operation.phase().has_remote_work() {
+        let supplied = recovery_key.is_some();
+        let Some(key) = operation.read_or_recover_key(recovery_key).await? else {
+            return Ok(false);
         };
+        operation.withdraw();
+        state.db.save_mail_credential_backup(&operation)?;
+        let _ = app.emit(EVENT, ());
+        operation
+            .clear_remote(&state.db, &service, &key, supplied)
+            .await?;
     }
-    let slot = prefs.key_slot();
-    prefs.selected.clear();
-    prefs.scope_id = None;
-    state.db.save_mail_credential_sync(&prefs)?;
-    native(move || delete_webdav_secret(&slot)).await?;
+    operation.cleanup(&state.db).await?;
     sync.credentials.set_issue(&app, None);
     let _ = app.emit(EVENT, ());
-    Ok(())
+    Ok(true)
 }
 
 pub(super) async fn disconnect(db: &Database, connection: &Connection) -> Result<(), String> {
-    if let Some(prefs) = preferences(db, connection)? {
-        if prefs.enabled() {
-            let slot = prefs.key_slot();
-            native(move || delete_webdav_secret(&slot)).await?;
-        }
+    let operation = db.mail_credential_backup(&connection.vault_id)?;
+    let prefs = preferences(db, connection)?;
+    let mut slots = BTreeSet::new();
+    if let Some(operation) = &operation {
+        slots.insert(operation.key_slot());
+    }
+    if let Some(prefs) = prefs.as_ref().filter(|prefs| prefs.enabled()) {
+        slots.insert(prefs.key_slot());
+    }
+    if !slots.is_empty() {
+        native(move || {
+            slots
+                .into_iter()
+                .try_for_each(|slot| delete_webdav_secret(&slot))
+        })
+        .await?;
+    }
+    if operation.is_some() || prefs.is_some() {
         db.clear_mail_credential_sync()?;
     }
     Ok(())
@@ -846,6 +976,12 @@ pub(super) async fn refresh(app: &AppHandle, db: &Database, session: &Session) {
     }
     let result = async {
         let stored = db.account_sync_state()?.ok_or(NO_CONNECTION)?;
+        if db
+            .mail_credential_backup(&stored.connection.vault_id)?
+            .is_some()
+        {
+            return Ok(());
+        }
         let Some(mut prefs) = preferences(db, &stored.connection)?.filter(Preferences::enabled)
         else {
             return Ok(());

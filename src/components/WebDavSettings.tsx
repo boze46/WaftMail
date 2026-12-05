@@ -179,7 +179,7 @@ export function WebDavSettings() {
           )}
         </div>
 
-        {connected && !preview && !disconnecting && <WebDavCredentialSettings />}
+        {connected && <div hidden={!!preview || disconnecting}><WebDavCredentialSettings /></div>}
 
         {issue && <p role="alert" className="break-words px-4 py-2.5 text-[11.5px] text-[var(--waftmail-amber)]">{issue}</p>}
 

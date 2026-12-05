@@ -346,6 +346,7 @@ export interface WebDavCredentialStatus {
   enabled: boolean;
   selectedIds: string[];
   issue: string | null;
+  operation: "backup" | "withdraw" | null;
 }
 
 export interface WebDavCredentialBackup {

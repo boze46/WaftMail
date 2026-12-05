@@ -43,12 +43,40 @@ impl Database {
     pub(crate) fn update_catalog_label(
         &self, account: &str, remote: &str, name: Option<&str>,
     ) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let changed = conn.execute(
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let changed = tx.execute(
             "UPDATE folders SET name=COALESCE(?3,name),is_present=(?3 IS NOT NULL)
              WHERE account_id=?1 AND remote_name=?2 AND role='label' AND is_present=1",
             params![account, remote, name],
         ).map_err(|e| e.to_string())?;
+        if let Some(name) = name.filter(|_| changed > 0) {
+            let old = tx.query_row(
+                "SELECT display_path_json FROM folders WHERE account_id=?1 AND remote_name=?2",
+                params![account, remote],
+                |row| row.get::<_, Option<String>>(0),
+            ).map_err(|e| e.to_string())?;
+            if let Some(old) = old.and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+                .filter(|path| !path.is_empty()) {
+                let mut stmt = tx.prepare(
+                    "SELECT id, display_path_json FROM folders WHERE account_id=?1
+                     AND is_present=1 AND display_path_json IS NOT NULL",
+                ).map_err(|e| e.to_string())?;
+                let paths = stmt.query_map([account], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+                for (id, value) in paths {
+                    let Ok(mut path) = serde_json::from_str::<Vec<String>>(&value) else { continue };
+                    if path.starts_with(&old) {
+                        path[old.len() - 1] = name.to_owned();
+                        let path = serde_json::to_string(&path).map_err(|e| e.to_string())?;
+                        tx.execute("UPDATE folders SET display_path_json=?2 WHERE id=?1", params![id, path])
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         if changed > 0 {
             self.record_sync_change(|changes| changes.folders_changed = true);
         }

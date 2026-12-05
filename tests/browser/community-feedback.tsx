@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
 import { applyWindowsAppearance } from "@/lib/windowsAppearance";
+import { moveOptions } from "@/lib/moveTargets";
+import type { AccountProfileFields } from "@/lib/tauri";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { Account, AppSettings, Folder, MailTodo, ThreadDetail, WebDavCredentialRow, WebDavCredentialStatus, WebDavPreview, WebDavSetup, WebDavStatus } from "@/types/mail";
 import { open as openComposer, paste, pasteImage, stagedImages } from "./mail-interactions";
@@ -84,7 +86,10 @@ const webdavCalls: string[] = [];
 const externalUrls: string[] = [];
 let webdav: WebDavStatus = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
 const credentialCalls: string[] = [];
-let credentialStatus: WebDavCredentialStatus = { enabled: false, selectedIds: [], issue: null };
+let credentialStatus: WebDavCredentialStatus = { enabled: false, selectedIds: [], issue: null, operation: null };
+let failCredentialBackup = false;
+let failCredentialWithdrawal = false;
+let credentialKeyMissing = false;
 let credentialSelection: string[] = [];
 const fixtureRecoveryKey = "wv1-" + "R".repeat(43);
 const credentialRows: WebDavCredentialRow[] = [
@@ -144,13 +149,14 @@ export function mount() {
       accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings;
       req?: { threadIds: string[]; action: string }; request?: WebDavSetup; token?: string;
       accountIds?: string[]; recoveryKey?: string; url?: string;
+      original?: AccountProfileFields; updated?: AccountProfileFields;
       choices?: Record<string, "local" | "cloud">;
     };
     switch (command) {
       case "plugin:opener|open_url": externalUrls.push(args.url!); return null;
       case "get_settings": return settings;
       case "save_settings": settings = args.settings!; return null;
-      case "list_accounts": return accounts;
+      case "list_accounts": return [...accounts];
       case "list_provider_presets": return [];
       case "list_folders": return folders;
       case "list_allowed_image_senders":
@@ -175,6 +181,7 @@ export function mount() {
           webdav = { url: "https://dav.example.test/waft/", accountCount: 2, lastSyncedAt: Date.now(), issue: null };
         } else if (args.token === "conflict") {
           settings = { ...settings, accountOrganization: { ...settings.accountOrganization, work: { alias: "项目邮箱", group: "工作" } } };
+          accounts[0] = { ...accounts[0], signature: "New signature from the other device" };
         }
         void emit("waftmail://account-sync-changed", true);
         return null;
@@ -195,9 +202,23 @@ export function mount() {
         return { token: "credential-backup", recoveryKey: fixtureRecoveryKey, replacesOtherDevice: false };
       case "confirm_webdav_credentials":
         credentialCalls.push("backup-confirmed:" + args.token);
-        credentialStatus = { enabled: true, selectedIds: credentialSelection, issue: null };
+        if (failCredentialBackup) {
+          failCredentialBackup = false;
+          credentialStatus = { ...credentialStatus, operation: "backup" };
+          void emit("waftmail://mail-credential-sync-changed");
+          throw new Error("无法连接 WebDAV，请检查地址和网络");
+        }
+        credentialStatus = { enabled: true, selectedIds: credentialSelection, issue: null, operation: null };
         void emit("waftmail://mail-credential-sync-changed");
         return null;
+      case "retry_webdav_credentials":
+        credentialCalls.push("backup-retried");
+        if (credentialKeyMissing && !args.recoveryKey) return false;
+        if (credentialKeyMissing && args.recoveryKey !== fixtureRecoveryKey) throw new Error("恢复密钥错误或邮箱凭据文件损坏");
+        credentialKeyMissing = false;
+        credentialStatus = { enabled: true, selectedIds: credentialSelection, issue: null, operation: null };
+        void emit("waftmail://mail-credential-sync-changed");
+        return true;
       case "preview_webdav_credential_restore":
         credentialCalls.push("restore-preview");
         if (args.recoveryKey !== fixtureRecoveryKey) throw new Error("恢复密钥错误或邮箱凭据文件损坏");
@@ -213,9 +234,15 @@ export function mount() {
       }
       case "disable_webdav_credentials":
         credentialCalls.push("disabled");
-        credentialStatus = { enabled: false, selectedIds: [], issue: null };
+        if (failCredentialWithdrawal) {
+          failCredentialWithdrawal = false;
+          credentialStatus = { ...credentialStatus, operation: "withdraw" };
+          void emit("waftmail://mail-credential-sync-changed");
+          throw new Error("无法连接 WebDAV，请检查地址和网络");
+        }
+        credentialStatus = { enabled: false, selectedIds: [], issue: null, operation: null };
         void emit("waftmail://mail-credential-sync-changed");
-        return null;
+        return true;
       case "cancel_webdav_credential_preview": return null;
       case "get_ai_config": return { enabled: true, hasApiKey: true, providerPreset: "custom", baseUrl: "https://ai.example.test", model: "sample" };
       case "list_mail_todos":
@@ -230,6 +257,20 @@ export function mount() {
         void emit("waftmail://todos-changed");
         return null;
       case "update_account_profile": profileUpdates.push(args); return null;
+      case "edit_account_profile": {
+        const original = args.original!;
+        const updated = args.updated!;
+        const merge = <K extends keyof AccountProfileFields>(field: K, current: string) =>
+          original[field] === updated[field] ? current : updated[field];
+        const index = accounts.findIndex((a) => a.id === args.accountId);
+        const current = accounts[index];
+        const group = settings.accountOrganization?.[current.id];
+        accounts[index] = { ...current, displayName: merge("displayName", current.displayName), signature: merge("signature", current.signature) };
+        settings = { ...settings, accountOrganization: { ...settings.accountOrganization,
+          [current.id]: { alias: merge("alias", group?.alias ?? ""), group: merge("group", group?.group ?? "") },
+        } };
+        return null;
+      }
       default: return null;
     }
   }, { shouldMockEvents: true });
@@ -252,6 +293,17 @@ export function edit(label: string, value: string) {
     .querySelector("input")!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export function editSignature(value: string) {
+  const box = document.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")!;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export function syncSenderName(displayName: string) {
+  accounts[0] = { ...accounts[0], displayName };
+  void emit("waftmail://account-sync-changed", true);
 }
 
 function settingsControl<T extends HTMLElement>(label: string) {
@@ -296,7 +348,7 @@ export function addCredentialMailboxes() {
 }
 export function useCredentialDevice(device: "source" | "destination") {
   const source = device === "source";
-  credentialStatus = { enabled: source, selectedIds: source ? credentialSelection : [], issue: null };
+  credentialStatus = { enabled: source, selectedIds: source ? credentialSelection : [], issue: null, operation: null };
   for (const id of ["work", "finance"]) {
     const index = accounts.findIndex((account) => account.id === id);
     accounts[index] = { ...accounts[index], needsReauth: !source };
@@ -304,9 +356,26 @@ export function useCredentialDevice(device: "source" | "destination") {
   void emit("waftmail://mail-credential-sync-changed");
   void emit("waftmail://account-sync-changed", true);
 }
+export function interruptNextCredentialBackup() { failCredentialBackup = true; }
+export function interruptNextCredentialWithdrawal() { failCredentialWithdrawal = true; }
+export function loseCredentialKey() { credentialKeyMissing = true; }
 export const clearToasts = () => toast.dismiss();
+export function legacyMoveOptions(verified: boolean) {
+  const first = { ...folders[1], name: "Projects", remoteName: "INBOX.Work.Projects", imapPath: undefined };
+  const second = { ...first, id: "legacy-second", accountId: personal.id, remoteName: "INBOX.Personal.Projects" };
+  return moveOptions(
+    [letters[1].summary, { ...letters[2].summary, accountId: personal.id }],
+    verified ? [
+      { ...first, pathSegments: ["INBOX", "Work", "Projects"] },
+      { ...second, pathSegments: ["INBOX", "Work", "Projects"] },
+    ] : [first, second],
+  ).filter((option) => option.destination.kind === "folder").map((option) => option.destination);
+}
 export const state = () => ({
   requests, profileUpdates, settings, mutations, webdavCalls, externalUrls, credentialCalls, credentialStatus,
+  workSignature: accounts[0].signature,
+  workSender: accounts[0].displayName,
+  visibleSender: useWaftmailStore.getState().accounts.find((a) => a.id === work.id)?.displayName,
   selected: useWaftmailStore.getState().selectedThreadId,
   todo: useWaftmailStore.getState().todoSelection,
 });

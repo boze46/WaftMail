@@ -61,6 +61,7 @@ fn setup_db() -> (Database, Connection) {
         url: "https://dav.example.test/waft/".into(),
         username: "fixture".into(),
         vault_id: Uuid::new_v4().to_string(),
+        verified_writes: true,
     };
     let mut stored = super::super::Stored {
         connection: connection.clone(),
@@ -220,11 +221,13 @@ async fn webdav_credential_binding_is_checked_before_any_login_attempt() {
 async fn webdav_credential_file_only_stores_selected_ciphertext_and_refuses_stale_writes() {
     let (url, fixture, server) =
         super::super::tests::server_file("waftmail-credentials.v1.enc").await;
+    fixture.lock().unwrap().bare_etag = true;
     let key = Zeroizing::new([91; 32]);
     let connection = Connection {
         url: url.to_string(),
         username: "fixture".into(),
         vault_id: Uuid::new_v4().to_string(),
+        verified_writes: true,
     };
     let service = Service {
         connection,
@@ -271,6 +274,121 @@ async fn webdav_credential_file_only_stores_selected_ciphertext_and_refuses_stal
     .unwrap();
     assert!(current.entries.is_empty());
     server.abort();
+}
+
+#[tokio::test]
+async fn webdav_backup_recovers_or_withdraws_after_lost_writes_and_local_commit_failures() {
+    let scratch = crate::reliability_tests::scratch();
+    for withdraw in [false, true] {
+        for fault in ["before read", "before write", "after write", "local commit"] {
+            let (url, fixture, server) =
+                super::super::tests::server_file("waftmail-credentials.v1.enc").await;
+            let connection = Connection {
+                url: url.to_string(),
+                username: "fixture".into(),
+                vault_id: Uuid::new_v4().to_string(),
+                verified_writes: true,
+            };
+            let service = Service {
+                connection: connection.clone(),
+                dav: Dav::credentials(url).unwrap(),
+                password: Zeroizing::new("fixture-app-password".into()),
+            };
+            let key = Zeroizing::new([55; 32]);
+            let qa = account("sample@example.test", false);
+            let selected = BTreeMap::from([(
+                qa.id.clone(),
+                Binding::from_account(&qa).unwrap().fingerprint().unwrap(),
+            )]);
+            let password = "isolated-synthetic-mail-credential";
+            let make_entries = move |account: &Account| Entries::from([entry(account, password)]);
+            let mut snapshot = snapshot(make_entries(&qa));
+            snapshot.publisher = Some(connection.vault_id.clone());
+            let operation =
+                BackupOperation::approved(&connection, selected, None, &snapshot, &key).unwrap();
+            let path = scratch.join(format!("{}.sqlite", Uuid::new_v4()));
+            let db = Database::open(&path).unwrap();
+            db.save_mail_credential_backup(&operation).unwrap();
+            let sqlite = rusqlite::Connection::open(&path).unwrap();
+            match fault {
+                "before read" => fixture.lock().unwrap().drop_next_read = true,
+                "before write" => fixture.lock().unwrap().drop_next_write = true,
+                "after write" => fixture.lock().unwrap().lose_next_ack = true,
+                _ => sqlite
+                    .execute_batch(
+                        "CREATE TRIGGER fail_credential_settings BEFORE INSERT ON kv_settings
+                     WHEN NEW.key = 'webdav_mail_credential_sync_v1'
+                     BEGIN SELECT RAISE(FAIL, 'injected failure'); END;",
+                    )
+                    .unwrap(),
+            }
+            let source = qa.clone();
+            assert!(
+                operation
+                    .publish(&db, &service, &key, move |_, _| Ok(make_entries(&source)))
+                    .await
+                    .is_err(),
+                "{fault}"
+            );
+            assert!(db.mail_credential_sync().unwrap().is_none());
+            assert_eq!(service.read().await.unwrap().is_some(), !fault.starts_with("before"));
+            sqlite
+                .execute_batch("DROP TRIGGER IF EXISTS fail_credential_settings;")
+                .unwrap();
+            let stored: String = sqlite.query_row(
+                "SELECT value_json FROM kv_settings WHERE key='webdav_mail_credential_backup_operation_v1'",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert!(!stored.contains(password));
+            assert!(!stored.contains(&format::recovery_code(&key)));
+            drop(sqlite);
+            drop(db);
+            let db = Database::open(&path).unwrap();
+            let mut pending = db
+                .mail_credential_backup(&connection.vault_id)
+                .unwrap()
+                .unwrap();
+            if withdraw {
+                pending.withdraw();
+                db.save_mail_credential_backup(&pending).unwrap();
+                fixture.lock().unwrap().lose_next_ack = true;
+                assert!(pending
+                    .clear_remote(&db, &service, &key, false)
+                    .await
+                    .is_err());
+                let mut pending = db
+                    .mail_credential_backup(&connection.vault_id)
+                    .unwrap()
+                    .unwrap();
+                assert!(pending.phase() == Phase::Withdraw);
+                pending
+                    .clear_remote(&db, &service, &key, false)
+                    .await
+                    .unwrap();
+                assert!(pending.phase() == Phase::Cleanup);
+                let file = service.read().await.unwrap().unwrap();
+                let (tombstone, _) = open_remote(&file, &key, None).unwrap();
+                assert!(tombstone.publisher.is_none());
+                assert!(tombstone.entries.is_empty());
+                assert!(service.write(None, &snapshot, &key).await.is_err());
+            } else {
+                pending
+                    .publish(&db, &service, &key, move |_, _| Ok(make_entries(&qa)))
+                    .await
+                    .unwrap();
+                assert!(db
+                    .mail_credential_backup(&connection.vault_id)
+                    .unwrap()
+                    .is_none());
+                assert!(db.mail_credential_sync().unwrap().unwrap().enabled());
+                let remote = service.read().await.unwrap().unwrap();
+                let (published, _) = open_remote(&remote, &key, None).unwrap();
+                assert!(published.entries == snapshot.entries);
+            }
+            server.abort();
+        }
+    }
+    std::fs::remove_dir_all(scratch).unwrap();
 }
 
 #[tokio::test]

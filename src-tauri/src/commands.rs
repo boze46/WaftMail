@@ -215,6 +215,17 @@ pub fn update_account_profile(
         .update_account_profile(&account_id, &display_name, &color, &signature)
 }
 
+#[tauri::command(async)]
+pub(crate) fn edit_account_profile(
+    state: State<'_, AppState>,
+    account_id: String,
+    original: crate::models::AccountProfileFields,
+    updated: crate::models::AccountProfileFields,
+) -> Result<(), String> {
+    let _activity = crate::desktop_update::begin_activity()?;
+    state.db.edit_account_profile(&account_id, original, updated)
+}
+
 /// Saves a new password or authorization code for an account whose server refused the old
 /// one. The new one is tried against the server first; nothing is stored if it fails.
 #[tauri::command]

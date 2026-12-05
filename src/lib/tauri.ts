@@ -75,6 +75,13 @@ export interface AgentAccessStatus extends AgentAccess {
   command: string;
 }
 
+export interface AccountProfileFields {
+  displayName: string;
+  signature: string;
+  alias: string;
+  group: string;
+}
+
 export const api = {
   getStartupIssue: () => invoke<StartupIssue | null>("get_startup_issue"),
   getAgentAccess: () => invoke<AgentAccessStatus>("get_agent_access"),
@@ -109,18 +116,8 @@ export const api = {
   ) =>
     invoke<Account>("start_oauth_account", { provider, color, reauthorizeId }),
   listAccounts: () => invoke<Account[]>("list_accounts"),
-  updateAccountProfile: (
-    accountId: string,
-    displayName: string,
-    color: string,
-    signature: string
-  ) =>
-    invoke<void>("update_account_profile", {
-      accountId,
-      displayName,
-      color,
-      signature,
-    }),
+  editAccountProfile: (accountId: string, original: AccountProfileFields, updated: AccountProfileFields) =>
+    invoke<void>("edit_account_profile", { accountId, original, updated }),
   updateAccountPassword: (accountId: string, password: string) =>
     invoke<Account>("update_account_password", { accountId, password }),
   reviewSyncOps: () =>
@@ -259,12 +256,15 @@ export const api = {
   prepareWebdavCredentials: (accountIds: string[], recoveryKey: string | null) =>
     invoke<WebDavCredentialBackup>("prepare_webdav_credentials", { accountIds, recoveryKey }),
   confirmWebdavCredentials: (token: string) => invoke<void>("confirm_webdav_credentials", { token }),
+  retryWebdavCredentials: (recoveryKey: string | null) =>
+    invoke<boolean>("retry_webdav_credentials", { recoveryKey }),
   previewWebdavCredentialRestore: (recoveryKey: string) =>
     invoke<WebDavCredentialRestore>("preview_webdav_credential_restore", { recoveryKey }),
   confirmWebdavCredentialRestore: (token: string) =>
     invoke<WebDavCredentialRow[]>("confirm_webdav_credential_restore", { token }),
   cancelWebdavCredentialPreview: (token: string) => invoke<void>("cancel_webdav_credential_preview", { token }),
-  disableWebdavCredentials: () => invoke<void>("disable_webdav_credentials"),
+  disableWebdavCredentials: (recoveryKey: string | null) =>
+    invoke<boolean>("disable_webdav_credentials", { recoveryKey }),
   getCacheStats: () => invoke<[number, number]>("get_cache_stats"),
   getCachedSecurityAnalysis: (messageId: string) =>
     invoke<SecurityAnalysis | null>("get_cached_security_analysis", {

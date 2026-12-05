@@ -81,7 +81,12 @@ export function moveOptions(
   const gmail = new Set(mailboxes.filter(usesGmailLabels).map((account) => account.id));
   for (const folder of folders) {
     if (folder.role !== "label" || !accounts.includes(folder.accountId)) continue;
-    const path = JSON.stringify(folderSegments(folder, gmail.has(folder.accountId) && !folder.isSystem));
+    const gmailLabel = gmail.has(folder.accountId) && !folder.isSystem;
+    // A legacy catalog can contain only the leaf name. Wait for a server listing
+    // before treating that name as a path shared across mailboxes.
+    if (accounts.length > 1 && !gmailLabel && !folder.pathSegments?.length) continue;
+    if (accounts.length > 1 && folder.pathSegments?.some((segment) => !segment)) continue;
+    const path = JSON.stringify(folderSegments(folder, gmailLabel));
     const owners = byPath.get(path) ?? new Map<string, Folder[]>();
     const matches = owners.get(folder.accountId) ?? [];
     matches.push(folder);

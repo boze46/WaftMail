@@ -9,6 +9,7 @@ use super::crypto::MAX_FILE;
 const FILE: &str = "waftmail-accounts.v1.enc";
 const CREDENTIAL_FILE: &str = "waftmail-credentials.v1.enc";
 const CONNECTION_ERROR: &str = "无法连接 WebDAV，请检查地址和网络";
+const UNSAFE_WRITES: &str = "WebDAV 服务器不支持安全的条件写入";
 pub(super) const REMOTE_CHANGED: &str = "WebDAV 上的配置已更新，请重新预览";
 
 pub(super) struct Dav {
@@ -100,6 +101,76 @@ impl Dav {
         }
     }
 
+    pub(super) async fn check_writes(&self, user: &str, password: &str) -> Result<(), String> {
+        // Test preconditions against a fresh disposable file, never the user's backup.
+        let filename = format!("waftmail-check-{}.tmp", uuid::Uuid::new_v4());
+        let probe = Self {
+            client: self.client.clone(),
+            collection: self.collection.clone(),
+            file: self.collection.join(&filename).map_err(|_| UNSAFE_WRITES)?,
+        };
+        let first = filename.as_bytes();
+        let next = format!("{filename}: updated");
+        let next = next.as_bytes();
+        let result = async {
+            if !probe.write(user, password, None, first.to_vec()).await? {
+                return Err(UNSAFE_WRITES.into());
+            }
+            let old = probe.verify_write(user, password, first).await?;
+            if probe.write(user, password, None, next.to_vec()).await? {
+                return Err(UNSAFE_WRITES.into());
+            }
+            if probe.verify_write(user, password, first).await?.etag != old.etag
+                || !probe
+                    .write(user, password, Some(&old), next.to_vec())
+                    .await?
+            {
+                return Err(UNSAFE_WRITES.into());
+            }
+            let current = probe.verify_write(user, password, next).await?;
+            if current.etag == old.etag
+                || probe
+                    .write(user, password, Some(&old), first.to_vec())
+                    .await?
+            {
+                return Err(UNSAFE_WRITES.into());
+            }
+            if probe.verify_write(user, password, next).await?.etag != current.etag {
+                return Err(UNSAFE_WRITES.into());
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        // A share can permit creating and updating files without granting deletion.
+        // Only clean up a file that we can identify as ours.
+        if let Ok(Some(file)) = probe.read(user, password).await {
+            if file.blob == first || file.blob == next {
+                let mut delete = probe.client.delete(probe.file);
+                if let Some(tag) = file.etag {
+                    delete = delete.header(IF_MATCH, tag);
+                }
+                let _ = Self::send(delete, user, password).await;
+            }
+        }
+        result
+    }
+
+    pub(super) async fn verify_write(
+        &self,
+        user: &str,
+        password: &str,
+        written: &[u8],
+    ) -> Result<RemoteFile, String> {
+        let found = self.read(user, password).await?.ok_or(UNSAFE_WRITES)?;
+        if found.etag.is_none() {
+            return Err(UNSAFE_WRITES.into());
+        }
+        if found.blob != written {
+            return Err(REMOTE_CHANGED.into());
+        }
+        Ok(found)
+    }
+
     pub(super) async fn read(
         &self,
         user: &str,
@@ -173,6 +244,15 @@ impl Dav {
 }
 
 fn strong_etag(value: &str) -> bool {
+    // Some services (including Nutstore) use unquoted opaque tokens and compare
+    // them verbatim in If-Match. A setup probe verifies conditional behavior.
+    let bare_token = !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if bare_token {
+        return true;
+    }
     value
         .strip_prefix('"')
         .and_then(|v| v.strip_suffix('"'))

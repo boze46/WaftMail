@@ -8,6 +8,7 @@ use tokio::{
 };
 
 use super::*;
+use crate::models::AccountProfileFields;
 use crate::models::Pop3Config;
 
 fn profile(email: &str, name: &str) -> Profile {
@@ -42,6 +43,57 @@ fn initial(profile: Profile) -> Snapshot {
     }
 }
 
+#[test]
+fn webdav_local_profile_edit_preserves_other_fields_and_refuses_a_same_field_conflict() {
+    let db = Database::open_in_memory().unwrap();
+    let before = profile("fixture@example.test", "Original");
+    let account = before.disconnected_account();
+    db.insert_account(&account).unwrap();
+    let mut config = db.get_settings().unwrap();
+    config
+        .account_organization
+        .insert(account.id.clone(), before.organization.clone());
+    db.save_settings(&config).unwrap();
+    let fields = |alias: &str, group: &str| AccountProfileFields {
+        display_name: before.display_name.clone(),
+        signature: before.signature.clone(),
+        organization: AccountOrganization {
+            alias: alias.into(),
+            group: group.into(),
+        },
+    };
+    let mut cloud = before.clone();
+    cloud.signature = "Latest signature".into();
+    cloud.organization.alias = "Latest alias".into();
+    let mut next = stored(initial(cloud), Default::default());
+    db.apply_account_sync(&db.account_sync_local().unwrap(), &mut next)
+        .unwrap();
+
+    db.edit_account_profile(
+        &account.id,
+        fields("Original", "Example"),
+        fields("Original", "Projects"),
+    )
+    .unwrap();
+    let saved = db.account_sync_local().unwrap();
+    let saved = &saved[&before.identity()].profile;
+    assert_eq!(saved.signature, "Latest signature");
+    assert_eq!(saved.organization.alias, "Latest alias");
+    assert_eq!(saved.organization.group, "Projects");
+    assert!(db
+        .edit_account_profile(
+            &account.id,
+            fields("Original", "Projects"),
+            fields("Conflicting alias", "Wrong group")
+        )
+        .is_err());
+    let after = db.account_sync_local().unwrap();
+    assert_eq!(
+        after[&before.identity()].profile.organization,
+        saved.organization
+    );
+}
+
 fn secret() -> Secret {
     Secret {
         password: Zeroizing::new("fixture-app-password".into()),
@@ -55,6 +107,7 @@ fn stored(remote: Snapshot, local: Profiles) -> Stored {
             url: "https://dav.example.test/waft/".into(),
             username: "fixture".into(),
             vault_id: "fixture".into(),
+            verified_writes: true,
         },
         salt: [7; 16],
         remote,
@@ -280,7 +333,17 @@ fn webdav_native_vault_round_trips_credentials() {
 
 #[tokio::test]
 async fn webdav_two_devices_merge_restore_and_refuse_stale_or_unconditional_writes() {
+    two_devices_merge_and_restore(false).await;
+}
+
+#[tokio::test]
+async fn webdav_nutstore_etags_support_two_devices_without_lost_updates() {
+    two_devices_merge_and_restore(true).await;
+}
+
+async fn two_devices_merge_and_restore(bare_etag: bool) {
     let (url, fixture, task) = server_file("waftmail-accounts.v1.enc").await;
+    fixture.lock().unwrap().bare_etag = bare_etag;
     let dav = Dav::new(url.clone()).unwrap();
     dav.check_folder("fixture", &secret().password)
         .await
@@ -482,6 +545,20 @@ async fn webdav_two_devices_merge_restore_and_refuse_stale_or_unconditional_writ
     task.abort();
 }
 
+#[tokio::test]
+async fn webdav_connection_probe_verifies_conditions_and_removes_its_test_file() {
+    let (url, fixture, server) = server_file("probe-only").await;
+    let dav = Dav::new(url).unwrap();
+    let password = &secret().password;
+    fixture.lock().unwrap().bare_etag = true;
+    dav.check_writes("fixture", password).await.unwrap();
+    assert!(fixture.lock().unwrap().blob.is_none());
+    fixture.lock().unwrap().ignore_conditions = true;
+    assert!(dav.check_writes("fixture", password).await.is_err());
+    assert!(fixture.lock().unwrap().blob.is_none());
+    server.abort();
+}
+
 async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
     let mut connection = stored(Snapshot::default(), Profiles::new()).connection;
     connection.url = url.to_string();
@@ -509,11 +586,17 @@ async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
 pub(super) struct Fixture {
     pub(super) blob: Option<Vec<u8>>,
     etag: u64,
-    lose_next_ack: bool,
+    pub(super) lose_next_ack: bool,
+    pub(super) drop_next_write: bool,
+    pub(super) drop_next_read: bool,
     weak_etag: bool,
+    pub(super) bare_etag: bool,
+    ignore_conditions: bool,
 }
 
-pub(super) async fn server_file(filename: &'static str) -> (reqwest::Url, Arc<Mutex<Fixture>>, JoinHandle<()>) {
+pub(super) async fn server_file(
+    filename: &'static str,
+) -> (reqwest::Url, Arc<Mutex<Fixture>>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/files/", listener.local_addr().unwrap())
         .parse()
@@ -548,15 +631,28 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
     let mut body = vec![0; size];
     reader.read_exact(&mut body).await.unwrap();
     let expected_auth = format!("Basic {}", STANDARD.encode("fixture:fixture-app-password"));
+    let route = request.split_ascii_whitespace().nth(1).unwrap();
+    let probe = filename == "probe-only"
+        && route
+            .strip_prefix("/files/waftmail-check-")
+            .and_then(|tail| tail.strip_suffix(".tmp"))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok());
     let (status, etag, reply) = {
         let mut fixture = fixture.lock().unwrap();
-        let etag = format!("\"{}\"", fixture.etag);
+        let etag = if fixture.bare_etag {
+            format!("nutstore_{}", fixture.etag)
+        } else {
+            format!("\"{}\"", fixture.etag)
+        };
         if headers.get("authorization") != Some(&expected_auth) {
             ("401 Unauthorized", String::new(), vec![])
         } else if request.starts_with("PROPFIND /files/ ") {
             assert_eq!(&headers["depth"], "0");
             ("207 Multi-Status", String::new(), vec![])
-        } else if request.starts_with(&format!("GET /files/{filename} ")) {
+        } else if request.starts_with("GET ") && (probe || route == format!("/files/{filename}")) {
+            if std::mem::take(&mut fixture.drop_next_read) {
+                return;
+            }
             match &fixture.blob {
                 Some(bytes) => {
                     let tag = if fixture.weak_etag {
@@ -568,7 +664,7 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
                 }
                 None => ("404 Not Found", String::new(), vec![]),
             }
-        } else if request.starts_with(&format!("PUT /files/{filename} ")) {
+        } else if request.starts_with("PUT ") && (probe || route == format!("/files/{filename}")) {
             let allowed = if fixture.blob.is_none() {
                 headers
                     .get("if-none-match")
@@ -576,7 +672,10 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
             } else {
                 headers.get("if-match") == Some(&etag)
             };
-            if allowed {
+            if allowed || fixture.ignore_conditions {
+                if std::mem::take(&mut fixture.drop_next_write) {
+                    return;
+                }
                 fixture.etag += 1;
                 fixture.blob = Some(body);
                 if std::mem::take(&mut fixture.lose_next_ack) {
@@ -586,6 +685,9 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
             } else {
                 ("412 Precondition Failed", String::new(), vec![])
             }
+        } else if probe && request.starts_with("DELETE ") {
+            fixture.blob = None;
+            ("204 No Content", String::new(), vec![])
         } else {
             panic!("unexpected fixture request: {request}");
         }

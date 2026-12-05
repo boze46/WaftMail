@@ -34,7 +34,7 @@ import {
 } from "lucide-react";
 import { AgentAccessSettings } from "./AgentAccessSettings";
 import { toast } from "sonner";
-import { type SettingsTab, useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
+import { refreshSyncedAccountSettings, type SettingsTab, useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { PressButton } from "@/components/motion/PressButton";
 import { DELETE_KEY, PRIMARY_MODIFIER } from "@/components/KeyCap";
 import { AccountIcon } from "@/components/ProviderIcon";
@@ -53,7 +53,7 @@ import { WebDavSettings } from "@/components/WebDavSettings";
 import { ContactSettings } from "@/components/ContactSettings";
 import waftIcon from "@/assets/providers/waft.png";
 import { EASE_APPLE, SPRING_SNAPPY } from "@/lib/motion";
-import { api } from "@/lib/tauri";
+import { api, type AccountProfileFields } from "@/lib/tauri";
 import { syncRangeDays, syncRangeOptions, syncRangeValue } from "@/lib/syncRange";
 import type { DesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { formatBytes } from "@/lib/emailSanitizer";
@@ -906,6 +906,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editAlias, setEditAlias] = useState("");
   const [editGroup, setEditGroup] = useState("");
+  const editOriginal = useRef<AccountProfileFields | null>(null);
   const [profileSaving, setProfileSaving] = useState(false);
   const [editSignature, setEditSignature] = useState("");
 
@@ -914,6 +915,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [sigDisplayName, setSigDisplayName] = useState("");
   const [sigBody, setSigBody] = useState("");
   const [sigSaving, setSigSaving] = useState(false);
+  const sigOriginal = useRef<(AccountProfileFields & { id: string }) | null>(null);
 
   // The AI page holds two services with a switch each: the chat model and the decision model.
   const [aiPane, setAiPane] = useState<"assistant" | "decision">("assistant");
@@ -948,19 +950,24 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   }, [settingsOpen, settingsTab, setAiConfig]);
 
   useEffect(() => {
-    if (accounts.length === 0) {
+    const target = accounts.find((a) => a.id === sigAccId) ?? accounts[0];
+    if (!target) {
+      sigOriginal.current = null;
       setSigAccId("");
       setSigDisplayName("");
       setSigBody("");
       return;
     }
-    const target = accounts.find((a) => a.id === sigAccId) ?? accounts[0];
-    if (target) {
-      setSigAccId(target.id);
-      setSigDisplayName(target.displayName);
-      setSigBody(target.signature);
+    const original = sigOriginal.current;
+    if (settingsOpen && tab === "compose" && original?.id === target.id &&
+        (sigDisplayName !== original.displayName || sigBody !== original.signature)) {
+      return;
     }
-  }, [accounts, sigAccId]);
+    sigOriginal.current = { id: target.id, displayName: target.displayName, signature: target.signature, alias: "", group: "" };
+    setSigAccId(target.id);
+    setSigDisplayName(target.displayName);
+    setSigBody(target.signature);
+  }, [accounts, sigAccId, sigDisplayName, sigBody, settingsOpen, tab]);
 
   // AI settings save as they change. The key is tested when pasted (or when the field is left)
   // and saved if it works, which also turns AI on: no separate save step.
@@ -1370,14 +1377,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             <SettingsSelectRow
                               title={uiText("默认签名账号")}
                               value={sigAccId}
-                              onChange={(id) => {
-                                setSigAccId(id);
-                                const found = accounts.find((a) => a.id === id);
-                                if (found) {
-                                  setSigDisplayName(found.displayName);
-                                  setSigBody(found.signature);
-                                }
-                              }}
+                              onChange={setSigAccId}
                               options={accounts.map((a) => ({
                                 value: a.id,
                                 label: a.email,
@@ -1413,17 +1413,20 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                   disabled={sigSaving || !sigAccId}
                                   onClick={async () => {
                                     const acc = accounts.find((a) => a.id === sigAccId);
-                                    if (!acc) return;
+                                    const original = sigOriginal.current;
+                                    if (!acc || original?.id !== acc.id) return;
                                     setSigSaving(true);
                                     try {
-                                      await api.updateAccountProfile(
-                                        acc.id,
-                                        sigDisplayName.trim() || acc.email,
-                                        acc.color,
-                                        sigBody
-                                      );
+                                      await api.editAccountProfile(acc.id, original, {
+                                        ...original,
+                                        displayName: sigDisplayName === original.displayName ? original.displayName : sigDisplayName.trim() || acc.email,
+                                        signature: sigBody,
+                                      });
+                                      sigOriginal.current = null;
                                       await refreshAll();
                                       toast.success(uiText("已保存签名设置"));
+                                    } catch (error) {
+                                      toast.error(uiDiagnostic(error));
                                     } finally {
                                       setSigSaving(false);
                                     }
@@ -1783,6 +1786,12 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                           setEditSignature(acc.signature);
                                           setEditAlias(settings.accountOrganization?.[acc.id]?.alias ?? "");
                                           setEditGroup(group ?? "");
+                                          editOriginal.current = {
+                                            displayName: acc.displayName,
+                                            signature: acc.signature,
+                                            alias: settings.accountOrganization?.[acc.id]?.alias ?? "",
+                                            group: group ?? "",
+                                          };
                                         }
                                       }}
                                     >
@@ -2001,25 +2010,17 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                             size="sm"
                                             disabled={profileSaving}
                                             onClick={async () => {
-                                              if (profileSaving) return;
+                                              const original = editOriginal.current;
+                                              if (profileSaving || !original) return;
                                               setProfileSaving(true);
                                               try {
-                                                if (editDisplayName !== acc.displayName || editSignature !== acc.signature) {
-                                                  await api.updateAccountProfile(acc.id, editDisplayName.trim() || acc.email, acc.color, editSignature);
-                                                  await refreshAll();
-                                                }
-                                                const organization = { alias: editAlias.trim(), group: editGroup.trim() };
-                                                const original = settings.accountOrganization?.[acc.id];
-                                                if (organization.alias !== (original?.alias ?? "") || organization.group !== (original?.group ?? "")) {
-                                                  await updateSettings((saved) => {
-                                                    const accountOrganization = { ...saved.accountOrganization };
-                                                    if (organization.alias || organization.group) accountOrganization[acc.id] = organization;
-                                                    else delete accountOrganization[acc.id];
-                                                    return { accountOrganization };
-                                                  });
-                                                  const stored = useWaftmailStore.getState().settings.accountOrganization?.[acc.id];
-                                                  if ((stored?.alias ?? "") !== organization.alias || (stored?.group ?? "") !== organization.group) return;
-                                                }
+                                                await api.editAccountProfile(acc.id, original, {
+                                                  displayName: editDisplayName === original.displayName ? original.displayName : editDisplayName.trim() || acc.email,
+                                                  signature: editSignature,
+                                                  alias: editAlias === original.alias ? original.alias : editAlias.trim(),
+                                                  group: editGroup === original.group ? original.group : editGroup.trim(),
+                                                });
+                                                await Promise.all([refreshAll(), refreshSyncedAccountSettings()]);
                                                 setEditingAccId(null);
                                                 toast.success(uiText("已保存"));
                                               } catch (error) {

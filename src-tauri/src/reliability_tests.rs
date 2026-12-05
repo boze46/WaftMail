@@ -24,6 +24,26 @@ fn account(db: &Database) -> String {
     db.ensure_default_folders(&a.id).unwrap();
     a.id
 }
+
+#[test]
+fn graph_folder_rename_updates_cached_child_paths_without_changing_folder_ids() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let add = |remote: &str, path: &[&str]| {
+        let path: Vec<_> = path.iter().map(|name| name.to_string()).collect();
+        db.upsert_catalog_folder(&account, path.last().unwrap(), remote, "label", None, 10, Some(false), Some(&path)).unwrap()
+    };
+    let parent = add("graph-parent", &["Projects"]);
+    let child = add("graph-child", &["Projects", "Nested"]);
+    let unrelated = add("graph-other", &["Work", "Projects"]);
+    db.update_catalog_label(&account, "graph-parent", Some("Reports")).unwrap();
+    let rows = db.list_folders(Some(&account)).unwrap();
+    let path = |id: &str| rows.iter().find(|row| row.id == id).unwrap().path_segments.as_ref().unwrap();
+    assert_eq!(path(&parent), &["Reports"]);
+    assert_eq!(path(&child), &["Reports", "Nested"]);
+    assert_eq!(path(&unrelated), &["Work", "Projects"]);
+}
+
 fn req(id: &str) -> ComposeRequest {
     ComposeRequest {
         account_id: id.into(),
@@ -472,7 +492,7 @@ fn reading_overview_omits_body_and_versions_only_content_changes() {
     assert!(db.get_message_body(&mail.id, version).unwrap().is_none());
     assert_eq!(db.get_message_body(&mail.id, updated).unwrap().unwrap().html_body, mail.html_body);
 }
-fn scratch() -> PathBuf {
+pub(crate) fn scratch() -> PathBuf {
     let parent = std::env::var_os("SSD_DEV_TMP_DIR")
         .or_else(|| std::env::var_os("SSD_DEV_RUN_DIR"))
         .map(PathBuf::from)
@@ -3072,6 +3092,39 @@ fn replied_flag_upgrade_keeps_cached_messages_and_imap_uid_cursors() {
     assert_eq!(db.get_folder_sync_info(&a.id, "INBOX").unwrap(), (10, 8));
     assert_eq!(db.get_sync_cursor(&a.id, &snapshot).unwrap(), None);
     assert_eq!(db.get_sync_cursor(&a.id, "other_scope").unwrap().as_deref(), Some("keep"));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folder_path_upgrade_preserves_v12_messages_drafts_and_folder_identity() {
+    let dir = scratch();
+    let path = dir.join("v12.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = own_account(&db, "upgrade-path", ProviderKind::CustomImap, AuthMethod::Password);
+    let folder = db.upsert_folder(&a.id, "Projects", "INBOX.Work.Projects", "label", None, 12).unwrap();
+    let mail = source(&a.id, &folder, 9, "cached in Projects");
+    let id = mail.id.clone();
+    db.upsert_message(mail).unwrap();
+    let draft = persist_draft(&db, req(&a.id), None).unwrap();
+    drop(db);
+
+    let original = rusqlite::Connection::open(&path).unwrap();
+    original.execute_batch("ALTER TABLE folders DROP COLUMN display_path_json; PRAGMA user_version=12;").unwrap();
+    drop(original);
+    let db = Database::open(&path).unwrap();
+    let folders = db.list_folders(Some(&a.id)).unwrap();
+    let legacy = folders.iter().find(|row| row.id == folder).unwrap();
+    assert_eq!(legacy.remote_name, "INBOX.Work.Projects");
+    assert!(legacy.path_segments.is_none());
+    assert_eq!(db.get_message_for_security(&id).unwrap().unwrap().text_body, "cached in Projects");
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().bcc, vec!["private@example.invalid"]);
+    assert_eq!(
+        db.upsert_catalog_folder(&a.id, "Projects", &legacy.remote_name, "label", None, 12, Some(false),
+            Some(&["INBOX".into(), "Work".into(), "Projects".into()])
+        ).unwrap(),
+        folder,
+    );
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }

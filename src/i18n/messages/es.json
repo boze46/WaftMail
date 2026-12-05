@@ -1,4 +1,13 @@
 {
+  "邮箱凭据已更改，请撤回备份后重新选择": "Las credenciales cambiaron. Retira la copia antes de volver a seleccionar los buzones.",
+  "备份结果待确认": "Copia pendiente de confirmación",
+  "撤回备份待完成": "Retirada de la copia pendiente",
+  "重试备份": "Reintentar la copia",
+  "撤回备份": "Retirar la copia",
+  "继续撤回": "Reanudar la retirada",
+  "请先处理待确认的邮箱凭据备份": "Resuelve primero la copia de credenciales pendiente.",
+  "邮箱资料已更新，请重新打开编辑": "Los datos de la cuenta cambiaron. Vuelve a abrir el formulario.",
+  "WebDAV 服务器不支持安全的条件写入": "Este servidor WebDAV no admite escrituras condicionales seguras.",
   "加密同步邮箱账号配置。": "Sincroniza de forma cifrada los ajustes de los buzones.",
   "仅可选择已用密码或授权码登录的邮箱。": "Selecciona buzones que usen una contraseña o contraseña de aplicación.",
   "保存恢复密钥": "Guarda tu clave de recuperación",

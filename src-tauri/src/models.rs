@@ -541,6 +541,15 @@ pub struct AccountOrganization {
     pub group: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AccountProfileFields {
+    pub display_name: String,
+    pub signature: String,
+    #[serde(flatten)]
+    pub organization: AccountOrganization,
+}
+
 /// On by default where the app stays reachable after its window closes: the Dock on
 /// macOS, the notification area on Windows. Linux desktops do not all show tray icons, so
 /// there closing quits unless the user turns this on.

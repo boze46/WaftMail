@@ -193,10 +193,37 @@ for (const engine of availableEngines()) {
       await until("document.body.innerText.includes('选择保留的版本') && " + button("应用同步") + "?.disabled === true");
       await screenshot(narrow ? "webdav-conflict-dark-740" : "webdav-conflict-dark", card);
       assert.ok(await read("(()=>{const c=document.querySelector(" + JSON.stringify(card) + ");const rect=c.getBoundingClientRect();return rect.left>=0 && rect.right<=innerWidth+1 && c.scrollWidth<=c.clientWidth+1})()"));
+      await run("click", "编辑邮箱");
+      await until("document.body.innerText.includes('邮箱分组')");
       await read("[...document.querySelectorAll(" + JSON.stringify(card + " input[type=radio]") + ")].at(-1).click(); void 0");
       await until(button("应用同步") + "?.disabled === false");
       await run("click", "应用同步", card);
       await until(button("立即同步") + "?.disabled === false && community.state().webdavCalls.includes('confirmed:conflict:cloud')");
+      await until("document.body.innerText.includes('项目邮箱')");
+      await run("edit", "邮箱分组", "协作");
+      await run("click", "保存资料");
+      await until("community.state().settings.accountOrganization.work.group === '协作'");
+      assert.equal(await read("community.state().settings.accountOrganization.work.alias"), "项目邮箱");
+      assert.equal(await read("community.state().workSignature"), "New signature from the other device");
+      assert.deepEqual(await read("community.legacyMoveOptions(false)"), []);
+      assert.deepEqual(await read("community.legacyMoveOptions(true)"), [{
+        kind: "folder", name: "INBOX › Work › Projects",
+        folderIds: { work: "label-1", personal: "legacy-second" },
+      }]);
+      await until("!document.body.innerText.includes('邮箱分组')");
+      await run("clearToasts");
+
+      await run("click", "撰写与签名");
+      await until("document.querySelector('[role=dialog] textarea')?.value === 'New signature from the other device'");
+      await run("editSignature", "Local signature draft");
+      await run("syncSenderName", "同步后的名称");
+      await until("community.state().visibleSender === '同步后的名称'");
+      assert.equal(await read("document.querySelector('[role=dialog] textarea').value"), "Local signature draft");
+      await run("click", "保存签名");
+      await until("community.state().workSignature === 'Local signature draft' && document.body.innerText.includes('已保存签名设置')");
+      assert.equal(await read("community.state().workSender"), "同步后的名称");
+      await run("clearToasts");
+      await run("click", "账号", "[role=dialog]");
 
       const vault = 'section[aria-label="加密同步邮箱登录凭据"]';
       const toggle = "document.querySelector(" + JSON.stringify(vault + " [role=switch]") + ")";
@@ -222,7 +249,17 @@ for (const engine of availableEngines()) {
       assert.equal(await read(toggle + ".getAttribute('aria-checked')"), "false");
       await screenshot("credential-vault-recovery-key", vault);
       await read("document.querySelector(" + JSON.stringify(vault + " input[type=checkbox]") + ").click(); void 0");
+      await run("interruptNextCredentialBackup");
       await run("click", "同步所选凭据", vault);
+      await until(button("重试备份") + "?.disabled === false && document.body.innerText.includes('备份结果待确认')");
+      assert.ok(await read(toggle + ".disabled"));
+      assert.ok(!await read("document.querySelector('#webdav-generated-recovery-key')"));
+      await screenshot("credential-vault-backup-pending", vault);
+      await run("loseCredentialKey");
+      await run("click", "重试备份", vault);
+      await until(button("重试备份") + "?.disabled === true && !!document.querySelector(" + JSON.stringify(vault + " input[type=password]") + ")");
+      await run("edit", "恢复密钥", "wv1-" + "R".repeat(43));
+      await run("click", "重试备份", vault);
       await until(toggle + ".getAttribute('aria-checked') === 'true'");
       assert.deepEqual(await read("community.state().credentialStatus.selectedIds"), ["work", "finance"]);
       assert.ok(!await read("document.querySelector('#webdav-generated-recovery-key')"));
@@ -253,7 +290,11 @@ for (const engine of availableEngines()) {
       await until(toggle + ".getAttribute('aria-checked') === 'true'");
       await read(toggle + ".click(); void 0");
       await until(button("关闭凭据同步") + "?.disabled === false");
+      await run("interruptNextCredentialWithdrawal");
       await run("click", "关闭凭据同步", vault);
+      await until(button("继续撤回") + "?.disabled === false && document.body.innerText.includes('撤回备份待完成')");
+      await screenshot("credential-vault-withdraw-pending", vault);
+      await run("click", "继续撤回", vault);
       await until(toggle + ".getAttribute('aria-checked') === 'false'");
       assert.ok(await read("community.state().credentialCalls.includes('disabled')"));
 

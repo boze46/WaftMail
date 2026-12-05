@@ -1,9 +1,9 @@
 mod crypto;
 mod dav;
 mod plan;
-pub(crate) mod vault;
 #[cfg(test)]
 mod tests;
+pub(crate) mod vault;
 
 use std::{
     collections::BTreeMap,
@@ -222,6 +222,8 @@ struct Connection {
     url: String,
     username: String,
     vault_id: String,
+    #[serde(default)]
+    verified_writes: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -398,6 +400,7 @@ async fn apply(
         snapshot.profiles = profiles;
         snapshot.validate()?;
         let blob = crypto::seal(&snapshot, &prepared.secret.key, &prepared.salt)?;
+        let initial = (snapshot.revision == 1).then(|| blob.clone());
         if !dav
             .write(
                 &prepared.connection.username,
@@ -408,6 +411,14 @@ async fn apply(
             .await?
         {
             return Ok(None);
+        }
+        if let Some(initial) = initial {
+            dav.verify_write(
+                &prepared.connection.username,
+                &prepared.secret.password,
+                &initial,
+            )
+            .await?;
         }
     }
     let mut next = Stored {
@@ -427,13 +438,18 @@ async fn run_connected(
     review: bool,
 ) -> Result<Option<Preview>, String> {
     let previous = db.account_sync_state()?.ok_or(NO_CONNECTION)?;
-    let connection = &previous.connection;
+    let mut connection = previous.connection.clone();
     let dav = Dav::new(dav::endpoint(&connection.url)?)?;
     // Credential stores on some platforms use blocking system IPC.
     let config = connection.clone();
     let mut secret = tokio::task::spawn_blocking(move || Secret::load(&config))
         .await
         .map_err(|_| NO_CONNECTION)??;
+    if !connection.verified_writes {
+        dav.check_writes(&connection.username, &secret.password)
+            .await?;
+        connection.verified_writes = true;
+    }
     for _ in 0..2 {
         let remote = dav.read(&connection.username, &secret.password).await?;
         let snapshot = read_snapshot(remote.as_ref(), &secret, &previous.salt, Some(&previous))?;
@@ -521,6 +537,7 @@ pub(crate) async fn preview_webdav_sync(
         url: collection.to_string(),
         username,
         vault_id: Uuid::new_v4().to_string(),
+        verified_writes: false,
     };
     let dav = Dav::new(collection)?;
     dav.check_folder(&connection.username, &password).await?;
@@ -559,7 +576,7 @@ pub(crate) async fn confirm_webdav_sync(
 ) -> Result<(), String> {
     let _activity = crate::desktop_update::begin_activity()?;
     let _gate = sync.gate.lock().await;
-    let prepared = sync.take_preview(&token)?;
+    let mut prepared = sync.take_preview(&token)?;
     let previous = state.db.account_sync_state()?;
     if previous
         .as_ref()
@@ -568,12 +585,6 @@ pub(crate) async fn confirm_webdav_sync(
         return Err(EXPIRED.into());
     }
     let dav = Dav::new(dav::endpoint(&prepared.connection.url)?)?;
-    let latest = dav
-        .read(&prepared.connection.username, &prepared.secret.password)
-        .await?;
-    if latest != prepared.remote {
-        return Err(dav::REMOTE_CHANGED.into());
-    }
     let plan = plan::build(
         previous.as_ref(),
         &prepared.local,
@@ -584,6 +595,17 @@ pub(crate) async fn confirm_webdav_sync(
         return Err(IMPORT_REVIEW.into());
     }
     let is_setup = previous.is_none();
+    if !prepared.connection.verified_writes {
+        dav.check_writes(&prepared.connection.username, &prepared.secret.password)
+            .await?;
+        prepared.connection.verified_writes = true;
+    }
+    let latest = dav
+        .read(&prepared.connection.username, &prepared.secret.password)
+        .await?;
+    if latest != prepared.remote {
+        return Err(dav::REMOTE_CHANGED.into());
+    }
     let result = if is_setup {
         let connection = prepared.connection.clone();
         let (prepared, saved) = tokio::task::spawn_blocking(move || {

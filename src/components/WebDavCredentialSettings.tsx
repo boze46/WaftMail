@@ -69,6 +69,7 @@ export function WebDavCredentialSettings() {
   const eligible = accounts.filter((account) => account.authMethod === "password" && account.provider !== "demo" && !account.needsReauth);
   const available = selected.filter((id) => eligible.some((account) => account.id === id));
   const ready = restore?.rows.filter((row) => row.outcome === "ready").length ?? 0;
+  const operation = status?.operation;
 
   async function load() {
     const next = await api.webdavCredentialsStatus();
@@ -146,6 +147,20 @@ export function WebDavCredentialSettings() {
     });
   }
 
+  async function withdraw() {
+    try {
+      if (await api.disableWebdavCredentials(keyRequired ? key : null)) start(null);
+      else setKeyRequired(true);
+    } catch (reason) {
+      if (!keyRequired) start(null);
+      throw reason;
+    } finally {
+      await load().catch(() => {});
+    }
+  }
+
+  const needsKey = keyRequired && !key.trim();
+  const recoveryInput = keyRequired && <RecoveryInput value={key} change={setKey} disabled={busy} />;
   const cancel = <PressButton disabled={busy} onClick={() => start(null)}>{uiText("取消")}</PressButton>;
   const working = busy && <Loader2 className="size-3.5 animate-spin" aria-hidden />;
   const title = uiText("加密同步邮箱登录凭据");
@@ -153,13 +168,31 @@ export function WebDavCredentialSettings() {
 
   return (
     <section aria-label={title}>
-      <SettingsToggleRow title={title} checked={!!status?.enabled} disabled={!status || busy}
+      <SettingsToggleRow title={title} checked={!!status?.enabled} disabled={!status || busy || !!operation}
         onChange={(enabled) => start(enabled ? "select" : "disable")}
-        description={status?.enabled ? uiText("已选择 {0} 个邮箱", status.selectedIds.length) : uiText("换机时一次恢复所选邮箱的登录。")} />
+        description={operation === "backup" ? uiText("备份结果待确认")
+          : operation === "withdraw" ? uiText("撤回备份待完成")
+          : status?.enabled ? uiText("已选择 {0} 个邮箱", status.selectedIds.length)
+          : uiText("换机时一次恢复所选邮箱的登录。")} />
+      {!step && operation && keyRequired && <div className="px-4 pb-2">{recoveryInput}</div>}
       {!step && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
-          <PressButton disabled={!status || busy} onClick={() => start("unlock")}>{uiText("恢复邮箱登录")}</PressButton>
-          {status?.enabled && <PressButton disabled={busy} onClick={() => start("select")}>{uiText("选择邮箱")}</PressButton>}
+          {operation === "backup" ? <>
+            <PressButton variant="subtle" disabled={busy || needsKey} onClick={() => void perform(async () => {
+              try {
+                if (await api.retryWebdavCredentials(keyRequired ? key : null)) start(null);
+                else setKeyRequired(true);
+              } finally {
+                await load().catch(() => {});
+              }
+            })}>{working}{uiText("重试备份")}</PressButton>
+            <PressButton disabled={busy} onClick={() => start("disable")}>{uiText("撤回备份")}</PressButton>
+          </> : operation === "withdraw" ? (
+            <PressButton variant="subtle" disabled={busy || needsKey} onClick={() => void perform(withdraw)}>{working}{uiText("继续撤回")}</PressButton>
+          ) : <>
+            <PressButton disabled={!status || busy} onClick={() => start("unlock")}>{uiText("恢复邮箱登录")}</PressButton>
+            {status?.enabled && <PressButton disabled={busy} onClick={() => start("select")}>{uiText("选择邮箱")}</PressButton>}
+          </>}
         </div>
       )}
       {issue && <p role="alert" className="break-words px-4 pb-2 text-[11.5px] text-[var(--waftmail-amber)]">{issue}</p>}
@@ -232,8 +265,8 @@ export function WebDavCredentialSettings() {
                 await api.confirmWebdavCredentials(backup.token!);
               } finally {
                 start(null);
+                await load().catch(() => {});
               }
-              await load();
             })}>
               {working}{uiText("同步所选凭据")}
             </PressButton>
@@ -294,13 +327,12 @@ export function WebDavCredentialSettings() {
       {step === "disable" && (
         <div className="space-y-2 px-4 pb-3">
           <p className="text-[11.5px] text-[var(--waftmail-ink-2)]">{uiText("关闭后清除本机发布的云端凭据，已登录的邮箱可以继续使用。")}</p>
+          {recoveryInput}
           <div className={BUTTONS}>
             {cancel}
-            <PressButton variant="danger" disabled={busy} onClick={() => void perform(async () => {
-              await api.disableWebdavCredentials();
-              start(null);
-              await load();
-            })}>{working}{uiText("关闭凭据同步")}</PressButton>
+            <PressButton variant="danger" disabled={busy || needsKey} onClick={() => void perform(withdraw)}>
+              {working}{operation ? uiText("撤回备份") : uiText("关闭凭据同步")}
+            </PressButton>
           </div>
         </div>
       )}
