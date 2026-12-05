@@ -81,6 +81,7 @@ const profileUpdates: unknown[] = [];
 const mutations: unknown[] = [];
 const removed = new Set<string>();
 const webdavCalls: string[] = [];
+const externalUrls: string[] = [];
 let webdav: WebDavStatus = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
 const credentialCalls: string[] = [];
 let credentialStatus: WebDavCredentialStatus = { enabled: false, selectedIds: [], issue: null };
@@ -142,10 +143,11 @@ export function mount() {
     const args = (raw ?? {}) as {
       accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings;
       req?: { threadIds: string[]; action: string }; request?: WebDavSetup; token?: string;
-      accountIds?: string[]; recoveryKey?: string;
+      accountIds?: string[]; recoveryKey?: string; url?: string;
       choices?: Record<string, "local" | "cloud">;
     };
     switch (command) {
+      case "plugin:opener|open_url": externalUrls.push(args.url!); return null;
       case "get_settings": return settings;
       case "save_settings": settings = args.settings!; return null;
       case "list_accounts": return accounts;
@@ -304,7 +306,7 @@ export function useCredentialDevice(device: "source" | "destination") {
 }
 export const clearToasts = () => toast.dismiss();
 export const state = () => ({
-  requests, profileUpdates, settings, mutations, webdavCalls, credentialCalls, credentialStatus,
+  requests, profileUpdates, settings, mutations, webdavCalls, externalUrls, credentialCalls, credentialStatus,
   selected: useWaftmailStore.getState().selectedThreadId,
   todo: useWaftmailStore.getState().todoSelection,
 });

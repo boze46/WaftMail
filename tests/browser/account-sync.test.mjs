@@ -88,14 +88,59 @@ for (const engine of availableEngines()) {
       await run("clearToasts");
       await run("openAccounts");
       const card = 'section[aria-label="WebDAV 同步"]';
+      const guideSelector = card + " form details";
+      const guide = "document.querySelector(" + JSON.stringify(guideSelector) + ")";
+      const folderUrl = "document.querySelector(" + JSON.stringify(card + " input[type=url]") + ").value";
+      const narrow = page.setViewport && !process.env.WAFT_TEST_KEEP_WIDE;
       const button = (label) => "[...document.querySelectorAll(" + JSON.stringify(card + " button") + ")].find(button=>button.textContent.trim()===" + JSON.stringify(label) + ")";
       await until(button("连接 WebDAV") + "?.disabled === false");
       await run("click", "连接 WebDAV", card);
-      await until("!!document.querySelector(" + JSON.stringify(card + " form") + ")");
+      await until(guide + "?.open === false");
       await screenshot("webdav-setup-light", card);
+      await read(guide + ".querySelector('summary').click(); void 0");
+      const guides = [
+        ["坚果云", "https://help.jianguoyun.com/?p=2064"],
+        ["Koofr", "https://koofr.eu/help/koofr_with_webdav/how-do-i-connect-a-service-to-koofr-through-webdav/"],
+        ["Nextcloud", "https://docs.nextcloud.com/server/stable/user_manual/en/files/access_webdav.html"],
+        ["群晖 NAS", "https://kb.synology.com/en-global/DSM/tutorial/How_to_access_files_on_Synology_NAS_with_WebDAV"],
+      ];
+      assert.equal(await read(guide + ".querySelectorAll('li').length"), guides.length);
+      assert.deepEqual(await read("community.state().externalUrls"), []);
+      for (const [service] of guides) await run("click", service + " · 配置指南", guideSelector);
+      assert.deepEqual(await read("community.state().externalUrls"), guides.map(([, url]) => url));
+      for (const [service, url] of [
+        ["Koofr", "https://app.koofr.net/dav/Koofr/WaftMail/"],
+        ["坚果云", "https://dav.jianguoyun.com/dav/WaftMail/"],
+      ]) {
+        await run("click", service + " · 填入地址", guideSelector);
+        await until(folderUrl + " === " + JSON.stringify(url));
+      }
+      assert.equal(await read("document.activeElement.type"), "url");
+      await screenshot("webdav-common-services-light", guideSelector);
+      await run("darkMode");
+      await until("document.documentElement.classList.contains('dark')");
+      if (narrow) await page.setViewport(740, 560);
+      await screenshot(narrow ? "webdav-common-services-dark-740" : "webdav-common-services-dark", guideSelector);
+      assert.ok(await read("(() => {const guide = " + guide + "; const rect = guide.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth + 1 && guide.scrollWidth <= guide.clientWidth + 1})()"));
+      if (narrow) await page.setViewport(1280, 820);
+      await run("lightMode");
+      await until("!document.documentElement.classList.contains('dark')");
+
       await run("edit", "WebDAV 文件夹地址", "https://dav.example.test/waft");
       await run("edit", "WebDAV 用户名", "fixture");
+      const presets = "[..." + guide + ".querySelectorAll('button')].filter(el => el.textContent.trim() === '填入地址')";
+      await until(presets + ".filter(el => el.disabled).length === 2");
+      await run("click", "坚果云 · 填入地址", guideSelector);
+      assert.equal(await read(folderUrl), "https://dav.example.test/waft");
+      await run("edit", "WebDAV 用户名", "");
+      await until(presets + ".filter(el => !el.disabled).length === 2");
       await run("edit", "WebDAV 应用密码", "fixture-app-password");
+      await until(presets + ".filter(el => el.disabled).length === 2");
+      await run("click", "Koofr · 填入地址", guideSelector);
+      assert.equal(await read(folderUrl), "https://dav.example.test/waft");
+      assert.deepEqual(await read("community.state().webdavCalls"), []);
+      await run("edit", "WebDAV 用户名", "fixture");
+      await read(guide + ".querySelector('summary').click(); void 0");
       await run("edit", "同步密码", "fixture wrong sync phrase");
       await run("click", "连接并预览", card);
       await until("document.body.innerText.includes('同步密码错误或 WebDAV 文件已损坏')");
@@ -110,7 +155,6 @@ for (const engine of availableEngines()) {
       assert.ok(await read("community.state().webdavCalls.includes('confirmed:setup:')"));
 
       await run("darkMode");
-      const narrow = page.setViewport && !process.env.WAFT_TEST_KEEP_WIDE;
       if (narrow) await page.setViewport(740, 560);
       await run("click", "立即同步", card);
       await until("document.body.innerText.includes('选择保留的版本') && " + button("应用同步") + "?.disabled === true");

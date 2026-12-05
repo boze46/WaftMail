@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Cloud, Loader2, LockKeyhole } from "lucide-react";
+import { ChevronRight, Cloud, ExternalLink, Loader2, LockKeyhole } from "lucide-react";
 import { PressButton } from "@/components/motion/PressButton";
 import { SettingsCard } from "@/components/SettingsRows";
 import { WebDavCredentialSettings } from "./WebDavCredentialSettings";
@@ -50,6 +50,7 @@ export function WebDavSettings() {
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const previewToken = useRef<string | null>(null);
+  const urlInput = useRef<HTMLInputElement>(null);
 
   async function loadStatus() {
     const saved = await api.webdavStatus();
@@ -109,6 +110,24 @@ export function WebDavSettings() {
     : uiText("加密同步邮箱账号配置。");
   const issue = error || (!preview && status?.issue && uiDiagnostic(status.issue));
   const waitingForChoice = preview?.items.some((item) => item.action === "conflict" && !choices[item.id]);
+  const services = [
+    {
+      name: uiText("坚果云"), url: "https://dav.jianguoyun.com/dav/WaftMail/",
+      guide: "https://help.jianguoyun.com/?p=2064", hasPreset: true,
+    },
+    {
+      name: "Koofr", url: "https://app.koofr.net/dav/Koofr/WaftMail/",
+      guide: "https://koofr.eu/help/koofr_with_webdav/how-do-i-connect-a-service-to-koofr-through-webdav/", hasPreset: true,
+    },
+    {
+      name: "Nextcloud", url: "https://cloud.example.com/remote.php/dav/files/USERNAME/WaftMail/",
+      guide: "https://docs.nextcloud.com/server/stable/user_manual/en/files/access_webdav.html",
+    },
+    {
+      name: uiText("群晖 NAS"), url: "https://nas.example.com:5006/WaftMail/",
+      guide: "https://kb.synology.com/en-global/DSM/tutorial/How_to_access_files_on_Synology_NAS_with_WebDAV",
+    },
+  ];
   const labels = {
     upload: uiText("上传配置"),
     import: uiText("添加 · 待登录"),
@@ -159,10 +178,46 @@ export function WebDavSettings() {
             event.preventDefault();
             void perform(async () => openPreview(await api.previewWebdavSync(setup)));
           }}>
+            <details className="group rounded-lg border border-[var(--waftmail-border-subtle)]">
+              <summary className="flex list-none items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--waftmail-accent)] [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="size-3 shrink-0 group-open:rotate-90" aria-hidden />
+                {uiText("常用 WebDAV 服务")}
+              </summary>
+              <div className="border-t border-[var(--waftmail-border-subtle)] px-2.5 pb-0.5 pt-2">
+                <p className="text-[11px] leading-snug text-[var(--waftmail-ink-2)]">
+                  {uiText("先在网盘创建私有文件夹，例如 WaftMail。")}
+                </p>
+                <ul className="mt-0.5 divide-y divide-[var(--waftmail-border-subtle)]">
+                  {services.map(({ name, url, guide, hasPreset }) => (
+                    <li key={name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 py-1.5">
+                      <span className="text-[11.5px] font-medium">{name}</span>
+                      <div className="flex justify-end gap-0.5">
+                        {hasPreset && (
+                          <PressButton variant="subtle" className="h-6 px-2 text-[11px]" aria-label={name + " · " + uiText("填入地址")}
+                            disabled={busy || !!setup.username || !!setup.password}
+                            onClick={() => {
+                              setSetup({ ...setup, url });
+                              urlInput.current?.focus();
+                            }}>
+                            {uiText("填入地址")}
+                          </PressButton>
+                        )}
+                        <PressButton className="h-6 px-2 text-[11px]" aria-label={name + " · " + uiText("配置指南")}
+                          onClick={() => void api.openExternalUrl(guide).catch((reason) => setError(uiDiagnostic(reason)))}>
+                          {uiText("配置指南")}
+                          <ExternalLink className="size-3 shrink-0" aria-hidden />
+                        </PressButton>
+                      </div>
+                      <code className="col-span-2 block break-words text-[10.5px] leading-snug text-[var(--waftmail-ink-2)]">{url}</code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </details>
             <label className="block space-y-1 text-[11.5px] font-medium">
               <span>{uiText("WebDAV 文件夹地址")}</span>
               <input required autoComplete="off" type="url" maxLength={2048} placeholder="https://" className={INPUT_CLASS}
-                value={setup.url} onChange={(event) => setSetup({ ...setup, url: event.target.value })} readOnly={busy} />
+                ref={urlInput} value={setup.url} onChange={(event) => setSetup({ ...setup, url: event.target.value })} readOnly={busy} />
             </label>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="space-y-1 text-[11.5px] font-medium">
