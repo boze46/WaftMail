@@ -22,7 +22,6 @@ jobs:
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
-      WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v036
       RUST_LOG: 'waftmail_lib::mail_notifications=debug'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,15 +41,19 @@ jobs:
       - name: Observe macOS after new mail arrives with Waft minimized
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v036
         run: bash .github/scripts/notification-v036-mac.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/macos/Waft.app
       - name: Observe Windows after new mail arrives with Waft minimized
         if: runner.os == 'Windows'
         shell: powershell
+        env:
+          WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v036
         run: ./.github/scripts/notification-v036-windows.ps1 src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: notification-v036-${{ runner.os }}
-          path: ${{ env.WAFT_NOTIFICATION_QA_DIR }}
+          path: ${{ runner.temp }}/waft-notification-v036
           if-no-files-found: ignore
           retention-days: 3
