@@ -1,13 +1,13 @@
-name: Waft v0.3.7 Windows banner on an available desktop
+name: Waft v0.3.7 Windows 11 banner after system setup
 on:
   push:
-    branches: [peng/waft-v0.3.7-notification-banner-qa]
+    branches: [peng/waft-v0.3.7-windows11-banner-qa]
 permissions:
   actions: read
   contents: read
 jobs:
   desktop:
-    runs-on: windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 12
     env:
       RUST_LOG: 'waftmail_lib::mail_notifications=debug'
@@ -21,6 +21,11 @@ jobs:
           run-id: 47564004814
           name: notification-v037-windows-installer
           path: ${{ runner.temp }}/waft-installer
+      - name: Finish the temporary Windows 11 privacy setup
+        shell: powershell
+        env:
+          WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v037
+        run: ./.github/scripts/qa-v037-windows11-first-run.ps1
       - name: Check normal delivery with the native Windows Do not disturb switch off
         shell: powershell
         run: ./.github/scripts/qa-v037-windows-banner-settings.ps1
