@@ -41,7 +41,7 @@ import { EASE_APPLE, SPRING_GENTLE, SPRING_SNAPPY } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import { loadDomainIcon } from "@/lib/domainIcon";
 import { cn } from "@/lib/cn";
-import { labelRows, mailboxGroups, mailboxName, usesGmailLabels } from "@/lib/mailboxOrganization";
+import { folderPath, labelRows, mailboxGroups, mailboxName, usesGmailLabels } from "@/lib/mailboxOrganization";
 import { confirmMailAction } from "@/lib/mailConfirmation";
 import type { Account, Folder } from "@/types/mail";
 import { toast } from "sonner";
@@ -183,8 +183,13 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
       f.role === "label" &&
       (!activeAccountId || f.accountId === activeAccountId)
   );
-  const visibleLabels = labelRows(labelFolders.filter((folder) => !folder.isHidden), accounts, collapsedLabels);
-  const hiddenLabels = labelFolders.filter((folder) => folder.isHidden);
+  const labelFoldersByAccount = new Map<string, Folder[]>();
+  for (const folder of labelFolders) {
+    const owned = labelFoldersByAccount.get(folder.accountId) ?? [];
+    owned.push(folder);
+    labelFoldersByAccount.set(folder.accountId, owned);
+  }
+  const unifiedLabels = !activeAccountId && accounts.length > 1;
 
   const startRenameLabel = (folder: Folder, account: Account) => {
     setLabelError("");
@@ -261,6 +266,153 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
     void updateSettings((saved) => ({
       theme: order[(order.indexOf(saved.theme) + 1) % order.length],
     }));
+  };
+
+  const renderLabelList = (owned: Folder[]) => {
+    const visibleLabels = labelRows(owned.filter((folder) => !folder.isHidden), accounts, collapsedLabels);
+    const hiddenLabels = owned.filter((folder) => folder.isHidden);
+    return (
+      <>
+      <div className="space-y-0.5">
+        {visibleLabels.map(({ key, label, folder, depth, hasChildren }) => {
+          const expanded = !collapsedLabels.has(key);
+          const indent = 10 + Math.min(depth, 5) * 14;
+          const chevron = expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />;
+          if (!folder) {
+            return (
+              <button key={key} type="button" aria-expanded={expanded} onClick={() => toggleLabelChildren(key)}
+                style={{ paddingLeft: indent }}
+                className="flex h-[30px] w-full items-center gap-1.5 rounded-[8px] pr-2 text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)]">
+                {chevron}
+                <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--waftmail-ink-3)]" />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          }
+          const active = activeFolderId === folder.id;
+          const account = accounts.find((item) => item.id === folder.accountId);
+          const editable = !folder.isSystem && account &&
+            account.provider !== "demo" && !account.serverConfig.pop3;
+          return (
+            <div key={key} className="relative">
+              {hasChildren && (
+                <button type="button" aria-expanded={expanded}
+                  aria-label={uiText(expanded ? "收起 {0}" : "展开 {0}", label)}
+                  onClick={() => toggleLabelChildren(key)}
+                  style={{ left: indent - 4 }}
+                  className="absolute top-1 z-20 grid h-[22px] w-5 place-items-center rounded text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash-strong)]">
+                  {chevron}
+                </button>
+              )}
+            <ContextMenu.Root>
+              <ContextMenu.Trigger asChild>
+                <button
+                  type="button"
+                  onClick={() => void selectFolder("label", folder.id)}
+                  data-drop-folder={folder.id}
+                  data-drop-account={folder.accountId}
+                  data-drop-name={folderPath(folder)}
+                  style={{ paddingLeft: indent + (hasChildren || depth > 0 ? 18 : 0) }}
+                  title={folderPath(folder)}
+                  className={cn(
+                    "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[8px] pl-[10px] pr-2 text-[12.5px] transition-colors duration-120 cursor-default",
+                    active
+                      ? "text-[var(--waftmail-ink)] font-medium"
+                      : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
+                    DROP_HIGHLIGHT
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="waftmail-folder-pill"
+                      transition={SPRING_SNAPPY}
+                      className="absolute inset-0 -z-10 rounded-[8px] bg-[var(--waftmail-wash-strong)]"
+                    />
+                  )}
+                  <Tag
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{
+                      color: folder.color ?? "var(--waftmail-ink-3)",
+                    }}
+                  />
+                  <span className="truncate flex-1 text-left">
+                    {label}
+                  </span>
+                  {folder.unreadCount > 0 && (
+                    <AnimatedNumber
+                      value={folder.unreadCount}
+                      className="text-[11px] text-[var(--waftmail-ink-3)]"
+                    />
+                  )}
+                </button>
+              </ContextMenu.Trigger>
+              <ContextMenu.Portal>
+                <ContextMenu.Content className="waftmail-context-content z-[200] w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1.5 shadow-[var(--waftmail-modal-shadow)]">
+                  <div className="px-2 py-1 text-[11px] text-[var(--waftmail-ink-3)]">
+                    {uiText("选择标签颜色")}
+                  </div>
+                  <div className="flex items-center gap-1.5 px-2 py-1.5">
+                    {LABEL_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() =>
+                          void handleSetFolderColor(folder.id, c)
+                        }
+                        className="w-4 h-4 rounded-full border border-white/20 hover:scale-110 transition-transform"
+                        style={{ background: c }}
+                      />
+                    ))}
+                  </div>
+                  {(folder.isSystem || editable) && (
+                    <ContextMenu.Separator className="my-1 h-px bg-[var(--waftmail-border)]" />
+                  )}
+                  {folder.isSystem && (
+                    <ContextMenu.Item className={LABEL_MENU_ITEM} onSelect={() => void setLabelHidden(folder, true)}>
+                      <EyeOff className="h-3.5 w-3.5" />
+                      {uiText("隐藏标签")}
+                    </ContextMenu.Item>
+                  )}
+                  {editable && (
+                    <>
+                      <ContextMenu.Item className={LABEL_MENU_ITEM} disabled={labelBusy}
+                        onSelect={() => startRenameLabel(folder, account)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                        {uiText("重命名")}
+                      </ContextMenu.Item>
+                      <ContextMenu.Item className={cn(LABEL_MENU_ITEM, "text-[var(--waftmail-red)]")}
+                        disabled={labelBusy} onSelect={() => void deleteLabel(folder, account)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {uiText(usesGmailLabels(account) ? "删除标签" : "删除文件夹")}
+                      </ContextMenu.Item>
+                    </>
+                  )}
+                </ContextMenu.Content>
+              </ContextMenu.Portal>
+            </ContextMenu.Root>
+            </div>
+          );
+        })}
+      </div>
+      {hiddenLabels.length > 0 && (
+        <details className="group mt-1">
+          <summary className="flex list-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="h-3 w-3 group-open:rotate-90" />
+            {uiText("已隐藏的标签")}
+          </summary>
+          {hiddenLabels.map((folder) => (
+            <button key={folder.id} type="button" onClick={() => void setLabelHidden(folder, false)}
+              aria-label={uiText("恢复显示 {0}", folder.name)}
+              title={accounts.find((account) => account.id === folder.accountId)?.email}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)]">
+              <Eye className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{folder.name}</span>
+            </button>
+          ))}
+        </details>
+      )}
+      </>
+    );
   };
 
   return (
@@ -510,146 +662,35 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
 
         {labelFolders.length > 0 && !sidebarCollapsed && (
           <div className="pt-3.5">
-            <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
-              {uiText("文件夹 / 标签")}
-            </div>
-            <div className="space-y-0.5">
-              {visibleLabels.map(({ key, label, folder, depth, hasChildren }) => {
-                const expanded = !collapsedLabels.has(key);
-                const indent = 10 + Math.min(depth, 5) * 14;
-                const chevron = expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />;
-                if (!folder) {
-                  return (
-                    <button key={key} type="button" aria-expanded={expanded} onClick={() => toggleLabelChildren(key)}
-                      style={{ paddingLeft: indent }}
-                      className="flex h-[30px] w-full items-center gap-1.5 rounded-[8px] pr-2 text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)]">
-                      {chevron}
-                      <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--waftmail-ink-3)]" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                }
-                const active = activeFolderId === folder.id;
-                const account = accounts.find((item) => item.id === folder.accountId);
-                const editable = !folder.isSystem && account &&
-                  account.provider !== "demo" && !account.serverConfig.pop3;
-                return (
-                  <div key={key} className="relative">
-                    {hasChildren && (
-                      <button type="button" aria-expanded={expanded}
-                        aria-label={uiText(expanded ? "收起 {0}" : "展开 {0}", label)}
-                        onClick={() => toggleLabelChildren(key)}
-                        style={{ left: indent - 4 }}
-                        className="absolute top-1 z-20 grid h-[22px] w-5 place-items-center rounded text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash-strong)]">
-                        {chevron}
-                      </button>
-                    )}
-                  <ContextMenu.Root>
-                    <ContextMenu.Trigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => void selectFolder("label", folder.id)}
-                        data-drop-folder={folder.id}
-                        data-drop-account={folder.accountId}
-                        data-drop-name={folder.name}
-                        style={{ paddingLeft: indent + (hasChildren || depth > 0 ? 18 : 0) }}
-                        title={depth > 0 || hasChildren ? folder.imapPath ?? folder.name : undefined}
-                        className={cn(
-                          "relative z-10 w-full h-[30px] flex items-center gap-2.5 rounded-[8px] pl-[10px] pr-2 text-[12.5px] transition-colors duration-120 cursor-default",
-                          active
-                            ? "text-[var(--waftmail-ink)] font-medium"
-                            : "text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] hover:text-[var(--waftmail-ink)]",
-                          DROP_HIGHLIGHT
-                        )}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="waftmail-folder-pill"
-                            transition={SPRING_SNAPPY}
-                            className="absolute inset-0 -z-10 rounded-[8px] bg-[var(--waftmail-wash-strong)]"
-                          />
-                        )}
-                        <Tag
-                          className="w-3.5 h-3.5 shrink-0"
-                          style={{
-                            color: folder.color ?? "var(--waftmail-ink-3)",
-                          }}
-                        />
-                        <span className="truncate flex-1 text-left">
-                          {label}
-                        </span>
-                        {folder.unreadCount > 0 && (
-                          <AnimatedNumber
-                            value={folder.unreadCount}
-                            className="text-[11px] text-[var(--waftmail-ink-3)]"
-                          />
-                        )}
-                      </button>
-                    </ContextMenu.Trigger>
-                    <ContextMenu.Portal>
-                      <ContextMenu.Content className="waftmail-context-content z-[200] w-48 rounded-xl border border-[var(--waftmail-border-strong)] bg-[var(--waftmail-surface-elevated)] p-1.5 shadow-[var(--waftmail-modal-shadow)]">
-                        <div className="px-2 py-1 text-[11px] text-[var(--waftmail-ink-3)]">
-                          {uiText("选择标签颜色")}
-                        </div>
-                        <div className="flex items-center gap-1.5 px-2 py-1.5">
-                          {LABEL_COLORS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() =>
-                                void handleSetFolderColor(folder.id, c)
-                              }
-                              className="w-4 h-4 rounded-full border border-white/20 hover:scale-110 transition-transform"
-                              style={{ background: c }}
-                            />
-                          ))}
-                        </div>
-                        {(folder.isSystem || editable) && (
-                          <ContextMenu.Separator className="my-1 h-px bg-[var(--waftmail-border)]" />
-                        )}
-                        {folder.isSystem && (
-                          <ContextMenu.Item className={LABEL_MENU_ITEM} onSelect={() => void setLabelHidden(folder, true)}>
-                            <EyeOff className="h-3.5 w-3.5" />
-                            {uiText("隐藏标签")}
-                          </ContextMenu.Item>
-                        )}
-                        {editable && (
-                          <>
-                            <ContextMenu.Item className={LABEL_MENU_ITEM} disabled={labelBusy}
-                              onSelect={() => startRenameLabel(folder, account)}>
-                              <Pencil className="h-3.5 w-3.5" />
-                              {uiText("重命名")}
-                            </ContextMenu.Item>
-                            <ContextMenu.Item className={cn(LABEL_MENU_ITEM, "text-[var(--waftmail-red)]")}
-                              disabled={labelBusy} onSelect={() => void deleteLabel(folder, account)}>
-                              <Trash2 className="h-3.5 w-3.5" />
-                              {uiText(usesGmailLabels(account) ? "删除标签" : "删除文件夹")}
-                            </ContextMenu.Item>
-                          </>
-                        )}
-                      </ContextMenu.Content>
-                    </ContextMenu.Portal>
-                  </ContextMenu.Root>
-                  </div>
-                );
-              })}
-            </div>
-            {hiddenLabels.length > 0 && (
-              <details className="group mt-1">
-                <summary className="flex list-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] [&::-webkit-details-marker]:hidden">
-                  <ChevronRight className="h-3 w-3 group-open:rotate-90" />
-                  {uiText("已隐藏的标签")}
+            {unifiedLabels ? (
+              <details className="group/folders">
+                <summary className="flex list-none items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)] hover:bg-[var(--waftmail-wash)] [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-3 shrink-0 group-open/folders:rotate-90" aria-hidden="true" />
+                  {uiText("文件夹 / 标签")}
                 </summary>
-                {hiddenLabels.map((folder) => (
-                  <button key={folder.id} type="button" onClick={() => void setLabelHidden(folder, false)}
-                    aria-label={uiText("恢复显示 {0}", folder.name)}
-                    title={accounts.find((account) => account.id === folder.accountId)?.email}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)]">
-                    <Eye className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{folder.name}</span>
-                  </button>
-                ))}
+                {accounts.map((account) => {
+                  const owned = labelFoldersByAccount.get(account.id);
+                  return owned ? (
+                    <details key={account.id} data-folder-owner={account.id} className="group/mailbox">
+                      <summary title={account.email} className="flex list-none items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-[var(--waftmail-ink-2)] hover:bg-[var(--waftmail-wash)] [&::-webkit-details-marker]:hidden">
+                        <ChevronRight className="size-3 shrink-0 group-open/mailbox:rotate-90" aria-hidden="true" />
+                        <AccountIcon account={account} size={14} />
+                        <span className="min-w-0 flex-1 truncate">{mailboxName(account, settings.accountOrganization)}</span>
+                      </summary>
+                      <div className="ml-3 border-l border-[var(--waftmail-border)] pl-1">
+                        {renderLabelList(owned)}
+                      </div>
+                    </details>
+                  ) : null;
+                })}
               </details>
+            ) : (
+              <>
+                <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--waftmail-ink-3)]">
+                  {uiText("文件夹 / 标签")}
+                </div>
+                {renderLabelList(labelFolders)}
+              </>
             )}
           </div>
         )}

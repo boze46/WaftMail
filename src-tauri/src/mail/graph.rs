@@ -141,12 +141,12 @@ async fn list_graph_folders(
     roles: &std::collections::HashMap<String, &'static str>,
     listed: &mut Vec<ListedFolder>,
 ) -> Result<(), String> {
-    let mut pages = vec![format!(
+    let mut pages = vec![(format!(
         "{base}/me/mailFolders?$select=id,displayName,childFolderCount&$top=100"
-    )];
+    ), Vec::<String>::new())];
     let mut visited = std::collections::HashSet::new();
     let mut order = 10;
-    while let Some(url) = pages.pop() {
+    while let Some((url, parent_path)) = pages.pop() {
         if !visited.insert(url.clone()) {
             return Err("Outlook 文件夹分页发生循环".into());
         }
@@ -162,21 +162,25 @@ async fn list_graph_folders(
             .await
             .map_err(|e| e.to_string())?;
         if let Some(link) = data["@odata.nextLink"].as_str() {
-            pages.push(graph_link(base, link)?);
+            pages.push((graph_link(base, link)?, parent_path.clone()));
         }
         for folder in data["value"].as_array().ok_or("Outlook 文件夹列表缺失")? {
             let id = folder["id"].as_str().ok_or("文件夹缺少编号")?;
             let role = roles.get(id).copied().unwrap_or("label");
+            let name = folder["displayName"].as_str().unwrap_or(id);
+            let mut path = parent_path.clone();
+            path.push(name.to_owned());
             let local = if role == "label" {
                 db.upsert_catalog_folder(
                     account_id,
-                    folder["displayName"].as_str().unwrap_or(id),
+                    name,
                     id,
                     role,
                     None,
                     order,
                     // A failed optional lookup must not reset a user's hidden system folder.
                     roles.get(id).map(|_| true),
+                    Some(&path),
                 )?
             } else {
                 format!("{account_id}:{role}")
@@ -184,7 +188,7 @@ async fn list_graph_folders(
             order += 1;
             listed.push(ListedFolder { id: id.to_owned(), local, role });
             if folder["childFolderCount"].as_u64().unwrap_or(0) > 0 {
-                pages.push(format!("{base}/me/mailFolders/{id}/childFolders?$select=id,displayName,childFolderCount&$top=100"));
+                pages.push((format!("{base}/me/mailFolders/{id}/childFolders?$select=id,displayName,childFolderCount&$top=100"), path));
             }
         }
     }

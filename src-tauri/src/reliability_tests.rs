@@ -24,6 +24,26 @@ fn account(db: &Database) -> String {
     db.ensure_default_folders(&a.id).unwrap();
     a.id
 }
+
+#[test]
+fn graph_folder_rename_updates_cached_child_paths_without_changing_folder_ids() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let add = |remote: &str, path: &[&str]| {
+        let path: Vec<_> = path.iter().map(|name| name.to_string()).collect();
+        db.upsert_catalog_folder(&account, path.last().unwrap(), remote, "label", None, 10, Some(false), Some(&path)).unwrap()
+    };
+    let parent = add("graph-parent", &["Projects"]);
+    let child = add("graph-child", &["Projects", "Nested"]);
+    let unrelated = add("graph-other", &["Work", "Projects"]);
+    db.update_catalog_label(&account, "graph-parent", Some("Reports")).unwrap();
+    let rows = db.list_folders(Some(&account)).unwrap();
+    let path = |id: &str| rows.iter().find(|row| row.id == id).unwrap().path_segments.as_ref().unwrap();
+    assert_eq!(path(&parent), &["Reports"]);
+    assert_eq!(path(&child), &["Reports", "Nested"]);
+    assert_eq!(path(&unrelated), &["Work", "Projects"]);
+}
+
 fn req(id: &str) -> ComposeRequest {
     ComposeRequest {
         account_id: id.into(),
@@ -350,7 +370,9 @@ fn renamed_imap_folder_keeps_the_mail_and_queued_flag_change() {
     let op = db.mutate_threads(&ThreadMutationRequest {
         thread_ids: vec![thread], action: "read".into(), target_folder_id: None, snooze_until: None,
     }).unwrap().remove(0);
-    db.rename_imap_folders(&account, &[("Projects/Old".into(), "Projects/New".into(), "New".into())]).unwrap();
+    db.rename_imap_folders(&account, &[(
+        "Projects/Old".into(), "Projects/New".into(), "New".into(), vec!["Projects".into(), "New".into()],
+    )]).unwrap();
     assert_eq!(db.imap_location(&mail_id).unwrap(), ("Projects/New".into(), 17, 7));
     let queued = db.list_due_pending_ops(&account).unwrap().remove(0);
     assert_eq!(queued.op_id, op.op_id);
@@ -470,7 +492,7 @@ fn reading_overview_omits_body_and_versions_only_content_changes() {
     assert!(db.get_message_body(&mail.id, version).unwrap().is_none());
     assert_eq!(db.get_message_body(&mail.id, updated).unwrap().unwrap().html_body, mail.html_body);
 }
-fn scratch() -> PathBuf {
+pub(crate) fn scratch() -> PathBuf {
     let parent = std::env::var_os("SSD_DEV_TMP_DIR")
         .or_else(|| std::env::var_os("SSD_DEV_RUN_DIR"))
         .map(PathBuf::from)
@@ -1883,6 +1905,7 @@ async fn graph_discovers_paged_and_nested_folders_and_resets_expired_delta() {
         .into_iter()
         .find(|f| f.name == "Nested")
         .unwrap();
+    assert_eq!(folder.path_segments.as_ref().unwrap(), &["Projects", "Nested"]);
     assert_eq!(folder.total_count, 1);
     assert!(db
         .get_message_for_security(&format!("{a}:graph:leaf"))
@@ -2933,7 +2956,7 @@ async fn cpanel_sent_copy_survives_lost_append_confirmation_without_duplicates()
     assert_eq!(format!("<{wire_id}>"), rfc_id);
     assert_eq!(parsed.bcc().and_then(|bcc| bcc.first()).and_then(|addr| addr.address()), Some(request.bcc[0].as_str()));
     assert_eq!(parsed.attachment(0).unwrap().contents(), b"hello");
-    let folder = db.upsert_catalog_folder(&a.id, "Sent", "INBOX.Sent", "sent", None, 42, Some(true)).unwrap();
+    let folder = db.upsert_catalog_folder(&a.id, "Sent", "INBOX.Sent", "sent", None, 42, Some(true), None).unwrap();
     let mut remote = source(&a.id, &folder, 10, &request.subject);
     remote.rfc_message_id = format!("<{wire_id}>");
     remote.in_inbox = false;
@@ -3073,6 +3096,39 @@ fn replied_flag_upgrade_keeps_cached_messages_and_imap_uid_cursors() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn folder_path_upgrade_preserves_v12_messages_drafts_and_folder_identity() {
+    let dir = scratch();
+    let path = dir.join("v12.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = own_account(&db, "upgrade-path", ProviderKind::CustomImap, AuthMethod::Password);
+    let folder = db.upsert_folder(&a.id, "Projects", "INBOX.Work.Projects", "label", None, 12).unwrap();
+    let mail = source(&a.id, &folder, 9, "cached in Projects");
+    let id = mail.id.clone();
+    db.upsert_message(mail).unwrap();
+    let draft = persist_draft(&db, req(&a.id), None).unwrap();
+    drop(db);
+
+    let original = rusqlite::Connection::open(&path).unwrap();
+    original.execute_batch("ALTER TABLE folders DROP COLUMN display_path_json; PRAGMA user_version=12;").unwrap();
+    drop(original);
+    let db = Database::open(&path).unwrap();
+    let folders = db.list_folders(Some(&a.id)).unwrap();
+    let legacy = folders.iter().find(|row| row.id == folder).unwrap();
+    assert_eq!(legacy.remote_name, "INBOX.Work.Projects");
+    assert!(legacy.path_segments.is_none());
+    assert_eq!(db.get_message_for_security(&id).unwrap().unwrap().text_body, "cached in Projects");
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().bcc, vec!["private@example.invalid"]);
+    assert_eq!(
+        db.upsert_catalog_folder(&a.id, "Projects", &legacy.remote_name, "label", None, 12, Some(false),
+            Some(&["INBOX".into(), "Work".into(), "Projects".into()])
+        ).unwrap(),
+        folder,
+    );
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn inbox_message(db: &Database, a: &str, uid: i64, subject: &str) -> String {
     let mut message = source(a, &format!("{a}:inbox"), 10, subject);
     message.id = format!("{a}:inbox:10:{uid}");
@@ -3088,7 +3144,7 @@ async fn ninety_nine_gmail_reads_batch_across_labels_and_keep_later_unread_order
     let db = Database::open_in_memory().unwrap();
     let account = own_account(&db, "batch-gmail", ProviderKind::Gmail, AuthMethod::Password);
     let folders: Vec<_> = ["INBOX", "A", "B"].into_iter().map(|name| {
-        db.upsert_catalog_folder(&account.id, name, name, "label", None, 1, None).unwrap()
+        db.upsert_catalog_folder(&account.id, name, name, "label", None, 1, None, None).unwrap()
     }).collect();
     let mut threads = Vec::new();
     for uid in 1..=99 {

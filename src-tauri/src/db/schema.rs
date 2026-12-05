@@ -386,7 +386,27 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     upgrade_to_v10(conn)?;
     upgrade_to_v11(conn)?;
     upgrade_to_v12(conn)?;
+    upgrade_to_v13(conn)?;
     revalidate_cached_otp(conn)
+}
+
+fn upgrade_to_v13(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= 13 {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 13 {
+        let present = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('folders') WHERE name='display_path_json')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !present {
+            tx.execute_batch("ALTER TABLE folders ADD COLUMN display_path_json TEXT;")?;
+        }
+        tx.pragma_update(None, "user_version", 13)?;
+    }
+    tx.commit()
 }
 
 fn upgrade_to_v12(conn: &Connection) -> rusqlite::Result<()> {

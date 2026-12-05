@@ -6,8 +6,10 @@ import { toast } from "sonner";
 import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
 import { applyWindowsAppearance } from "@/lib/windowsAppearance";
+import { moveOptions } from "@/lib/moveTargets";
+import type { AccountProfileFields } from "@/lib/tauri";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
-import type { Account, AppSettings, Folder, MailTodo, ThreadDetail } from "@/types/mail";
+import type { Account, AppSettings, Folder, MailTodo, ThreadDetail, WebDavCredentialRow, WebDavCredentialStatus, WebDavPreview, WebDavSetup, WebDavStatus } from "@/types/mail";
 import { open as openComposer, paste, pasteImage, stagedImages } from "./mail-interactions";
 
 const work = {
@@ -27,6 +29,13 @@ const folders: Folder[] = labels.map((label, index) => ({
   imapPath: index > 0 && index < 6 ? "官方邮件/" + label : undefined,
   unreadCount: 0, totalCount: 0, isPinned: false, sortOrder: index, isSystem: false, isHidden: false,
 }));
+folders.push({
+  ...folders[0], id: "outlook-team", accountId: personal.id,
+  remoteName: "outlook-team", pathSegments: ["官方邮件"],
+}, {
+  ...folders[1], id: "outlook-github", accountId: personal.id,
+  remoteName: "outlook-github", imapPath: undefined, pathSegments: ["官方邮件", "github"],
+});
 const subjects = ["供应商合同确认", "项目评审材料", "报销单已受理"];
 const actions = ["确认合同的交付日期", "提交项目评审反馈"];
 const sender = { name: "示例团队", email: "projects@example.test" };
@@ -71,6 +80,38 @@ let settings: AppSettings = {
 let todos: MailTodo[] = [];
 const requests: { accountId?: string; messageId?: string }[] = [];
 const profileUpdates: unknown[] = [];
+const mutations: unknown[] = [];
+const removed = new Set<string>();
+const webdavCalls: string[] = [];
+const externalUrls: string[] = [];
+let webdav: WebDavStatus = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
+const credentialCalls: string[] = [];
+let credentialStatus: WebDavCredentialStatus = { enabled: false, selectedIds: [], issue: null, operation: null };
+let failCredentialBackup = false;
+let failCredentialWithdrawal = false;
+let credentialKeyMissing = false;
+let credentialSelection: string[] = [];
+const fixtureRecoveryKey = "wv1-" + "R".repeat(43);
+const credentialRows: WebDavCredentialRow[] = [
+  { id: "finance", email: "finance@example.test", outcome: "ready" },
+  { id: "work", email: work.email, outcome: "ready" },
+  { id: "changed", email: "projects@example.test", outcome: "serverChanged" },
+];
+const importPreview: WebDavPreview = {
+  token: "setup",
+  items: [
+    { id: "work", email: work.email, action: "upload", keepLocalServer: false, local: null, cloud: null },
+    { id: "archive", email: "studio@example.test", action: "import", keepLocalServer: false, local: null, cloud: null },
+  ],
+};
+const profile = { displayName: "林舟", alias: "团队邮箱", group: "工作", color: "#397afb", signature: "", incoming: "imap.example.test:993", outgoing: "smtp.example.test:587" };
+const conflictPreview: WebDavPreview = {
+  token: "conflict",
+  items: [{
+    id: "work", email: work.email, action: "conflict", keepLocalServer: true,
+    local: profile, cloud: { ...profile, alias: "项目邮箱", incoming: "imap.studio.example.test:993" },
+  }],
+};
 
 function addTodos(items: MailTodo[]) {
   const additions = items.filter((row) => !todos.some((saved) => saved.id === row.id));
@@ -104,18 +145,105 @@ export function mount() {
   applyUiLanguage("zh-CN");
   mockWindows("main");
   mockIPC((command, raw) => {
-    const args = (raw ?? {}) as { accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings };
+    const args = (raw ?? {}) as {
+      accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings;
+      req?: { threadIds: string[]; action: string }; request?: WebDavSetup; token?: string;
+      accountIds?: string[]; recoveryKey?: string; url?: string;
+      original?: AccountProfileFields; updated?: AccountProfileFields;
+      choices?: Record<string, "local" | "cloud">;
+    };
     switch (command) {
+      case "plugin:opener|open_url": externalUrls.push(args.url!); return null;
       case "get_settings": return settings;
       case "save_settings": settings = args.settings!; return null;
-      case "list_accounts": return accounts;
+      case "list_accounts": return [...accounts];
       case "list_provider_presets": return [];
       case "list_folders": return folders;
       case "list_allowed_image_senders":
       case "review_sync_ops": return [];
       case "get_cache_stats": return [0, 0];
-      case "list_threads": return !args.accountId || args.accountId === work.id ? letters.map((letter) => letter.summary) : [];
+      case "list_threads": return !args.accountId || args.accountId === work.id
+        ? letters.filter((letter) => !removed.has(letter.summary.id)).map((letter) => letter.summary) : [];
       case "get_thread_detail": return letters.find((letter) => letter.summary.id === args.threadId) ?? null;
+      case "mutate_threads":
+        mutations.push(args.req);
+        if (args.req?.action === "trash") args.req.threadIds.forEach((id) => removed.add(id));
+        return null;
+      case "webdav_status": return webdav;
+      case "preview_webdav_sync":
+        webdavCalls.push("preview");
+        if (args.request?.passphrase !== "fixture correct sync phrase") throw new Error("同步密码错误或 WebDAV 文件已损坏");
+        return importPreview;
+      case "confirm_webdav_sync":
+        webdavCalls.push("confirmed:" + args.token + ":" + (args.choices?.work ?? ""));
+        if (args.token === "setup") {
+          accounts.push({ ...personal, id: "studio", email: "studio@example.test", displayName: "工作室邮箱", needsReauth: true, lastSyncedAt: null });
+          webdav = { url: "https://dav.example.test/waft/", accountCount: 2, lastSyncedAt: Date.now(), issue: null };
+        } else if (args.token === "conflict") {
+          settings = { ...settings, accountOrganization: { ...settings.accountOrganization, work: { alias: "项目邮箱", group: "工作" } } };
+          accounts[0] = { ...accounts[0], signature: "New signature from the other device" };
+        }
+        void emit("waftmail://account-sync-changed", true);
+        return null;
+      case "cancel_webdav_preview":
+        webdavCalls.push("cancelled:" + args.token);
+        return null;
+      case "sync_webdav_accounts":
+        webdavCalls.push("sync");
+        return conflictPreview;
+      case "disconnect_webdav":
+        webdav = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
+        webdavCalls.push("disconnect");
+        return null;
+      case "webdav_credentials_status": return credentialStatus;
+      case "prepare_webdav_credentials":
+        credentialSelection = args.accountIds ?? [];
+        credentialCalls.push("backup-preview");
+        return { token: "credential-backup", recoveryKey: fixtureRecoveryKey, replacesOtherDevice: false };
+      case "confirm_webdav_credentials":
+        credentialCalls.push("backup-confirmed:" + args.token);
+        if (failCredentialBackup) {
+          failCredentialBackup = false;
+          credentialStatus = { ...credentialStatus, operation: "backup" };
+          void emit("waftmail://mail-credential-sync-changed");
+          throw new Error("无法连接 WebDAV，请检查地址和网络");
+        }
+        credentialStatus = { enabled: true, selectedIds: credentialSelection, issue: null, operation: null };
+        void emit("waftmail://mail-credential-sync-changed");
+        return null;
+      case "retry_webdav_credentials":
+        credentialCalls.push("backup-retried");
+        if (credentialKeyMissing && !args.recoveryKey) return false;
+        if (credentialKeyMissing && args.recoveryKey !== fixtureRecoveryKey) throw new Error("恢复密钥错误或邮箱凭据文件损坏");
+        credentialKeyMissing = false;
+        credentialStatus = { enabled: true, selectedIds: credentialSelection, issue: null, operation: null };
+        void emit("waftmail://mail-credential-sync-changed");
+        return true;
+      case "preview_webdav_credential_restore":
+        credentialCalls.push("restore-preview");
+        if (args.recoveryKey !== fixtureRecoveryKey) throw new Error("恢复密钥错误或邮箱凭据文件损坏");
+        return { token: "credential-restore", rows: credentialRows, updatedAt: Date.now() };
+      case "confirm_webdav_credential_restore": {
+        credentialCalls.push("restore-confirmed:" + args.token);
+        const finance = accounts.findIndex((account) => account.id === "finance");
+        accounts[finance] = { ...accounts[finance], needsReauth: false };
+        void emit("waftmail://data-changed");
+        return credentialRows.map((row, index) => ({
+          ...row, outcome: index === 0 ? "restored" : index === 1 ? "loginFailed" : row.outcome,
+        }));
+      }
+      case "disable_webdav_credentials":
+        credentialCalls.push("disabled");
+        if (failCredentialWithdrawal) {
+          failCredentialWithdrawal = false;
+          credentialStatus = { ...credentialStatus, operation: "withdraw" };
+          void emit("waftmail://mail-credential-sync-changed");
+          throw new Error("无法连接 WebDAV，请检查地址和网络");
+        }
+        credentialStatus = { enabled: false, selectedIds: [], issue: null, operation: null };
+        void emit("waftmail://mail-credential-sync-changed");
+        return true;
+      case "cancel_webdav_credential_preview": return null;
       case "get_ai_config": return { enabled: true, hasApiKey: true, providerPreset: "custom", baseUrl: "https://ai.example.test", model: "sample" };
       case "list_mail_todos":
         return (!args.accountId || args.accountId === work.id) ? todos : [];
@@ -129,6 +257,20 @@ export function mount() {
         void emit("waftmail://todos-changed");
         return null;
       case "update_account_profile": profileUpdates.push(args); return null;
+      case "edit_account_profile": {
+        const original = args.original!;
+        const updated = args.updated!;
+        const merge = <K extends keyof AccountProfileFields>(field: K, current: string) =>
+          original[field] === updated[field] ? current : updated[field];
+        const index = accounts.findIndex((a) => a.id === args.accountId);
+        const current = accounts[index];
+        const group = settings.accountOrganization?.[current.id];
+        accounts[index] = { ...current, displayName: merge("displayName", current.displayName), signature: merge("signature", current.signature) };
+        settings = { ...settings, accountOrganization: { ...settings.accountOrganization,
+          [current.id]: { alias: merge("alias", group?.alias ?? ""), group: merge("group", group?.group ?? "") },
+        } };
+        return null;
+      }
       default: return null;
     }
   }, { shouldMockEvents: true });
@@ -146,9 +288,22 @@ export function click(text: string, scope = "body") {
 }
 
 export function edit(label: string, value: string) {
-  const input = [...document.querySelectorAll("label")].find((item) => item.textContent?.trim() === label)!.querySelector("input")!;
+  const input = [...document.querySelectorAll("label")]
+    .find((item) => item.textContent?.trim() === label || item.firstElementChild?.textContent?.trim() === label)!
+    .querySelector("input")!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export function editSignature(value: string) {
+  const box = document.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")!;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export function syncSenderName(displayName: string) {
+  accounts[0] = { ...accounts[0], displayName };
+  void emit("waftmail://account-sync-changed", true);
 }
 
 function settingsControl<T extends HTMLElement>(label: string) {
@@ -179,10 +334,48 @@ export function clickTodo(title: string) {
 }
 
 export const openAccounts = () => useWaftmailStore.getState().setSettingsOpen(true, "accounts");
+export const openGeneral = () => useWaftmailStore.getState().setSettingsOpen(true, "general");
+export const selectThread = (id: string) => useWaftmailStore.getState().selectThread(id);
+export const confirmTrash = (confirmBeforeTrash: boolean) => useWaftmailStore.getState().updateSettings({ confirmBeforeTrash });
 export const darkMode = () => useWaftmailStore.getState().updateSettings({ theme: "dark" });
+export const lightMode = () => useWaftmailStore.getState().updateSettings({ theme: "light" });
+export function addCredentialMailboxes() {
+  accounts.push(
+    { ...work, id: "finance", email: "finance@example.test", displayName: "财务邮箱" },
+    { ...work, id: "other", email: "other@example.test", displayName: "备用邮箱" },
+  );
+  void emit("waftmail://account-sync-changed", true);
+}
+export function useCredentialDevice(device: "source" | "destination") {
+  const source = device === "source";
+  credentialStatus = { enabled: source, selectedIds: source ? credentialSelection : [], issue: null, operation: null };
+  for (const id of ["work", "finance"]) {
+    const index = accounts.findIndex((account) => account.id === id);
+    accounts[index] = { ...accounts[index], needsReauth: !source };
+  }
+  void emit("waftmail://mail-credential-sync-changed");
+  void emit("waftmail://account-sync-changed", true);
+}
+export function interruptNextCredentialBackup() { failCredentialBackup = true; }
+export function interruptNextCredentialWithdrawal() { failCredentialWithdrawal = true; }
+export function loseCredentialKey() { credentialKeyMissing = true; }
 export const clearToasts = () => toast.dismiss();
+export function legacyMoveOptions(verified: boolean) {
+  const first = { ...folders[1], name: "Projects", remoteName: "INBOX.Work.Projects", imapPath: undefined };
+  const second = { ...first, id: "legacy-second", accountId: personal.id, remoteName: "INBOX.Personal.Projects" };
+  return moveOptions(
+    [letters[1].summary, { ...letters[2].summary, accountId: personal.id }],
+    verified ? [
+      { ...first, pathSegments: ["INBOX", "Work", "Projects"] },
+      { ...second, pathSegments: ["INBOX", "Work", "Projects"] },
+    ] : [first, second],
+  ).filter((option) => option.destination.kind === "folder").map((option) => option.destination);
+}
 export const state = () => ({
-  requests, profileUpdates, settings,
+  requests, profileUpdates, settings, mutations, webdavCalls, externalUrls, credentialCalls, credentialStatus,
+  workSignature: accounts[0].signature,
+  workSender: accounts[0].displayName,
+  visibleSender: useWaftmailStore.getState().accounts.find((a) => a.id === work.id)?.displayName,
   selected: useWaftmailStore.getState().selectedThreadId,
   todo: useWaftmailStore.getState().todoSelection,
 });

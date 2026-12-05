@@ -9,6 +9,7 @@ import { inspectReplyBadge, inspectWideMail, wideMailIsReadable } from "./deskto
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
 import { checkInstalledTextSelection } from "./desktop-text-selection-fixture.mjs";
+import { checkInstalledAccountSync } from "./desktop-account-sync-fixture.mjs";
 
 const [binary, directory] = process.argv.slice(2);
 assert.ok(binary && directory && process.env.XDG_DATA_HOME, "Provide a binary, screenshot directory and isolated profile.");
@@ -171,6 +172,11 @@ try {
       reload: () => command("POST", "/refresh", {}),
       capture: (stage) => capture(prefix + "-" + stage + ".png"),
     });
+    if (width === 1280 && theme === "light") {
+      await checkInstalledAccountSync({
+        evaluate, waitFor, language, capture: (stage) => capture(prefix + "-" + stage + ".png"),
+      });
+    }
     if (width === 740 && language === "zh-CN") {
       await checkInstalledContacts({
         evaluate, waitFor, capture: (stage) => capture(prefix + "-" + stage + ".png"),

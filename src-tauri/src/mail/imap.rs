@@ -306,9 +306,10 @@ where
     let mut listed = Vec::with_capacity(remote_folders.len());
     for (idx, folder) in remote_folders.iter().enumerate() {
         let display = folder.display_name();
+        let path = mailbox_display_path(&folder.decoded_name, folder.delimiter.as_deref());
         let id = db.upsert_catalog_folder(
             account_id, &display, &folder.remote_name, folder.role, None, (idx as i64) + 1,
-            Some(folder.is_system()),
+            Some(folder.is_system()), (folder.role == "label").then_some(path.as_slice()),
         )?;
         listed.push((folder, id, display));
     }
@@ -1138,6 +1139,13 @@ impl RemoteFolder {
     }
 }
 
+fn mailbox_display_path(decoded: &str, delimiter: Option<&str>) -> Vec<String> {
+    match delimiter.filter(|separator| !separator.is_empty()) {
+        Some(separator) => decoded.split(separator).map(str::to_owned).collect(),
+        None => vec![decoded.to_owned()],
+    }
+}
+
 async fn list_remote_folders(session: &mut ImapSession) -> Result<Vec<RemoteFolder>, String> {
     // Session::list drops the tagged status, so a partial LIST ending in NO could look
     // complete. Reconcile the sidebar only after this LIST's tagged OK.
@@ -1291,7 +1299,8 @@ pub(crate) async fn edit_folder(
         }
         let new = format!("{new_path}{suffix}");
         let display = if suffix.is_empty() { name.to_owned() } else { item.display_name() };
-        renames.push((item.remote_name.clone(), new, display));
+        let path = mailbox_display_path(&decode_mutf7(&new), delimiter);
+        renames.push((item.remote_name.clone(), new, display, path));
     }
     session.rename(remote, &new_path).await.map_err(|e| e.to_string())?;
     db.rename_imap_folders(account_id, &renames)
@@ -1615,13 +1624,14 @@ mod tests {
                     "* LIST () \"/\" {3}\r\nA\\\\\r\n",
                     "* LIST () \"/\" \"&mHl27g-\\\\\"\r\n",
                     "* LIST () \"\\\"\" \"Team\\\"Leaf\"\r\n",
+                    "* LIST () \".\" \"INBOX.Projects.Operations\"\r\n",
                 ).into(), "OK"),
                 r#"EXAMINE "Team\\A\"B""# => (
                     "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] epoch\r\n* OK [UIDNEXT 2] next\r\n* OK [HIGHESTMODSEQ 5] modseq\r\n".into(),
                     "OK",
                 ),
                 r#"EXAMINE "INBOX""# | r#"EXAMINE "A\\""# | r#"EXAMINE "A\\\\""# |
-                r#"EXAMINE "&mHl27g-\\""# | r#"EXAMINE "Team\"Leaf""# => (
+                r#"EXAMINE "&mHl27g-\\""# | r#"EXAMINE "Team\"Leaf""# | r#"EXAMINE "INBOX.Projects.Operations""# => (
                     "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n".into(), "OK",
                 ),
                 "UID FETCH 1:* (UID FLAGS)" => ("* 1 FETCH (UID 1 FLAGS ())\r\n".into(), "OK"),
@@ -1655,6 +1665,9 @@ mod tests {
             assert!(folders.iter().any(|f| f.remote_name == remote && f.name == display), "missing {remote:?}");
         }
         let corrected = folders.iter().find(|f| f.remote_name == r#"Team\A"B"#).unwrap();
+        assert_eq!(corrected.path_segments.as_deref(), Some(&["Team".to_owned(), "A\"B".to_owned()][..]));
+        let dotted = folders.iter().find(|f| f.remote_name == "INBOX.Projects.Operations").unwrap();
+        assert_eq!(dotted.path_segments.as_ref().unwrap(), &["INBOX", "Projects", "Operations"]);
         assert_ne!(corrected.id, old_id);
         assert_eq!(db.imap_flags(&corrected.id, 21).unwrap().len(), 1);
         assert_eq!(db.get_folder_sync_info(&account, old_name).unwrap(), (9, 2));
@@ -1697,6 +1710,10 @@ mod tests {
         edit_folder(&mut session, &db, &a.id, "Team.Old", Some(leaf), true).await.unwrap();
         assert_eq!(db.remote_folder(&a.id, &id).unwrap().as_deref(), Some(wire));
         assert_eq!(db.remote_folder(&a.id, &child).unwrap().unwrap(), format!("{wire}.Child"));
+        let folders = db.list_folders(Some(&a.id)).unwrap();
+        let path = |id: &str| folders.iter().find(|folder| folder.id == id).unwrap().path_segments.as_ref().unwrap();
+        assert_eq!(path(&id), &["Team", leaf]);
+        assert_eq!(path(&child), &["Team", leaf, "Child"]);
         edit_folder(&mut session, &db, &a.id, wire, None, true).await.unwrap();
         assert!(db.remote_folder(&a.id, &id).unwrap().is_none());
         assert!(db.remote_folder(&a.id, &child).unwrap().is_some());

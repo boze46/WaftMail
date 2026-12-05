@@ -24,6 +24,7 @@ import {
   MIN_LIST_WIDTH,
   NARROW_BREAKPOINT,
   getLastRefreshStartedAt,
+  refreshSyncedAccountSettings,
   useWaftmailStore,
   type SettingsTab,
 } from "@/store/useWaftmailStore";
@@ -109,6 +110,11 @@ export function App() {
       if (stopped) fn();
       else unlistenSync = fn;
     });
+    const accountSyncChanged = api.onAccountSyncChanged((accountsChanged) => {
+      if (accountsChanged && !stopped) {
+        void Promise.all([refreshSyncedAccountSettings(), refreshAll()]).catch(() => {});
+      }
+    });
 
     // Keep changes that arrive during a refresh for the next batch.
     let refreshTimer: number | undefined;
@@ -158,6 +164,7 @@ export function App() {
       void delivery.then((off) => off());
       void composeFinished.then((off) => off());
       void settingsRequested.then((off) => off());
+      void accountSyncChanged.then((off) => off()).catch(() => {});
       window.removeEventListener("resize", onResize);
       window.cancelAnimationFrame(resizeFrame);
       window.clearTimeout(refreshTimer);

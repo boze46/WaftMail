@@ -4,6 +4,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { UiLanguage } from "@/i18n/languages";
 import type {
   Account,
+  AccountOrganization,
   AiConfig,
   DecisionConfig,
   MessageTriage,
@@ -47,6 +48,14 @@ import type {
   TranslationConfig,
   TranslationTestResult,
   UnsubscribeOutcome,
+  WebDavChoice,
+  WebDavCredentialBackup,
+  WebDavCredentialRestore,
+  WebDavCredentialRow,
+  WebDavCredentialStatus,
+  WebDavPreview,
+  WebDavSetup,
+  WebDavStatus,
 } from "@/types/mail";
 
 export interface StartupIssue {
@@ -64,6 +73,13 @@ export interface AgentAccess {
 export interface AgentAccessStatus extends AgentAccess {
   listening: boolean;
   command: string;
+}
+
+export interface AccountProfileFields {
+  displayName: string;
+  signature: string;
+  alias: string;
+  group: string;
 }
 
 export const api = {
@@ -100,18 +116,8 @@ export const api = {
   ) =>
     invoke<Account>("start_oauth_account", { provider, color, reauthorizeId }),
   listAccounts: () => invoke<Account[]>("list_accounts"),
-  updateAccountProfile: (
-    accountId: string,
-    displayName: string,
-    color: string,
-    signature: string
-  ) =>
-    invoke<void>("update_account_profile", {
-      accountId,
-      displayName,
-      color,
-      signature,
-    }),
+  editAccountProfile: (accountId: string, original: AccountProfileFields, updated: AccountProfileFields) =>
+    invoke<void>("edit_account_profile", { accountId, original, updated }),
   updateAccountPassword: (accountId: string, password: string) =>
     invoke<Account>("update_account_password", { accountId, password }),
   reviewSyncOps: () =>
@@ -235,8 +241,30 @@ export const api = {
   listAllowedImageSenders: () =>
     invoke<string[]>("list_allowed_image_senders"),
   getSettings: () => invoke<AppSettings>("get_settings"),
-  saveSettings: (settings: AppSettings) =>
-    invoke<void>("save_settings", { settings }),
+  saveSettings: (settings: AppSettings, accountOrganizationPatch: Record<string, AccountOrganization | null> = {}) =>
+    invoke<AppSettings>("save_settings", { settings, accountOrganizationPatch }),
+  webdavStatus: () => invoke<WebDavStatus>("webdav_status"),
+  previewWebdavSync: (request: WebDavSetup) =>
+    invoke<WebDavPreview>("preview_webdav_sync", { request }),
+  confirmWebdavSync: (token: string, choices: Record<string, WebDavChoice>) =>
+    invoke<void>("confirm_webdav_sync", { token, choices }),
+  cancelWebdavPreview: (token: string) =>
+    invoke<void>("cancel_webdav_preview", { token }),
+  syncWebdavAccounts: () => invoke<WebDavPreview | null>("sync_webdav_accounts"),
+  disconnectWebdav: () => invoke<void>("disconnect_webdav"),
+  webdavCredentialsStatus: () => invoke<WebDavCredentialStatus>("webdav_credentials_status"),
+  prepareWebdavCredentials: (accountIds: string[], recoveryKey: string | null) =>
+    invoke<WebDavCredentialBackup>("prepare_webdav_credentials", { accountIds, recoveryKey }),
+  confirmWebdavCredentials: (token: string) => invoke<void>("confirm_webdav_credentials", { token }),
+  retryWebdavCredentials: (recoveryKey: string | null) =>
+    invoke<boolean>("retry_webdav_credentials", { recoveryKey }),
+  previewWebdavCredentialRestore: (recoveryKey: string) =>
+    invoke<WebDavCredentialRestore>("preview_webdav_credential_restore", { recoveryKey }),
+  confirmWebdavCredentialRestore: (token: string) =>
+    invoke<WebDavCredentialRow[]>("confirm_webdav_credential_restore", { token }),
+  cancelWebdavCredentialPreview: (token: string) => invoke<void>("cancel_webdav_credential_preview", { token }),
+  disableWebdavCredentials: (recoveryKey: string | null) =>
+    invoke<boolean>("disable_webdav_credentials", { recoveryKey }),
   getCacheStats: () => invoke<[number, number]>("get_cache_stats"),
   getCachedSecurityAnalysis: (messageId: string) =>
     invoke<SecurityAnalysis | null>("get_cached_security_analysis", {
@@ -337,4 +365,8 @@ export const api = {
     listen<SyncStatusPayload>("waftmail://sync-status", (e) => cb(e.payload)),
   onDataChanged: (cb: (change: SyncDataChange | null) => void): Promise<UnlistenFn> =>
     listen<SyncDataChange | null>("waftmail://data-changed", (e) => cb(e.payload)),
+  onAccountSyncChanged: (cb: (accountsChanged: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("waftmail://account-sync-changed", (e) => cb(e.payload)),
+  onMailCredentialSyncChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("waftmail://mail-credential-sync-changed", cb),
 };

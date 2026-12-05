@@ -1,4 +1,5 @@
 pub mod schema;
+mod account_sync;
 mod contacts;
 pub(crate) use contacts::ContactImportSummary;
 mod folders;
@@ -420,6 +421,10 @@ impl Database {
 
     pub fn insert_account(&self, account: &Account) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::insert_account_in(&conn, account)
+    }
+
+    fn insert_account_in(conn: &Connection, account: &Account) -> Result<(), String> {
         let cfg_json = serde_json::to_string(&account.server_config).map_err(|e| e.to_string())?;
         conn.execute(
             r#"
@@ -455,6 +460,14 @@ impl Database {
     }
 
     pub fn ensure_default_folders(&self, account_id: &str) -> Result<Vec<Folder>, String> {
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            Self::ensure_default_folders_in(&conn, account_id)?;
+        }
+        self.list_folders(Some(account_id))
+    }
+
+    fn ensure_default_folders_in(conn: &Connection, account_id: &str) -> Result<(), String> {
         let defaults = [
             ("inbox", "收件箱", "INBOX", "inbox", 1, 1),
             ("starred", "星标邮件", "STARRED", "starred", 1, 2),
@@ -465,22 +478,19 @@ impl Database {
             ("spam", "垃圾邮件", "SPAM", "spam", 0, 7),
             ("trash", "废纸篓", "TRASH", "trash", 0, 8),
         ];
-        {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            for (suffix, name, remote, role, pinned, order) in defaults {
-                let fid = format!("{account_id}:{suffix}");
-                conn.execute(
-                    r#"
-                    INSERT OR IGNORE INTO folders (
-                        id, account_id, name, remote_name, role, is_pinned, sort_order, is_system
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
-                    "#,
-                    params![fid, account_id, name, remote, role, pinned, order],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+        for (suffix, name, remote, role, pinned, order) in defaults {
+            let fid = format!("{account_id}:{suffix}");
+            conn.execute(
+                r#"
+                INSERT OR IGNORE INTO folders (
+                    id, account_id, name, remote_name, role, is_pinned, sort_order, is_system
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+                "#,
+                params![fid, account_id, name, remote, role, pinned, order],
+            )
+            .map_err(|e| e.to_string())?;
         }
-        self.list_folders(Some(account_id))
+        Ok(())
     }
 
     pub fn upsert_folder(
@@ -492,7 +502,7 @@ impl Database {
         color: Option<&str>,
         sort_order: i64,
     ) -> Result<String, String> {
-        self.upsert_catalog_folder(account_id, name, remote_name, role, color, sort_order, Some(role != "label"))
+        self.upsert_catalog_folder(account_id, name, remote_name, role, color, sort_order, Some(role != "label"), None)
     }
 
     pub(crate) fn upsert_catalog_folder(
@@ -504,7 +514,9 @@ impl Database {
         color: Option<&str>,
         sort_order: i64,
         is_system: Option<bool>,
+        display_path: Option<&[String]>,
     ) -> Result<String, String> {
+        let path = display_path.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let existing: Option<String> = conn
             .query_row(
@@ -518,10 +530,10 @@ impl Database {
         if let Some(id) = existing {
             let updated = conn.execute(
                 "UPDATE folders SET name=?1, role=?2, color=COALESCE(?3,color), is_system=COALESCE(?5,is_system),
-                 is_hidden=CASE WHEN ?5=0 THEN 0 ELSE is_hidden END, is_present=1 WHERE id=?4
+                 is_hidden=CASE WHEN ?5=0 THEN 0 ELSE is_hidden END, is_present=1, display_path_json=?6 WHERE id=?4
                  AND (name IS NOT ?1 OR role IS NOT ?2 OR (?3 IS NOT NULL AND color IS NOT ?3)
-                   OR (?5 IS NOT NULL AND is_system IS NOT ?5) OR is_present=0)",
-                params![name, role, color, id, is_system],
+                   OR (?5 IS NOT NULL AND is_system IS NOT ?5) OR is_present=0 OR display_path_json IS NOT ?6)",
+                params![name, role, color, id, is_system, path],
             )
             .map_err(|e| e.to_string())?;
             if updated > 0 {
@@ -541,10 +553,10 @@ impl Database {
         };
         conn.execute(
             r#"
-            INSERT INTO folders (id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9,0))
+            INSERT INTO folders (id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, display_path_json)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9,0), ?10)
             "#,
-            params![id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system],
+            params![id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, path],
         )
         .map_err(|e| e.to_string())?;
         self.record_sync_change(|changes| changes.folders_changed = true);
@@ -633,7 +645,11 @@ impl Database {
     /// a single account; they no longer pay for the unread counts of all the others.
     fn read_accounts(&self, only: Option<&str>) -> Result<Vec<Account>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare(ACCOUNTS).map_err(|e| e.to_string())?;
+        Self::read_accounts_in(&conn, ACCOUNTS, only)
+    }
+
+    fn read_accounts_in(conn: &Connection, sql: &str, only: Option<&str>) -> Result<Vec<Account>, String> {
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([only], |row| {
                 let prov_str: String = row.get(3)?;
@@ -921,10 +937,10 @@ impl Database {
     pub fn list_folders(&self, account_id: Option<&str>) -> Result<Vec<Folder>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let sql = if account_id.is_some() {
-            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, is_hidden
+            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, is_hidden, display_path_json
              FROM folders WHERE account_id = ?1 AND is_present=1 ORDER BY sort_order ASC, name ASC"
         } else {
-            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, is_hidden
+            "SELECT id, account_id, name, remote_name, role, color, is_pinned, sort_order, is_system, is_hidden, display_path_json
              FROM folders WHERE is_present=1 ORDER BY sort_order ASC, name ASC"
         };
 
@@ -940,6 +956,7 @@ impl Database {
                 name: row.get(2)?,
                 remote_name,
                 imap_path,
+                path_segments: row.get::<_, Option<String>>(10)?.and_then(|value| serde_json::from_str(&value).ok()),
                 role: row.get(4)?,
                 color: row.get(5)?,
                 unread_count: 0,
@@ -2892,6 +2909,10 @@ impl Database {
 
     pub fn get_settings(&self) -> Result<AppSettings, String> {
         let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        Self::get_settings_in(&conn)
+    }
+
+    fn get_settings_in(conn: &Connection) -> Result<AppSettings, String> {
         let json: Option<String> = conn
             .query_row(
                 "SELECT value_json FROM kv_settings WHERE key = 'app_settings'",
@@ -2917,6 +2938,10 @@ impl Database {
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::save_settings_in(&conn, settings)
+    }
+
+    fn save_settings_in(conn: &Connection, settings: &AppSettings) -> Result<(), String> {
         let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO kv_settings (key, value_json) VALUES ('app_settings', ?1)

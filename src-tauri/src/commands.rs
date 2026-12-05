@@ -57,7 +57,7 @@ pub async fn test_imap_connection(
     check_password_connection(&server_config, email, password.trim()).await
 }
 
-async fn check_password_connection(
+pub(crate) async fn check_password_connection(
     server_config: &ServerConfig,
     email: &str,
     password: &str,
@@ -215,6 +215,17 @@ pub fn update_account_profile(
         .update_account_profile(&account_id, &display_name, &color, &signature)
 }
 
+#[tauri::command(async)]
+pub(crate) fn edit_account_profile(
+    state: State<'_, AppState>,
+    account_id: String,
+    original: crate::models::AccountProfileFields,
+    updated: crate::models::AccountProfileFields,
+) -> Result<(), String> {
+    let _activity = crate::desktop_update::begin_activity()?;
+    state.db.edit_account_profile(&account_id, original, updated)
+}
+
 /// Saves a new password or authorization code for an account whose server refused the old
 /// one. The new one is tried against the server first; nothing is stored if it fails.
 #[tauri::command]
@@ -229,6 +240,13 @@ pub async fn update_account_password(
     let check = check_password_connection(&account.server_config, &account.email, &password).await;
     if !check.ok {
         return Err(check.message);
+    }
+    let _auth = sync::auth_lock(&account_id).await;
+    let current = state.db.get_account(&account_id)?.ok_or("账号不存在")?;
+    if current.email != account.email || current.provider != account.provider
+        || current.auth_method != account.auth_method || current.server_config != account.server_config
+    {
+        return Err(crate::account_sync::LOCAL_CHANGED.into());
     }
     let account = store_account_password(&state.db, &account_id, password, save_secret)?;
     let _ = app.emit("waftmail://data-changed", ());
@@ -271,16 +289,18 @@ pub(crate) fn store_account_password(
 ) -> Result<Account, String> {
     // Never leave a credential behind for an account removed while the server was checked.
     db.get_account(account_id)?.ok_or("账号不存在")?;
-    save(
-        account_id,
-        &AccountSecret {
-            password: Some(password),
-            access_token: None,
-            refresh_token: None,
-            expires_at: None,
-            client_id: None,
-        },
-    )?;
+    let mut secret = AccountSecret {
+        password: Some(password),
+        access_token: None,
+        refresh_token: None,
+        expires_at: None,
+        client_id: None,
+    };
+    let saved = save(account_id, &secret);
+    if let Some(password) = secret.password.as_mut() {
+        zeroize::Zeroize::zeroize(password);
+    }
+    saved?;
     sync::imap_password_accepted(db, account_id)?;
     db.get_account(account_id)?.ok_or_else(|| "账号不存在".into())
 }
@@ -406,6 +426,7 @@ pub async fn remove_account(
 ) -> Result<(), String> {
     let _activity = crate::desktop_update::begin_activity()?;
     let _lock = sync::account_lock(&account_id).await;
+    let _auth = sync::auth_lock(&account_id).await;
     let dir = app
         .path()
         .app_data_dir()
@@ -939,9 +960,16 @@ pub fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
-) -> Result<(), String> {
+    account_organization_patch: Option<std::collections::BTreeMap<String, Option<crate::models::AccountOrganization>>>,
+) -> Result<AppSettings, String> {
     let previous = state.db.get_settings().ok();
-    state.db.save_settings(&settings)?;
+    let settings = match account_organization_patch {
+        Some(patch) => state.db.save_settings_with_organization_patch(settings, patch)?,
+        None => {
+            state.db.save_settings(&settings)?;
+            settings
+        }
+    };
     if previous.is_none_or(|saved| {
         saved.auto_extract_todos != settings.auto_extract_todos
             || saved.todo_scan_hours != settings.todo_scan_hours
@@ -950,7 +978,7 @@ pub fn save_settings(
     }
     crate::apply_window_theme(&app, &settings.theme);
     crate::tray::relabel(&app, &settings.language);
-    Ok(())
+    Ok(settings)
 }
 
 #[tauri::command(async)]

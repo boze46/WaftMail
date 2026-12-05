@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 mod windows_store;
 #[cfg(windows)]
 pub use windows_store::{delete_secret, load_secret, save_secret};
+#[cfg(windows)]
+pub(crate) use windows_store::account_has_secret;
 
 const SERVICE_NAME: &str = "app.waftmail.desktop";
 pub fn ai_endpoint(base: &str) -> Result<url::Url, String> {
@@ -48,6 +50,28 @@ fn ai_entry(provider: &str, base: &str) -> Result<Entry, String> {
     Entry::new(SERVICE_NAME, &id).map_err(|e| e.to_string())
 }
 
+const WEBDAV_VAULT_ERROR: &str = "无法访问系统凭据存储，请解锁后重试";
+
+fn webdav_entry(id: &str) -> Result<Entry, String> {
+    Entry::new(SERVICE_NAME, &format!("webdav:{id}")).map_err(|_| WEBDAV_VAULT_ERROR.into())
+}
+
+pub(crate) fn save_webdav_secret(id: &str, value: &[u8]) -> Result<(), String> {
+    webdav_entry(id)?.set_secret(value).map_err(|_| WEBDAV_VAULT_ERROR.into())
+}
+
+pub(crate) fn load_webdav_secret(id: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    webdav_entry(id)?.get_secret().map(zeroize::Zeroizing::new)
+        .map_err(|_| WEBDAV_VAULT_ERROR.into())
+}
+
+pub(crate) fn delete_webdav_secret(id: &str) -> Result<(), String> {
+    match webdav_entry(id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(WEBDAV_VAULT_ERROR.into()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSecret {
@@ -59,10 +83,23 @@ pub struct AccountSecret {
 }
 
 #[cfg(not(windows))]
+pub(crate) fn account_has_secret(account_id: &str) -> Result<bool, String> {
+    let entry = Entry::new(SERVICE_NAME, account_id).map_err(|_| WEBDAV_VAULT_ERROR)?;
+    match entry.get_secret() {
+        Ok(raw) => {
+            let _raw = zeroize::Zeroizing::new(raw);
+            Ok(true)
+        }
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(_) => Err(WEBDAV_VAULT_ERROR.into()),
+    }
+}
+
+#[cfg(not(windows))]
 pub fn save_secret(account_id: &str, secret: &AccountSecret) -> Result<(), String> {
     let entry = Entry::new(SERVICE_NAME, account_id)
         .map_err(|e| format!("Keychain init failed: {e}"))?;
-    let json = serde_json::to_string(secret).map_err(|e| e.to_string())?;
+    let json = zeroize::Zeroizing::new(serde_json::to_string(secret).map_err(|e| e.to_string())?);
     entry
         .set_password(&json)
         .map_err(|e| format!("Failed to store credential in Keychain: {e}"))
@@ -75,6 +112,7 @@ pub fn load_secret(account_id: &str) -> Result<AccountSecret, String> {
     let json = entry
         .get_password()
         .map_err(|e| format!("Credential not found in Keychain: {e}"))?;
+    let json = zeroize::Zeroizing::new(json);
     serde_json::from_str(&json).map_err(|e| format!("Corrupted credential payload: {e}"))
 }
 

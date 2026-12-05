@@ -1,4 +1,5 @@
 import { uiText, useUiLanguage } from "@/i18n";
+import { folderPath } from "@/lib/mailboxOrganization";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Command } from "cmdk";
@@ -481,7 +482,7 @@ export function CommandPalette() {
         list.push({
           id: `move-${folder.id}`,
           group: "actions",
-          label: folder.name,
+          label: folderPath(folder),
           terms: [folder.remoteName],
           icon: FolderInput,
           run: move(() => mutateThreads(targetIds, "move", { targetFolderId: folder.id })),

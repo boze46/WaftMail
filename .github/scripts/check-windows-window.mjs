@@ -5,6 +5,7 @@ import { inspectReplyBadge, inspectWideMail, wideMailIsReadable } from "./deskto
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
 import { checkInstalledTextSelection } from "./desktop-text-selection-fixture.mjs";
+import { checkInstalledAccountSync } from "./desktop-account-sync-fixture.mjs";
 
 const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
 const width = Number(widthArg);
@@ -323,6 +324,11 @@ try {
       evaluate, waitFor, database, reload: () => send("Page.reload"),
       capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
     });
+    if (width === 1280 && language === "zh-CN") {
+      await checkInstalledAccountSync({
+        evaluate, waitFor, language, capture: (stage) => capture(screenshot.replace(/\.png$/, "-" + stage + ".png")),
+      });
+    }
   }
   if (width === 740 && language === "zh-CN") {
     await checkInstalledContacts({ evaluate, waitFor,
