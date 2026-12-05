@@ -367,7 +367,7 @@ where
     Ok(total)
 }
 
-type FlagState = (bool, bool, bool);
+type FlagState = (bool, bool, bool, bool);
 
 struct FlagRow {
     uid: u32,
@@ -420,7 +420,7 @@ async fn fetch_flag_rows(session: &mut ImapSession, query: &str) -> Result<Optio
                         AttributeValue::Uid(value) => uid = Some(*value),
                         AttributeValue::Flags(value) => {
                             let has = |flag| value.iter().any(|it| Flag::from(it.as_ref()) == flag);
-                            status = Some((!has(Flag::Seen), has(Flag::Flagged), has(Flag::Draft)));
+                            status = Some((!has(Flag::Seen), has(Flag::Flagged), has(Flag::Draft), has(Flag::Answered)));
                         }
                         AttributeValue::GmailMsgId(value) => gmail_id = Some(*value),
                         AttributeValue::InternalDate(value) => {
@@ -647,14 +647,14 @@ async fn fetch_and_store_sequence(
     let mut missing = Vec::new();
     for &uid in batch {
         let cached = match gmail_ids.get(&uid) {
-            Some((key, (_, _, false))) => db.cached_gmail_input(account_id, key)?,
+            Some((key, (_, _, false, _))) => db.cached_gmail_input(account_id, key)?,
             _ => None,
         };
         let Some(mut input) = cached else {
             missing.push(uid);
             continue;
         };
-        let (_, (unread, starred, draft)) = &gmail_ids[&uid];
+        let (_, status) = &gmail_ids[&uid];
         let id = format!("{folder_id}:imap:{uid_validity}:{uid}");
         for att in &mut input.attachments {
             let index = att.id.rsplit(':').next().unwrap_or_default();
@@ -665,7 +665,7 @@ async fn fetch_and_store_sequence(
         input.folder_id = folder_id.to_owned();
         input.remote_uid = Some(i64::from(uid));
         input.uid_validity = Some(uid_validity);
-        apply_imap_location_flags(&mut input, role, (*unread, *starred, *draft));
+        apply_imap_location_flags(&mut input, role, *status);
         note_account_name(&input, role, account_email, sent_name, fallback_name);
         db.upsert_message(input)?;
     }
@@ -699,7 +699,8 @@ async fn fetch_and_store_sequence(
         let flags: Vec<Flag<'_>> = fetch.flags().collect();
         let is_seen = flags.iter().any(|f| matches!(f, Flag::Seen));
         let is_flagged = flags.iter().any(|f| matches!(f, Flag::Flagged));
-        let is_draft_flag = flags.iter().any(|f| matches!(f, Flag::Draft));
+        let is_draft_flag = flags.contains(&Flag::Draft);
+        let is_answered = flags.contains(&Flag::Answered);
 
         {
             let Some(parsed) = parser.parse(raw_bytes) else { continue };
@@ -721,7 +722,7 @@ async fn fetch_and_store_sequence(
             input.uid_validity = Some(uid_validity);
             input.provider_msg_id = Some(gmail_ids.get(&uid).map(|(key, _)| key.clone())
                 .unwrap_or_else(|| format!("{folder_id}:{uid_validity}:{uid}")));
-            apply_imap_location_flags(&mut input, role, (!is_seen, is_flagged, is_draft_flag));
+            apply_imap_location_flags(&mut input, role, (!is_seen, is_flagged, is_draft_flag, is_answered));
             db.upsert_received_message(input, received_at)?;
             stored.insert(uid);
         }
@@ -737,6 +738,7 @@ async fn fetch_and_store_sequence(
 fn apply_imap_location_flags(input: &mut crate::db::UpsertMessageInput, role: &str, status: FlagState) {
     input.is_unread = status.0;
     input.is_starred = status.1;
+    input.is_answered = status.3;
     input.is_draft = status.2 || role == "drafts";
     input.is_sent = role == "sent";
     input.is_trash = role == "trash";
@@ -870,6 +872,44 @@ pub(crate) struct ImapMoveContext {
     selected: Option<(String, Option<i64>)>,
 }
 
+/// Save a copy of a confirmed SMTP delivery in the account's server Sent folder.
+pub(crate) async fn save_sent_copy(
+    session: &mut ImapSession,
+    db: &Database,
+    account_id: &str,
+    id: &str,
+    moves: &mut ImapMoveContext,
+) -> Result<(), String> {
+    let Some(copy) = db.sent_copy(account_id, id)? else {
+        return Ok(());
+    };
+    let token = crate::db::sent_copy_uuid(&copy.rfc_message_id).ok_or("发件副本的邮件 ID 无效")?;
+    if moves.folders.is_none() {
+        moves.folders = Some(list_remote_folders(session).await?);
+    }
+    let mut sent = moves.folders.iter().flatten().filter(|folder| folder.role == "sent");
+    let unclear = "无法确认唯一的服务器「已发送」文件夹";
+    let folder = sent.next().ok_or(unclear)?;
+    if sent.next().is_some() {
+        return Err(unclear.into());
+    }
+    // A previous APPEND may have succeeded even if the server's confirmation got lost.
+    // Check inside Sent before every attempt, including when the server files SMTP mail.
+    moves.selected = None;
+    session.examine(&folder.remote_name).await.map_err(|err| err.to_string())?;
+    let query = format!(r#"HEADER Message-ID "<{token}@waftmail.local>""#);
+    let matches = checked_uid_search(session, &query).await?
+        .ok_or("无法核对服务器上的发件副本")?;
+    if matches.is_empty() {
+        let request = super::files::hydrated(&copy.request)?;
+        let mut message = super::smtp::build_mime(&copy.sender.name, &copy.sender.email, &request, true)?;
+        super::smtp::identify_message(&mut message, &copy.rfc_message_id, copy.date);
+        session.append(&folder.remote_name, Some(r"(\Seen)"), None, message.formatted())
+            .await.map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// Applies one queued change on a logged-in session. Discard the session after an error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_imap_action(
@@ -892,6 +932,7 @@ pub(crate) async fn apply_imap_action(
         "unread" => Some(r"-FLAGS.SILENT (\Seen)"),
         "star" => Some(r"+FLAGS.SILENT (\Flagged)"),
         "unstar" => Some(r"-FLAGS.SILENT (\Flagged)"),
+        "answered" => Some(r"+FLAGS.SILENT (\Answered)"),
         _ => None,
     };
     let destination = match action {
@@ -1146,7 +1187,14 @@ async fn list_remote_folders(session: &mut ImapSession) -> Result<Vec<RemoteFold
         });
         let decoded_name = decode_mutf7(&remote_name);
         let explicit = server_folder_role(&decoded_name, attrs);
-        let role = explicit.unwrap_or_else(|| infer_folder_role(&decoded_name, attrs));
+        let role = explicit.unwrap_or_else(|| {
+            // Dovecot can expose cPanel's Sent mailbox inside the INBOX namespace.
+            let inbox_sent = delimiter.as_deref()
+                .and_then(|sep| decoded_name.split_once(sep))
+                .is_some_and(|(parent, leaf)| parent.eq_ignore_ascii_case("INBOX")
+                    && infer_folder_role(leaf, &[]) == "sent");
+            if inbox_sent { "sent" } else { infer_folder_role(&decoded_name, attrs) }
+        });
         folders.push(RemoteFolder {
             remote_name,
             special_use: is_imap_special_use(&decoded_name, attrs),
@@ -1906,7 +1954,7 @@ mod tests {
                             changes.fetch_add(1, Ordering::SeqCst);
                             if round == 2 {
                                 assert!(command.ends_with("(CHANGEDSINCE 5)"), "{command}");
-                                response += "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n* 2 FETCH (UID 3 FLAGS ())\r\n";
+                                response += "* 1 FETCH (UID 1 FLAGS (\\Seen \\Answered))\r\n* 2 FETCH (UID 3 FLAGS ())\r\n";
                             } else {
                                 tx.write_all(format!("{tag} BAD extension refused\r\n").as_bytes()).await.unwrap();
                                 continue;
@@ -1918,7 +1966,7 @@ mod tests {
                                 continue;
                             }
                             response += if round == 3 {
-                                "* 1 FETCH (UID 1 FLAGS (\\Seen \\Flagged))\r\n* 2 FETCH (UID 3 FLAGS ())\r\n"
+                                "* 1 FETCH (UID 1 FLAGS (\\Seen \\Flagged \\Answered))\r\n* 2 FETCH (UID 3 FLAGS ())\r\n"
                             } else {
                                 "* 1 FETCH (UID 1 FLAGS ())\r\n* 2 FETCH (UID 2 FLAGS ())\r\n"
                             };
@@ -1955,6 +2003,8 @@ mod tests {
         let flags = db.imap_flags(&inbox.id, 7).unwrap();
         assert!(!flags[&1].0, "message 1 was read on the server");
         assert!(flags[&1].1, "the completed fallback set the star");
+        let answered = db.get_message_for_security(&format!("{}:imap:7:1", inbox.id)).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(answered).unwrap()["isAnswered"], true);
         assert!(!flags.contains_key(&2) && flags.contains_key(&3));
         assert!(flags[&3].0, "the new message is unread");
     }

@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
+import { inspectReplyBadge, inspectWideMail, wideMailIsReadable } from "./desktop-reader-fixture.mjs";
 import { checkInstalledLabels } from "./desktop-label-fixture.mjs";
 import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
 import { checkInstalledTextSelection } from "./desktop-text-selection-fixture.mjs";
@@ -162,6 +162,7 @@ try {
     }
     if (wide) {
       await waitFor(() => evaluate(inspectWideMail), wideMailIsReadable, "Read the last column and dark text of a wide message");
+      await waitFor(() => evaluate(inspectReplyBadge), Boolean, "Show the reply indicator in the installed narrow reader");
       await capture(prefix + "-last-column.png");
     }
     await checkInstalledLabels({

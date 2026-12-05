@@ -234,7 +234,7 @@ pub fn run() {
                             let app = delivery_app.clone();
                             tauri::async_runtime::spawn(async move {
                                 let _activity = activity;
-                                let result = mail::sync::send_message_now(&db, &req)
+                                let result = mail::sync::send_message_now(&app, &db, &req)
                                     .await
                                     .unwrap_or_else(|detail| models::SendResponse {
                                         outcome: models::SendOutcome::Failed,
@@ -288,6 +288,8 @@ pub fn run() {
                 apply_window_theme(app.handle(), &settings.theme);
             }
             tray::create(app.handle(), &db.get_settings().map(|s| s.language).unwrap_or_default());
+            #[cfg(target_os = "windows")]
+            tray::track_unread(app.handle(), &db);
 
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Some(window) = app.get_webview_window("main") {

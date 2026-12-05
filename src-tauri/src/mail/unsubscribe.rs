@@ -292,6 +292,7 @@ mod tests {
             date: 0,
             is_unread: false,
             is_starred: false,
+            is_answered: false,
             is_draft: false,
             is_spam: false,
             body_version: None,

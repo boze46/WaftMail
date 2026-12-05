@@ -274,7 +274,7 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
                 draft_id: None,
                 attachments: Vec::new(),
             };
-            let sent = smtp::send_via_smtp(&config, "Fixture", EMAIL, PASSWORD, &request).await;
+            let sent = smtp::send_via_smtp(&config, "Fixture", EMAIL, PASSWORD, &request, None).await;
             match sent.outcome {
                 SendOutcome::Sent => Ok(()),
                 SendOutcome::Failed => Err(sent.detail),

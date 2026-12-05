@@ -131,6 +131,7 @@ pub(super) fn incoming_message(
         date,
         is_unread: true,
         is_starred: false,
+        is_answered: false,
         is_draft: false,
         is_sent: false,
         is_trash: false,

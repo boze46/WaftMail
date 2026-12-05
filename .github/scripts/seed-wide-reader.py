@@ -1,4 +1,4 @@
-"""Put a wide, dark-declared message into a synthetic installer's inbox."""
+"""Put a wide, replied-to message into a synthetic installer's inbox."""
 
 from pathlib import Path
 import sqlite3
@@ -33,3 +33,5 @@ with sqlite3.connect(database, timeout=10) as connection:
     ).rowcount
     if not updated:
         sys.exit("The first inbox conversation has no body to replace.")
+    connection.execute("UPDATE messages SET is_answered=1 WHERE thread_id=?", first)
+    connection.execute("UPDATE threads SET is_answered=1 WHERE id=?", first)

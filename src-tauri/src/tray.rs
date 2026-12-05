@@ -124,6 +124,66 @@ fn build<R: Runtime>(app: &AppHandle<R>, language: &str) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The database event is emitted by sync and local changes even with the window hidden.
+#[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn track_unread<R: Runtime>(app: &AppHandle<R>, db: &crate::db::Database) {
+    use std::sync::Arc;
+    use tauri::Listener;
+    use tokio::sync::Notify;
+
+    let (Some(tray), Some(icon)) = (app.tray_by_id("waft"), app.default_window_icon()) else {
+        return;
+    };
+    let icon = icon.clone().to_owned();
+    let badged = unread_icon(&icon);
+    let wake = Arc::new(Notify::new());
+    let db = db.clone();
+    app.listen_any("waftmail://data-changed", {
+        let wake = wake.clone();
+        move |_| wake.notify_one()
+    });
+    wake.notify_one();
+    tauri::async_runtime::spawn(async move {
+        let mut badged_now = false;
+        loop {
+            wake.notified().await;
+            if let Ok(unread) = db.has_unread_inbox() {
+                if unread != badged_now {
+                    let next = if unread { &badged } else { &icon };
+                    match tray.set_icon(Some(next.clone())) {
+                        Ok(()) => badged_now = unread,
+                        Err(err) => tracing::debug!("更新托盘未读标记失败: {err}"),
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn unread_icon(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let (width, height) = (icon.width(), icon.height());
+    let size = width.min(height) as f32;
+    let (cx, cy) = (width as f32 - size * 0.19, size * 0.19);
+    let mut rgba = icon.rgba().to_vec();
+    for y in 0..height {
+        for x in 0..width {
+            let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+            let color = if distance <= size * 0.118 {
+                [237, 55, 67, 255]
+            } else if distance <= size * 0.158 {
+                [255, 255, 255, 255]
+            } else {
+                continue;
+            };
+            let offset = ((y * width + x) * 4) as usize;
+            rgba[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    tauri::image::Image::new_owned(rgba, width, height)
+}
+
 /// Puts the tray menu in the interface language after it changes.
 pub fn relabel<R: Runtime>(app: &AppHandle<R>, language: &str) {
     #[cfg(target_os = "macos")]
@@ -139,6 +199,25 @@ pub fn relabel<R: Runtime>(app: &AppHandle<R>, language: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_badge_fits_standard_windows_tray_sizes() {
+        for size in [16, 20, 24, 32, 48] {
+            let background = [28, 99, 232, 255];
+            let pixels = background.repeat((size * size) as usize);
+            let icon = tauri::image::Image::new_owned(pixels, size, size);
+            let unread = unread_icon(&icon);
+            let pixel = |x, y| {
+                let offset = ((y * size + x) * 4) as usize;
+                &unread.rgba()[offset..offset + 4]
+            };
+            assert_eq!((unread.width(), unread.height()), (size, size));
+            assert_eq!(pixel(size * 81 / 100, size * 19 / 100), &[237, 55, 67, 255]);
+            assert_eq!(pixel(size / 2, size / 2), &background);
+            assert_eq!(pixel(0, size - 1), &background);
+            assert!(unread.rgba().chunks_exact(4).any(|pixel| pixel == [255; 4]));
+        }
+    }
 
     #[test]
     fn tray_menu_has_text_for_every_interface_language() {

@@ -1,9 +1,9 @@
 use crate::credentials::load_secret;
-use crate::db::{Database, MutationOpPayload};
+use crate::db::{Database, DraftWrite, MutationOpPayload, UpsertMessageInput, SAVE_SENT_COPY};
 use crate::mail::{gmail, graph, imap, oauth, pop3, smtp};
 use crate::models::{
     Account, AuthMethod, ComposeRequest, ProviderKind, SendOutcome, SendResponse,
-    SyncStatusPayload,
+    Participant, SyncStatusPayload,
 };
 use std::{
     collections::HashMap,
@@ -726,7 +726,7 @@ pub(crate) async fn drain_pending_ops(
 
 fn merge_flag_write(batch: &mut MutationOpPayload, next: MutationOpPayload) -> bool {
     if batch.action != next.action
-        || !matches!(batch.action.as_str(), "read" | "unread" | "star" | "unstar")
+        || !matches!(batch.action.as_str(), "read" | "unread" | "star" | "unstar" | "answered")
         || batch.target_folder_id.is_some()
         || next.target_folder_id.is_some()
         || next.uid_validities.iter().any(|(folder, epoch)| batch.uid_validities.get(folder).is_some_and(|old| old != epoch))
@@ -760,7 +760,8 @@ async fn drain_batch(
             continue;
         }
         let mut payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json).map_err(|e| e.to_string());
-        let changes_flag = payload.as_ref().is_ok_and(|p| matches!(p.action.as_str(), "read" | "unread" | "star" | "unstar"));
+        let changes_flag = payload.as_ref().is_ok_and(|p| matches!(p.action.as_str(), "read" | "unread" | "star" | "unstar" | "answered"));
+        let save_sent = payload.as_ref().is_ok_and(|p| p.action == SAVE_SENT_COPY);
         let mut group = vec![op];
         if uses_imap(account) && group[0].attempt == 0 {
             if let Ok(batch) = &mut payload {
@@ -778,13 +779,20 @@ async fn drain_batch(
                 }
             }
         }
-        if uses_imap(account) && session.is_none() && payload.as_ref().is_ok_and(|p| !p.remote_uids.is_empty()) {
+        if uses_imap(account) && session.is_none()
+            && (save_sent || payload.as_ref().is_ok_and(|p| !p.remote_uids.is_empty()))
+        {
             // Connection failures belong to the account, not to every queued message.
             *session = Some(connect_for_sync(db, account, secret).await?);
         }
         let mut move_started = false;
         let res = tokio::time::timeout(Duration::from_secs(90), async {
             let payload = payload?;
+            if save_sent {
+                let live = session.as_mut().ok_or("IMAP 连接不可用")?;
+                let id = payload.message_id.as_deref().ok_or("缺少发件副本 ID")?;
+                return imap::save_sent_copy(live, db, &account.id, id, moves).await;
+            }
             let dest = match payload.target_folder_id.as_deref() {
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
                 None => None,
@@ -825,6 +833,8 @@ async fn drain_batch(
                         db.mark_op_for_review(&op.op_id, &error)?;
                     } else if single && changes_flag && op.attempt >= 4 {
                         db.mark_op_for_review(&op.op_id, &format!("{FLAG_RETRIES_EXHAUSTED}{error}"))?;
+                    } else if save_sent && op.attempt >= 4 {
+                        db.mark_op_for_review(&op.op_id, &format!("服务器发件副本保存失败：{error}"))?;
                     } else {
                         db.fail_pending_op(&op.op_id, &error)?;
                     }
@@ -837,84 +847,69 @@ async fn drain_batch(
     first_error.map_or(Ok(()), Err)
 }
 
-pub async fn send_message_now(db: &Database, req: &ComposeRequest) -> Result<SendResponse, String> {
+pub async fn send_message_now(
+    app: &AppHandle, db: &Database, req: &ComposeRequest,
+) -> Result<SendResponse, String> {
     req.validate_recipients()?;
     let Some(account) = db.get_account(&req.account_id)? else {
         return Err("找不到发送账号".into());
     };
 
-    // Store sent copy locally immediately for responsive UX
-    let sent_folder_id = format!("{}:sent", account.id);
     let now = chrono::Utc::now().timestamp_millis();
-    let local_id = format!("{}:local-sent:{}", account.id, uuid::Uuid::new_v4());
+    let send_id = uuid::Uuid::new_v4();
+    let local_id = format!("{}:local-sent:{send_id}", account.id);
+    let rfc_id = format!("<{send_id}@waftmail.local>");
+    let server_copy = account.provider == ProviderKind::CustomImap
+        && account.auth_method == AuthMethod::Password && uses_imap(&account)
+        && !imap::is_gmail_host(&account.server_config);
+    let participants = |addresses: &[String]| addresses.iter().map(|email| Participant {
+        name: email.clone(),
+        email: email.clone(),
+    }).collect();
+    let save_local = |write| db.save_local_draft_checked(
+        UpsertMessageInput {
+            id: local_id.clone(),
+            account_id: account.id.clone(),
+            folder_id: format!("{}:sent", account.id),
+            remote_uid: None,
+            uid_validity: None,
+            provider_msg_id: Some(local_id.clone()),
+            provider_thread_id: req.thread_id.clone(),
+            rfc_message_id: rfc_id.clone(),
+            in_reply_to: req.in_reply_to.clone().unwrap_or_default(),
+            reply_to: Vec::new(),
+            references_header: req.references.clone().unwrap_or_default(),
+            subject: req.subject.clone(),
+            snippet: req.text_body.chars().take(140).collect(),
+            from: Participant { name: account.display_name.clone(), email: account.email.clone() },
+            to: participants(&req.to),
+            cc: participants(&req.cc),
+            bcc: participants(&req.bcc),
+            date: now,
+            is_unread: false,
+            is_starred: false,
+            is_answered: false,
+            is_draft: false,
+            is_sent: true,
+            is_trash: false,
+            is_spam: false,
+            in_inbox: false,
+            html_body: req.html_body.clone(),
+            text_body: req.text_body.clone(),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
+            labels: vec![],
+            attachments: req.attachment_info(&local_id),
+            local_state: None,
+        },
+        req,
+        None,
+        write,
+    );
 
-    let to_parts: Vec<_> = req
-        .to
-        .iter()
-        .map(|e| crate::models::Participant {
-            name: e.clone(),
-            email: e.clone(),
-        })
-        .collect();
-    let cc_parts: Vec<_> = req
-        .cc
-        .iter()
-        .map(|e| crate::models::Participant {
-            name: e.clone(),
-            email: e.clone(),
-        })
-        .collect();
-
-    let bcc_parts = req
-        .bcc
-        .iter()
-        .map(|email| crate::models::Participant {
-            name: email.clone(),
-            email: email.clone(),
-        })
-        .collect();
     if account.provider == ProviderKind::Demo {
-        db.save_local_draft(
-            crate::db::UpsertMessageInput {
-                id: local_id.clone(),
-                account_id: account.id.clone(),
-                folder_id: sent_folder_id,
-                remote_uid: None,
-                uid_validity: None,
-                provider_msg_id: Some(local_id.clone()),
-                provider_thread_id: req.thread_id.clone(),
-                rfc_message_id: format!("<{}@waftmail.local>", uuid::Uuid::new_v4()),
-                in_reply_to: req.in_reply_to.clone().unwrap_or_default(),
-                reply_to: Vec::new(),
-                references_header: req.references.clone().unwrap_or_default(),
-                subject: req.subject.clone(),
-                snippet: req.text_body.chars().take(140).collect(),
-                from: crate::models::Participant {
-                    name: account.display_name.clone(),
-                    email: account.email.clone(),
-                },
-                to: to_parts,
-                cc: cc_parts,
-                bcc: bcc_parts,
-                date: now,
-                is_unread: false,
-                is_starred: false,
-                is_draft: false,
-                is_sent: true,
-                is_trash: false,
-                is_spam: false,
-                in_inbox: false,
-                html_body: req.html_body.clone(),
-                text_body: req.text_body.clone(),
-                list_unsubscribe: None,
-                list_unsubscribe_post: None,
-                labels: vec![],
-                attachments: req.attachment_info(&local_id),
-                local_state: None,
-            },
-            req,
-            None,
-        )?;
+        save_local(DraftWrite::Upsert)?;
+        db.record_confirmed_reply(req, false)?;
         return Ok(SendResponse {
             outcome: SendOutcome::Sent,
             message_id: Some(local_id),
@@ -968,62 +963,30 @@ pub async fn send_message_now(db: &Database, req: &ComposeRequest) -> Result<Sen
                 &account.email,
                 pwd,
                 &outgoing,
+                server_copy.then_some((rfc_id.as_str(), now)),
             )
             .await
         }
     };
 
-    if resp.outcome == SendOutcome::Sent && account.auth_method != AuthMethod::Oauth {
-        let saved = db.save_local_draft(
-            crate::db::UpsertMessageInput {
-                id: local_id.clone(),
-                account_id: account.id.clone(),
-                folder_id: sent_folder_id,
-                remote_uid: None,
-                uid_validity: None,
-                provider_msg_id: Some(local_id.clone()),
-                provider_thread_id: req.thread_id.clone(),
-                rfc_message_id: format!("<{}@waftmail.local>", uuid::Uuid::new_v4()),
-                in_reply_to: req.in_reply_to.clone().unwrap_or_default(),
-                reply_to: Vec::new(),
-                references_header: req.references.clone().unwrap_or_default(),
-                subject: req.subject.clone(),
-                snippet: req.text_body.chars().take(140).collect(),
-                from: crate::models::Participant {
-                    name: account.display_name.clone(),
-                    email: account.email.clone(),
-                },
-                to: to_parts,
-                cc: cc_parts,
-                bcc: bcc_parts,
-                date: now,
-                is_unread: false,
-                is_starred: false,
-                is_draft: false,
-                is_sent: true,
-                is_trash: false,
-                is_spam: false,
-                in_inbox: false,
-                html_body: req.html_body.clone(),
-                text_body: req.text_body.clone(),
-                list_unsubscribe: None,
-                list_unsubscribe_post: None,
-                labels: vec![],
-                attachments: req.attachment_info(&local_id),
-                local_state: if resp.outcome == SendOutcome::Uncertain {
-                    Some("uncertain".into())
-                } else {
-                    None
-                },
-            },
-            req,
-            None,
-        );
-        if let Err(err) = saved {
-            return Ok(SendResponse {
-                detail: format!("{}。本地副本保存失败: {err}", resp.detail),
-                ..resp
-            });
+    let mut resp = resp;
+    if resp.outcome == SendOutcome::Sent {
+        let mut queued = false;
+        if account.auth_method != AuthMethod::Oauth {
+            let write = if server_copy { DraftWrite::SentCopy } else { DraftWrite::Upsert };
+            match save_local(write) {
+                Ok(()) => queued = server_copy,
+                Err(err) => resp.detail.push_str(&format!("。本地副本保存失败: {err}")),
+            }
+        }
+        match db.record_confirmed_reply(req, uses_imap(&account)) {
+            Ok(remote) => queued |= remote,
+            Err(err) => tracing::warn!("保存回复状态失败: {err}"),
+        }
+        // SMTP already accepted the delivery. A failure saving the copy or flag must
+        // only reschedule that IMAP write and can never enqueue another delivery.
+        if queued {
+            schedule_follow_up(app, db, &account.id, false);
         }
     }
 
