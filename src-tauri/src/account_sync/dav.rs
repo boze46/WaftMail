@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::crypto::MAX_FILE;
 
 const FILE: &str = "waftmail-accounts.v1.enc";
+const CREDENTIAL_FILE: &str = "waftmail-credentials.v1.enc";
 const CONNECTION_ERROR: &str = "无法连接 WebDAV，请检查地址和网络";
 pub(super) const REMOTE_CHANGED: &str = "WebDAV 上的配置已更新，请重新预览";
 
@@ -43,6 +44,14 @@ pub(super) fn endpoint(raw: &str) -> Result<Url, String> {
 
 impl Dav {
     pub(super) fn new(collection: Url) -> Result<Self, String> {
+        Self::for_file(collection, FILE)
+    }
+
+    pub(super) fn credentials(collection: Url) -> Result<Self, String> {
+        Self::for_file(collection, CREDENTIAL_FILE)
+    }
+
+    fn for_file(collection: Url, file: &str) -> Result<Self, String> {
         let client = Client::builder()
             .https_only(!cfg!(test))
             .redirect(reqwest::redirect::Policy::none())
@@ -51,7 +60,7 @@ impl Dav {
             .no_gzip()
             .build()
             .map_err(|_| CONNECTION_ERROR)?;
-        let file = collection.join(FILE).map_err(|_| "WebDAV 地址无效")?;
+        let file = collection.join(file).map_err(|_| "WebDAV 地址无效")?;
         Ok(Self {
             client,
             collection,

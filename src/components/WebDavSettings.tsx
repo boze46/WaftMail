@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Cloud, Loader2, LockKeyhole } from "lucide-react";
 import { PressButton } from "@/components/motion/PressButton";
 import { SettingsCard } from "@/components/SettingsRows";
+import { WebDavCredentialSettings } from "./WebDavCredentialSettings";
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
 import { api } from "@/lib/tauri";
 import type { WebDavChoice, WebDavPreview, WebDavSetup, WebDavStatus, WebDavVersion } from "@/types/mail";
@@ -105,7 +106,7 @@ export function WebDavSettings() {
     ? uiText("{0} 个邮箱 · 同步于 {1}", status.accountCount, new Intl.DateTimeFormat(locale, {
         dateStyle: "short", timeStyle: "short",
       }).format(status.lastSyncedAt))
-    : uiText("加密同步邮箱配置，新设备需要重新登录邮箱。");
+    : uiText("加密同步邮箱账号配置。");
   const issue = error || (!preview && status?.issue && uiDiagnostic(status.issue));
   const waitingForChoice = preview?.items.some((item) => item.action === "conflict" && !choices[item.id]);
   const labels = {
@@ -148,6 +149,8 @@ export function WebDavSettings() {
             </PressButton>
           )}
         </div>
+
+        {connected && !preview && !disconnecting && <WebDavCredentialSettings />}
 
         {issue && <p role="alert" className="break-words px-4 py-2.5 text-[11.5px] text-[var(--waftmail-amber)]">{issue}</p>}
 

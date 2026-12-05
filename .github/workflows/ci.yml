@@ -87,7 +87,7 @@ jobs:
           export WAFT_QA_SCREENSHOT_DIR="$RUNNER_TEMP/waft-community-ui/reply-status"
           mkdir -p "$WAFT_QA_SCREENSHOT_DIR"
           node --test --test-name-pattern '^Chromium:' tests/browser/unread-reader.test.mjs
-      - name: Verify trash confirmation, grouped folders and WebDAV UI
+      - name: Verify trash confirmation, grouped folders and WebDAV credential recovery UI
         shell: bash
         env:
           WAFT_REQUIRE_BROWSER: "1"
@@ -110,10 +110,10 @@ jobs:
           trap 'security default-keychain -d user -s "$original"; security delete-keychain "$keychain"' EXIT
           security default-keychain -d user -s "$keychain"
           security unlock-keychain -p waftmail-ci-keychain "$keychain"
-          cargo test --locked --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml webdav_native_vault_round_trips_credentials -- --ignored
+          cargo test --locked --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
       - name: Test the Windows WebDAV credential store
         if: runner.os == 'Windows'
-        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml webdav_native_vault_round_trips_credentials -- --ignored
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
       - name: Verify Windows mail TLS with trusted and rejected certificates
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -143,7 +143,7 @@ jobs:
           dbus-run-session -- bash -e -o pipefail -c '
             printf "%s\n" waftmail-ci-keyring | gnome-keyring-daemon --unlock --components=secrets
             cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml linux_account_store_round_trips_credentials -- --ignored
-            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_vault_round_trips_credentials -- --ignored
+            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
           '
       - name: Build a Windows test installer
         if: runner.os == 'Windows'

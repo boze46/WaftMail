@@ -49,6 +49,10 @@ import type {
   TranslationTestResult,
   UnsubscribeOutcome,
   WebDavChoice,
+  WebDavCredentialBackup,
+  WebDavCredentialRestore,
+  WebDavCredentialRow,
+  WebDavCredentialStatus,
   WebDavPreview,
   WebDavSetup,
   WebDavStatus,
@@ -251,6 +255,16 @@ export const api = {
     invoke<void>("cancel_webdav_preview", { token }),
   syncWebdavAccounts: () => invoke<WebDavPreview | null>("sync_webdav_accounts"),
   disconnectWebdav: () => invoke<void>("disconnect_webdav"),
+  webdavCredentialsStatus: () => invoke<WebDavCredentialStatus>("webdav_credentials_status"),
+  prepareWebdavCredentials: (accountIds: string[], recoveryKey: string | null) =>
+    invoke<WebDavCredentialBackup>("prepare_webdav_credentials", { accountIds, recoveryKey }),
+  confirmWebdavCredentials: (token: string) => invoke<void>("confirm_webdav_credentials", { token }),
+  previewWebdavCredentialRestore: (recoveryKey: string) =>
+    invoke<WebDavCredentialRestore>("preview_webdav_credential_restore", { recoveryKey }),
+  confirmWebdavCredentialRestore: (token: string) =>
+    invoke<WebDavCredentialRow[]>("confirm_webdav_credential_restore", { token }),
+  cancelWebdavCredentialPreview: (token: string) => invoke<void>("cancel_webdav_credential_preview", { token }),
+  disableWebdavCredentials: () => invoke<void>("disable_webdav_credentials"),
   getCacheStats: () => invoke<[number, number]>("get_cache_stats"),
   getCachedSecurityAnalysis: (messageId: string) =>
     invoke<SecurityAnalysis | null>("get_cached_security_analysis", {
@@ -353,4 +367,6 @@ export const api = {
     listen<SyncDataChange | null>("waftmail://data-changed", (e) => cb(e.payload)),
   onAccountSyncChanged: (cb: (accountsChanged: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("waftmail://account-sync-changed", (e) => cb(e.payload)),
+  onMailCredentialSyncChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("waftmail://mail-credential-sync-changed", cb),
 };

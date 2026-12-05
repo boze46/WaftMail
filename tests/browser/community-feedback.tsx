@@ -7,7 +7,7 @@ import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
 import { applyWindowsAppearance } from "@/lib/windowsAppearance";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
-import type { Account, AppSettings, Folder, MailTodo, ThreadDetail, WebDavPreview, WebDavSetup, WebDavStatus } from "@/types/mail";
+import type { Account, AppSettings, Folder, MailTodo, ThreadDetail, WebDavCredentialRow, WebDavCredentialStatus, WebDavPreview, WebDavSetup, WebDavStatus } from "@/types/mail";
 import { open as openComposer, paste, pasteImage, stagedImages } from "./mail-interactions";
 
 const work = {
@@ -82,6 +82,15 @@ const mutations: unknown[] = [];
 const removed = new Set<string>();
 const webdavCalls: string[] = [];
 let webdav: WebDavStatus = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
+const credentialCalls: string[] = [];
+let credentialStatus: WebDavCredentialStatus = { enabled: false, selectedIds: [], issue: null };
+let credentialSelection: string[] = [];
+const fixtureRecoveryKey = "wv1-" + "R".repeat(43);
+const credentialRows: WebDavCredentialRow[] = [
+  { id: "finance", email: "finance@example.test", outcome: "ready" },
+  { id: "work", email: work.email, outcome: "ready" },
+  { id: "changed", email: "projects@example.test", outcome: "serverChanged" },
+];
 const importPreview: WebDavPreview = {
   token: "setup",
   items: [
@@ -133,6 +142,7 @@ export function mount() {
     const args = (raw ?? {}) as {
       accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings;
       req?: { threadIds: string[]; action: string }; request?: WebDavSetup; token?: string;
+      accountIds?: string[]; recoveryKey?: string;
       choices?: Record<string, "local" | "cloud">;
     };
     switch (command) {
@@ -176,6 +186,35 @@ export function mount() {
         webdav = { url: null, accountCount: 0, lastSyncedAt: null, issue: null };
         webdavCalls.push("disconnect");
         return null;
+      case "webdav_credentials_status": return credentialStatus;
+      case "prepare_webdav_credentials":
+        credentialSelection = args.accountIds ?? [];
+        credentialCalls.push("backup-preview");
+        return { token: "credential-backup", recoveryKey: fixtureRecoveryKey, replacesOtherDevice: false };
+      case "confirm_webdav_credentials":
+        credentialCalls.push("backup-confirmed:" + args.token);
+        credentialStatus = { enabled: true, selectedIds: credentialSelection, issue: null };
+        void emit("waftmail://mail-credential-sync-changed");
+        return null;
+      case "preview_webdav_credential_restore":
+        credentialCalls.push("restore-preview");
+        if (args.recoveryKey !== fixtureRecoveryKey) throw new Error("恢复密钥错误或邮箱凭据文件损坏");
+        return { token: "credential-restore", rows: credentialRows, updatedAt: Date.now() };
+      case "confirm_webdav_credential_restore": {
+        credentialCalls.push("restore-confirmed:" + args.token);
+        const finance = accounts.findIndex((account) => account.id === "finance");
+        accounts[finance] = { ...accounts[finance], needsReauth: false };
+        void emit("waftmail://data-changed");
+        return credentialRows.map((row, index) => ({
+          ...row, outcome: index === 0 ? "restored" : index === 1 ? "loginFailed" : row.outcome,
+        }));
+      }
+      case "disable_webdav_credentials":
+        credentialCalls.push("disabled");
+        credentialStatus = { enabled: false, selectedIds: [], issue: null };
+        void emit("waftmail://mail-credential-sync-changed");
+        return null;
+      case "cancel_webdav_credential_preview": return null;
       case "get_ai_config": return { enabled: true, hasApiKey: true, providerPreset: "custom", baseUrl: "https://ai.example.test", model: "sample" };
       case "list_mail_todos":
         return (!args.accountId || args.accountId === work.id) ? todos : [];
@@ -245,9 +284,27 @@ export const openGeneral = () => useWaftmailStore.getState().setSettingsOpen(tru
 export const selectThread = (id: string) => useWaftmailStore.getState().selectThread(id);
 export const confirmTrash = (confirmBeforeTrash: boolean) => useWaftmailStore.getState().updateSettings({ confirmBeforeTrash });
 export const darkMode = () => useWaftmailStore.getState().updateSettings({ theme: "dark" });
+export const lightMode = () => useWaftmailStore.getState().updateSettings({ theme: "light" });
+export function addCredentialMailboxes() {
+  accounts.push(
+    { ...work, id: "finance", email: "finance@example.test", displayName: "财务邮箱" },
+    { ...work, id: "other", email: "other@example.test", displayName: "备用邮箱" },
+  );
+  void emit("waftmail://account-sync-changed", true);
+}
+export function useCredentialDevice(device: "source" | "destination") {
+  const source = device === "source";
+  credentialStatus = { enabled: source, selectedIds: source ? credentialSelection : [], issue: null };
+  for (const id of ["work", "finance"]) {
+    const index = accounts.findIndex((account) => account.id === id);
+    accounts[index] = { ...accounts[index], needsReauth: !source };
+  }
+  void emit("waftmail://mail-credential-sync-changed");
+  void emit("waftmail://account-sync-changed", true);
+}
 export const clearToasts = () => toast.dismiss();
 export const state = () => ({
-  requests, profileUpdates, settings, mutations, webdavCalls,
+  requests, profileUpdates, settings, mutations, webdavCalls, credentialCalls, credentialStatus,
   selected: useWaftmailStore.getState().selectedThreadId,
   todo: useWaftmailStore.getState().todoSelection,
 });

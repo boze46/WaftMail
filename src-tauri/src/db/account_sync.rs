@@ -4,11 +4,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::Database;
 use crate::{
-    account_sync::{Local, LocalAccount, Profile, Stored, LOCAL_CHANGED},
+    account_sync::{vault::Preferences, Local, LocalAccount, Profile, Stored, LOCAL_CHANGED},
     models::{AccountOrganization, AppSettings},
 };
 
 const KEY: &str = "webdav_account_sync_v1";
+const VAULT_KEY: &str = "webdav_mail_credential_sync_v1";
+const VAULT_SETTINGS_ERROR: &str = "无法保存邮箱凭据同步设置";
 const SYNC_ACCOUNTS: &str = "SELECT id, email, display_name, provider, auth_method, color,
     signature, server_config_json, needs_reauth, last_synced_at, created_at, 0
     FROM accounts WHERE provider <> 'demo' AND (?1 IS NULL OR id = ?1)";
@@ -54,6 +56,40 @@ fn set_organization(
 }
 
 impl Database {
+    pub(crate) fn mail_credential_sync(&self) -> Result<Option<Preferences>, String> {
+        let conn = self.quick.lock().map_err(|_| VAULT_SETTINGS_ERROR)?;
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM kv_settings WHERE key = ?1",
+                [VAULT_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| VAULT_SETTINGS_ERROR)?;
+        value
+            .map(|json| serde_json::from_str(&json).map_err(|_| VAULT_SETTINGS_ERROR.into()))
+            .transpose()
+    }
+
+    pub(crate) fn save_mail_credential_sync(&self, prefs: &Preferences) -> Result<(), String> {
+        let value = serde_json::to_string(prefs).map_err(|_| VAULT_SETTINGS_ERROR)?;
+        let conn = self.conn.lock().map_err(|_| VAULT_SETTINGS_ERROR)?;
+        conn.execute(
+            "INSERT INTO kv_settings (key, value_json) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![VAULT_KEY, value],
+        )
+        .map_err(|_| VAULT_SETTINGS_ERROR)?;
+        Ok(())
+    }
+
+    pub(crate) fn clear_mail_credential_sync(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| VAULT_SETTINGS_ERROR)?;
+        conn.execute("DELETE FROM kv_settings WHERE key = ?1", [VAULT_KEY])
+            .map_err(|_| VAULT_SETTINGS_ERROR)?;
+        Ok(())
+    }
+
     pub(crate) fn account_sync_local(&self) -> Result<Local, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         local_profiles(&conn, &Self::get_settings_in(&conn)?)

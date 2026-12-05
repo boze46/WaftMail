@@ -34,11 +34,13 @@ export function SettingsToggleRow({
   title,
   description,
   checked,
+  disabled,
   onChange,
 }: {
   title: string;
   description?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (val: boolean) => void;
 }) {
   const id = useId();
@@ -58,6 +60,7 @@ export function SettingsToggleRow({
         id={id}
         aria-describedby={description ? `${id}-description` : undefined}
         checked={checked}
+        disabled={disabled}
         onCheckedChange={onChange}
         className="w-[38px] h-[22px] rounded-full bg-[var(--waftmail-settings-control-hover)] data-[state=checked]:bg-[#007AFF] transition-colors duration-180 relative shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--waftmail-accent)]"
       >

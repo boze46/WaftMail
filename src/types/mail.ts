@@ -342,6 +342,30 @@ export interface WebDavStatus {
   issue: string | null;
 }
 
+export interface WebDavCredentialStatus {
+  enabled: boolean;
+  selectedIds: string[];
+  issue: string | null;
+}
+
+export interface WebDavCredentialBackup {
+  token: string | null;
+  recoveryKey: string | null;
+  replacesOtherDevice: boolean;
+}
+
+export interface WebDavCredentialRow {
+  id: string;
+  email: string;
+  outcome: "ready" | "restored" | "alreadyConnected" | "missingAccount" | "serverChanged" | "loginFailed" | "unavailable";
+}
+
+export interface WebDavCredentialRestore {
+  token: string | null;
+  updatedAt: number;
+  rows: WebDavCredentialRow[];
+}
+
 export type WebDavChoice = "local" | "cloud";
 
 export interface WebDavVersion {

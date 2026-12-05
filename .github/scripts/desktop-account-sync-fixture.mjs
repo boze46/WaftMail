@@ -29,6 +29,9 @@ export async function checkInstalledAccountSync({ evaluate, waitFor, capture, la
   const status = await evaluate("window.__TAURI_INTERNALS__.invoke('webdav_status')");
   assert.equal(status.url, null);
   assert.equal(status.accountCount, 0);
+  const credentialStatus = await evaluate("window.__TAURI_INTERNALS__.invoke('webdav_credentials_status')");
+  assert.equal(credentialStatus.enabled, false);
+  assert.deepEqual(credentialStatus.selectedIds, []);
   await click(connect);
   await until("!!document.querySelector(" + quote(section + " form") + ")", "Show the native WebDAV form");
   await evaluate("document.querySelector(" + quote(section) + ").scrollIntoView({block:'center'}); true");

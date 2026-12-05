@@ -280,7 +280,7 @@ fn webdav_native_vault_round_trips_credentials() {
 
 #[tokio::test]
 async fn webdav_two_devices_merge_restore_and_refuse_stale_or_unconditional_writes() {
-    let (url, fixture, task) = server().await;
+    let (url, fixture, task) = server_file("waftmail-accounts.v1.enc").await;
     let dav = Dav::new(url.clone()).unwrap();
     dav.check_folder("fixture", &secret().password)
         .await
@@ -506,14 +506,14 @@ async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
 }
 
 #[derive(Default)]
-struct Fixture {
-    blob: Option<Vec<u8>>,
+pub(super) struct Fixture {
+    pub(super) blob: Option<Vec<u8>>,
     etag: u64,
     lose_next_ack: bool,
     weak_etag: bool,
 }
 
-async fn server() -> (reqwest::Url, Arc<Mutex<Fixture>>, JoinHandle<()>) {
+pub(super) async fn server_file(filename: &'static str) -> (reqwest::Url, Arc<Mutex<Fixture>>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/files/", listener.local_addr().unwrap())
         .parse()
@@ -522,13 +522,13 @@ async fn server() -> (reqwest::Url, Arc<Mutex<Fixture>>, JoinHandle<()>) {
     let peer = fixture.clone();
     let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(respond(stream, peer.clone()));
+            tokio::spawn(respond(stream, peer.clone(), filename));
         }
     });
     (url, fixture, task)
 }
 
-async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>) {
+async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: &str) {
     let mut reader = BufReader::new(&mut stream);
     let mut request = String::new();
     reader.read_line(&mut request).await.unwrap();
@@ -556,7 +556,7 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>) {
         } else if request.starts_with("PROPFIND /files/ ") {
             assert_eq!(&headers["depth"], "0");
             ("207 Multi-Status", String::new(), vec![])
-        } else if request.starts_with("GET /files/waftmail-accounts.v1.enc ") {
+        } else if request.starts_with(&format!("GET /files/{filename} ")) {
             match &fixture.blob {
                 Some(bytes) => {
                     let tag = if fixture.weak_etag {
@@ -568,7 +568,7 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>) {
                 }
                 None => ("404 Not Found", String::new(), vec![]),
             }
-        } else if request.starts_with("PUT /files/waftmail-accounts.v1.enc ") {
+        } else if request.starts_with(&format!("PUT /files/{filename} ")) {
             let allowed = if fixture.blob.is_none() {
                 headers
                     .get("if-none-match")

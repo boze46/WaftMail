@@ -57,7 +57,7 @@ pub async fn test_imap_connection(
     check_password_connection(&server_config, email, password.trim()).await
 }
 
-async fn check_password_connection(
+pub(crate) async fn check_password_connection(
     server_config: &ServerConfig,
     email: &str,
     password: &str,
@@ -230,6 +230,13 @@ pub async fn update_account_password(
     if !check.ok {
         return Err(check.message);
     }
+    let _auth = sync::auth_lock(&account_id).await;
+    let current = state.db.get_account(&account_id)?.ok_or("账号不存在")?;
+    if current.email != account.email || current.provider != account.provider
+        || current.auth_method != account.auth_method || current.server_config != account.server_config
+    {
+        return Err(crate::account_sync::LOCAL_CHANGED.into());
+    }
     let account = store_account_password(&state.db, &account_id, password, save_secret)?;
     let _ = app.emit("waftmail://data-changed", ());
     let (db, handle) = (state.db.clone(), app.clone());
@@ -271,16 +278,18 @@ pub(crate) fn store_account_password(
 ) -> Result<Account, String> {
     // Never leave a credential behind for an account removed while the server was checked.
     db.get_account(account_id)?.ok_or("账号不存在")?;
-    save(
-        account_id,
-        &AccountSecret {
-            password: Some(password),
-            access_token: None,
-            refresh_token: None,
-            expires_at: None,
-            client_id: None,
-        },
-    )?;
+    let mut secret = AccountSecret {
+        password: Some(password),
+        access_token: None,
+        refresh_token: None,
+        expires_at: None,
+        client_id: None,
+    };
+    let saved = save(account_id, &secret);
+    if let Some(password) = secret.password.as_mut() {
+        zeroize::Zeroize::zeroize(password);
+    }
+    saved?;
     sync::imap_password_accepted(db, account_id)?;
     db.get_account(account_id)?.ok_or_else(|| "账号不存在".into())
 }
@@ -406,6 +415,7 @@ pub async fn remove_account(
 ) -> Result<(), String> {
     let _activity = crate::desktop_update::begin_activity()?;
     let _lock = sync::account_lock(&account_id).await;
+    let _auth = sync::auth_lock(&account_id).await;
     let dir = app
         .path()
         .app_data_dir()

@@ -1,6 +1,7 @@
 mod crypto;
 mod dav;
 mod plan;
+pub(crate) mod vault;
 #[cfg(test)]
 mod tests;
 
@@ -285,6 +286,7 @@ pub(crate) struct WebDavSync {
     gate: Mutex<()>,
     pending: SyncMutex<Option<Prepared>>,
     issue: SyncMutex<Option<String>>,
+    credentials: vault::Session,
 }
 
 #[derive(Serialize)]
@@ -629,6 +631,9 @@ pub(crate) async fn sync_webdav_accounts(
         Err(error) => Some(error.clone()),
     };
     sync.set_issue(&app, issue);
+    if matches!(result, Ok(None)) {
+        vault::refresh(&app, &state.db, &sync.credentials).await;
+    }
     result
 }
 
@@ -641,13 +646,16 @@ pub(crate) async fn disconnect_webdav(
     let _activity = crate::desktop_update::begin_activity()?;
     let _gate = sync.gate.lock().await;
     sync.clear_preview(None);
+    sync.credentials.clear(None);
     if let Some(stored) = state.db.account_sync_state()? {
+        vault::disconnect(&state.db, &stored.connection).await?;
         tokio::task::spawn_blocking(move || delete_webdav_secret(&stored.connection.vault_id))
             .await
             .map_err(|_| "无法访问系统凭据存储，请解锁后重试")??;
         state.db.clear_account_sync_state()?;
     }
     sync.set_issue(&app, None);
+    sync.credentials.reset_issue(&app);
     let _ = app.emit(EVENT, false);
     Ok(())
 }
@@ -666,6 +674,7 @@ pub(crate) async fn background(app: AppHandle, db: Database) {
                 if let Ok(_activity) = crate::desktop_update::begin_activity() {
                     let error = run_connected(&app, &db, &sync, false).await.err();
                     sync.set_issue(&app, error);
+                    vault::refresh(&app, &db, &sync.credentials).await;
                 }
             }
         }

@@ -8,6 +8,7 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
+use zeroize::Zeroize;
 
 fn credential_path(account_id: &str) -> io::Result<PathBuf> {
     let local_data = dirs::data_local_dir().ok_or_else(|| {
@@ -75,15 +76,24 @@ fn dpapi(bytes: &[u8], operation: Operation) -> io::Result<Vec<u8>> {
 
     // A successful call returns a blob of cbData bytes that must be freed with LocalFree.
     let data = unsafe {
-        let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let output_bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let data = output_bytes.to_vec();
+        if matches!(operation, Operation::Decrypt) {
+            output_bytes.zeroize();
+        }
         LocalFree(output.pbData.cast());
         data
     };
     Ok(data)
 }
 
+pub(crate) fn account_has_secret(account_id: &str) -> Result<bool, String> {
+    credential_path(account_id).and_then(|path| path.try_exists())
+        .map_err(|_| super::WEBDAV_VAULT_ERROR.into())
+}
+
 pub fn save_secret(account_id: &str, secret: &AccountSecret) -> Result<(), String> {
-    let payload = serde_json::to_vec(secret).map_err(|e| e.to_string())?;
+    let payload = zeroize::Zeroizing::new(serde_json::to_vec(secret).map_err(|e| e.to_string())?);
     let write = || -> io::Result<()> {
         let encrypted = dpapi(&payload, Operation::Encrypt)?;
         let path = credential_path(account_id)?;
@@ -105,7 +115,7 @@ pub fn load_secret(account_id: &str) -> Result<AccountSecret, String> {
         let encrypted = fs::read(credential_path(account_id)?)?;
         dpapi(&encrypted, Operation::Decrypt)
     };
-    let payload = read().map_err(|e| format!("Failed to read Windows account credential: {e}"))?;
+    let payload = zeroize::Zeroizing::new(read().map_err(|e| format!("Failed to read Windows account credential: {e}"))?);
     serde_json::from_slice(&payload).map_err(|e| format!("Corrupted credential payload: {e}"))
 }
 

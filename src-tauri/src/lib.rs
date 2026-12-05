@@ -333,6 +333,13 @@ pub fn run() {
             account_sync::cancel_webdav_preview,
             account_sync::sync_webdav_accounts,
             account_sync::disconnect_webdav,
+            account_sync::vault::webdav_credentials_status,
+            account_sync::vault::prepare_webdav_credentials,
+            account_sync::vault::confirm_webdav_credentials,
+            account_sync::vault::preview_webdav_credential_restore,
+            account_sync::vault::confirm_webdav_credential_restore,
+            account_sync::vault::cancel_webdav_credential_preview,
+            account_sync::vault::disable_webdav_credentials,
             #[cfg(target_os = "macos")]
             agent::get_agent_access,
             #[cfg(target_os = "macos")]
