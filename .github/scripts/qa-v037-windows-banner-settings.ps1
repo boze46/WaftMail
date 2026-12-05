@@ -8,7 +8,8 @@ $root = [Windows.Automation.AutomationElement]::RootElement
 $descendants = [Windows.Automation.TreeScope]::Descendants
 $settingsLabel = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Settings')
 $label = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Do not disturb')
-$switchProperty = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
+$canToggle = [Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty
+$switchProperty = [Windows.Automation.PropertyCondition]::new($canToggle, $true)
 
 Start-Process 'ms-settings:notifications'
 $deadline = [DateTime]::UtcNow.AddSeconds(26)
@@ -25,7 +26,9 @@ do {
     if (!$window) { continue }
     foreach ($node in $window.FindAll($descendants, $label)) {
         $control = $node
-        if (!$control.Current.IsTogglePatternAvailable) { $control = $node.FindFirst($descendants, $switchProperty) }
+        if ($control.GetCurrentPropertyValue($canToggle) -ne $true) {
+            $control = $node.FindFirst($descendants, $switchProperty)
+        }
         if ($control -and $control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) { break }
     }
 } until ($toggle -or [DateTime]::UtcNow -gt $deadline)
