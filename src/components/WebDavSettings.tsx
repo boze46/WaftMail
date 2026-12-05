@@ -150,14 +150,9 @@ export function WebDavSettings() {
     <section aria-label={uiText("WebDAV 同步")}>
       <SettingsCard>
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
-          <div className="flex min-w-0 flex-1 basis-40 items-center gap-3">
-            <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-[var(--waftmail-accent-soft)] text-[var(--waftmail-accent-text)]">
-              <Cloud className="size-4" aria-hidden />
-            </span>
-            <div className="min-w-0" title={status?.url ?? undefined}>
-              <h3 className="text-[13px] font-medium leading-snug">{uiText("WebDAV 同步")}</h3>
-              <p className="mt-0.5 text-[11px] leading-snug text-[var(--waftmail-ink-2)]">{note}</p>
-            </div>
+          <div className="min-w-0 flex-1 basis-40" title={status?.url ?? undefined}>
+            <h3 className="text-[13px] font-medium leading-snug">{uiText("WebDAV 同步")}</h3>
+            <p className="mt-0.5 text-[11px] leading-snug text-[var(--waftmail-ink-2)]">{note}</p>
           </div>
           {connected ? (
             <div className="ml-auto flex flex-wrap justify-end gap-1">
