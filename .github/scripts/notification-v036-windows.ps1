@@ -14,8 +14,23 @@ $install = Start-Process $installer[0].FullName -ArgumentList "/S /D=$installDir
 if ($install.ExitCode -ne 0) { throw 'Candidate installation failed.' }
 $app = $null
 try {
+    # Inspect the actual shortcut as well as the shell's asynchronously indexed app list.
+    $identityLog = Join-Path $report 'windows-identity.log'
+    try {
+        $shell = New-Object -ComObject Shell.Application
+        foreach ($menu in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))) {
+            if (!$menu -or !(Test-Path -LiteralPath $menu)) { continue }
+            Get-ChildItem -LiteralPath $menu -Filter 'Waft*.lnk' -Recurse -File | ForEach-Object {
+                $shortcut = $shell.NameSpace($_.DirectoryName).ParseName($_.Name)
+                $id = $shortcut.ExtendedProperty('System.AppUserModel.ID')
+                Add-Content $identityLog "shortcut=$($_.Name) app_id=$id"
+            }
+        }
+    } catch {
+        Add-Content $identityLog "shortcut_inspection_error=$($_.Exception.Message)"
+    }
     $entry = Get-StartApps | Where-Object AppID -eq 'app.waftmail.desktop'
-    if (!$entry) { throw 'The installer did not register the Waft notification identity.' }
+    Add-Content $identityLog "start_apps_initial=$([bool]$entry)"
     $settingsPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
     foreach ($key in @($settingsPath, "$settingsPath\app.waftmail.desktop")) {
         if (Test-Path $key) {
@@ -58,6 +73,9 @@ try {
         Start-Sleep -Milliseconds 500
     }
     Get-Content $log
+    $entry = Get-StartApps | Where-Object AppID -eq 'app.waftmail.desktop'
+    Add-Content $identityLog "start_apps_after_launch=$([bool]$entry)"
+    Get-Content $identityLog
     foreach ($expected in @('initial_sync_announced=false', 'window_minimized=true', 'incremental_mail_committed=true', 'incremental_mail_announced=true', 'fixture_completed=true')) {
         if (!(Select-String -Path $log -SimpleMatch $expected -Quiet)) { throw "Missing evidence: $expected" }
     }

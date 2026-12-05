@@ -1,7 +1,7 @@
-name: Waft v0.3.7 desktop notification QA
+name: Waft v0.3.7 Windows notification QA
 on:
   push:
-    branches: [peng/waft-v0.3.7-desktop-qa]
+    branches: [peng/waft-v0.3.7-notification-win-qa]
 permissions:
   contents: read
 jobs:
@@ -9,13 +9,12 @@ jobs:
     name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
+    outputs:
+      installer: ${{ steps.installer.outputs.artifact-id }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
-            target: aarch64-apple-darwin
-            bundle: app
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             bundle: nsis
@@ -35,17 +34,15 @@ jobs:
       - run: rustc --version
       - run: pnpm install --frozen-lockfile
       - name: Build the isolated notification test package
-        env:
-          DEVELOPER_DIR: ${{ runner.os == 'macOS' && '/Applications/Xcode_26.3.app/Contents/Developer' || '' }}
         run: pnpm tauri build --debug --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --ci --no-sign -- --locked
-      - name: Observe macOS after new mail arrives with Waft minimized
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v037
-        run: bash .github/scripts/notification-v036-mac.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/macos/Waft.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: installer
+        with:
+          name: notification-v037-windows-installer
+          path: src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Observe Windows after new mail arrives with Waft minimized
-        if: runner.os == 'Windows'
         shell: powershell
         env:
           WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v037
@@ -57,17 +54,11 @@ jobs:
           path: ${{ runner.temp }}/waft-notification-v037
           if-no-files-found: ignore
           retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os == 'Windows'
-        with:
-          name: notification-v037-windows-installer
-          path: src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-          retention-days: 7
   windows-11:
     name: Native Windows 11 notification desktop (x64 via emulation)
     runs-on: windows-11-arm
     needs: desktop-notification
+    if: ${{ always() && needs.desktop-notification.outputs.installer != '' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
