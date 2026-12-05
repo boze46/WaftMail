@@ -39,7 +39,17 @@ try {
     }
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public class WaftSystemState {
+    [DllImport("shell32.dll")]
+    public static extern int SHQueryUserNotificationState(out int state);
+}
+'@
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $state = 0
+    $status = [WaftSystemState]::SHQueryUserNotificationState([ref]$state)
+    Add-Content $identityLog "notification_display_state=$state hresult=$status"
     $app = Start-Process (Join-Path $installDir 'Waft.exe') -PassThru -RedirectStandardOutput (Join-Path $report 'app.log') -RedirectStandardError (Join-Path $report 'app-error.log')
     $log = Join-Path $report 'inbox-notification.log'
     $startup = [DateTime]::UtcNow.AddSeconds(30)
@@ -83,6 +93,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Windows history query could not run.' }
     if (!(Select-String -Path (Join-Path $report 'windows-history.log') -SimpleMatch 'windows_history=received explicit_silent=false popup_suppressed=false' -Quiet)) {
         throw 'The native toast was missing, silent, or marked to suppress the pop-up.'
+    }
+    cargo run --manifest-path .github/scripts/notification-v036-history/Cargo.toml --target-dir (Join-Path $env:RUNNER_TEMP 'waft-notification-history') -- --control
+    if ($LASTEXITCODE -ne 0) { throw 'Native control did not run.' }
+    for ($frame = 0; $frame -lt 14; $frame++) {
+        $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+        $context = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $context.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
+            $bitmap.Save((Join-Path $screen ('control-{0:D2}.png' -f $frame)), [Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $context.Dispose()
+            $bitmap.Dispose()
+        }
+        Start-Sleep -Milliseconds 375
     }
 } finally {
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id }

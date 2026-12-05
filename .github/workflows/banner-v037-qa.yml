@@ -1,7 +1,7 @@
-name: Waft v0.3.7 Windows banner on an available desktop
+name: Waft v0.3.7 Windows toast presentation control
 on:
   push:
-    branches: [peng/waft-v0.3.7-notification-banner-qa]
+    branches: [peng/waft-v0.3.7-window-toast-control]
 permissions:
   actions: read
   contents: read

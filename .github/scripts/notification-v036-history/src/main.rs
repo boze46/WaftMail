@@ -1,9 +1,29 @@
-use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+use windows::{
+    Data::Xml::Dom::XmlDocument,
+    UI::Notifications::{ToastNotification, ToastNotificationManager},
+    core::HSTRING,
+};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--control") {
+        send_control().expect("Native control notification must be accepted");
+        return;
+    }
     if let Err(error) = observe() {
         println!("windows_history=unavailable error={error}");
     }
+}
+
+fn send_control() -> windows::core::Result<()> {
+    let xml = XmlDocument::new()?;
+    xml.LoadXml(&HSTRING::from(
+        r#"<toast><visual><binding template="ToastGeneric"><text>Waft native control</text><text>Independent Windows notification</text></binding></visual></toast>"#,
+    ))?;
+    let toast = ToastNotification::CreateToastNotification(&xml)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("app.waftmail.desktop"))?
+        .Show(&toast)?;
+    println!("windows_native_control=accepted");
+    Ok(())
 }
 
 fn observe() -> windows::core::Result<()> {
