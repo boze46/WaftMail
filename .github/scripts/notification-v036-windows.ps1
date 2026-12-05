@@ -13,6 +13,7 @@ if ($installer.Count -ne 1) { throw 'Expected one candidate installer.' }
 $install = Start-Process $installer[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
 if ($install.ExitCode -ne 0) { throw 'Candidate installation failed.' }
 $app = $null
+$taskName = 'WaftNotificationTest'
 try {
     # Inspect the actual shortcut as well as the shell's asynchronously indexed app list.
     $identityLog = Join-Path $report 'windows-identity.log'
@@ -29,8 +30,13 @@ try {
     } catch {
         Add-Content $identityLog "shortcut_inspection_error=$($_.Exception.Message)"
     }
-    $entry = Get-StartApps | Where-Object AppID -eq 'app.waftmail.desktop'
-    Add-Content $identityLog "start_apps_initial=$([bool]$entry)"
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+        $entry = Get-StartApps | Where-Object AppID -eq 'app.waftmail.desktop'
+        if ($entry) { break }
+        Start-Sleep -Milliseconds 450
+    } until ([DateTime]::UtcNow -gt $deadline)
+    Add-Content $identityLog "start_apps_before_launch=$([bool]$entry)"
     $settingsPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
     foreach ($key in @($settingsPath, "$settingsPath\app.waftmail.desktop")) {
         if (Test-Path $key) {
@@ -40,7 +46,37 @@ try {
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Windows.Forms
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $app = Start-Process (Join-Path $installDir 'Waft.exe') -PassThru -RedirectStandardOutput (Join-Path $report 'app.log') -RedirectStandardError (Join-Path $report 'app-error.log')
+    $cli = Join-Path $PSHOME 'powershell.exe'
+    $launch = Join-Path $report 'launch-limited.ps1'
+    @'
+param([string]$InstallDir, [string]$Report)
+$env:GITHUB_ACTIONS = 'true'
+$env:WAFT_NOTIFICATION_QA_DIR = $Report
+$env:RUNNER_TEMP = Split-Path -Parent $Report
+$env:RUST_LOG = 'waftmail_lib::mail_notifications=debug'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$token = [Security.Principal.WindowsPrincipal]::new($identity)
+"app_token_elevated=$($token.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" |
+    Set-Content -Encoding utf8 (Join-Path $Report 'launch-token.log')
+Start-Process -FilePath (Join-Path $InstallDir 'Waft.exe') -Wait -RedirectStandardOutput (Join-Path $Report 'app.log') -RedirectStandardError (Join-Path $Report 'app-error.log')
+'@ | Set-Content -Encoding utf8 $launch
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launch`" -InstallDir `"$installDir`" -Report `"$report`""
+    $action = New-ScheduledTaskAction -Execute $cli -Argument $arguments
+    $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    while (!$app -and [DateTime]::UtcNow -lt $until) {
+        $app = Get-Process Waft -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (!$app) { Start-Sleep -Milliseconds 300 }
+    }
+    if (!$app) { throw 'The standard Windows user did not start the test Waft process.' }
+    $tokenLog = Join-Path $report 'launch-token.log'
+    Get-Content $tokenLog
+    if (!(Select-String -Path $tokenLog -SimpleMatch 'app_token_elevated=False' -Quiet)) {
+        throw 'The notifications test requires a standard Windows user token.'
+    }
     $log = Join-Path $report 'inbox-notification.log'
     $startup = [DateTime]::UtcNow.AddSeconds(30)
     while ([DateTime]::UtcNow -lt $startup) {
@@ -86,6 +122,7 @@ try {
     }
 } finally {
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id }
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     $uninstaller = Join-Path $installDir 'uninstall.exe'
     if (Test-Path -LiteralPath $uninstaller) { Start-Process $uninstaller -ArgumentList '/S' -Wait }
 }
