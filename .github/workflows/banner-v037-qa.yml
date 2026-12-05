@@ -1,0 +1,38 @@
+name: Waft v0.3.7 Windows banner on an available desktop
+on:
+  push:
+    branches: [peng/waft-v0.3.7-notification-banner-qa]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      RUST_LOG: 'waftmail_lib::mail_notifications=debug'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47564004814
+          name: notification-v037-windows-installer
+          path: ${{ runner.temp }}/waft-installer
+      - name: Check normal delivery with the native Windows Do not disturb switch off
+        shell: powershell
+        run: ./.github/scripts/qa-v037-windows-banner-settings.ps1
+      - name: Observe a banner after incremental inbox mail arrives
+        shell: powershell
+        env:
+          WAFT_NOTIFICATION_QA_DIR: ${{ runner.temp }}/waft-notification-v037
+        run: ./.github/scripts/notification-v036-windows.ps1 (Join-Path $env:RUNNER_TEMP 'waft-installer')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-v037-banner
+          path: ${{ runner.temp }}/waft-notification-v037
+          if-no-files-found: ignore
+          retention-days: 7
