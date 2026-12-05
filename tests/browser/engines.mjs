@@ -123,13 +123,15 @@ async function waitForChromiumPage(child, profile) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Chromium exited with " + (child.exitCode ?? child.signalCode) + ": " + output);
     }
-    let port;
-    try {
-      port = readFileSync(activePort, "utf8").match(/^(\d+)\r?\n/)?.[1];
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+    let port = output.match(/DevTools listening on ws:\/\/[^/]+:(\d+)\//)?.[1];
+    if (!port) {
+      try {
+        port = readFileSync(activePort, "utf8").match(/^(\d+)\r?\n/)?.[1];
+      } catch (error) {
+        // Windows can expose the file while Chromium still holds it open without sharing.
+        if (error.code !== "ENOENT" && error.code !== "EBUSY") throw error;
+      }
     }
-    port ??= output.match(/DevTools listening on ws:\/\/[^/]+:(\d+)\//)?.[1];
     if (port) {
       try {
         const response = await fetch("http://127.0.0.1:" + port + "/json/list", {
