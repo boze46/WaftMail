@@ -10,7 +10,8 @@ $directory = Join-Path $env:RUNNER_TEMP ("waft-mail-tls-" + [guid]::NewGuid())
 $now = [DateTimeOffset]::UtcNow
 $sha256 = [HashAlgorithmName]::SHA256
 $padding = [RSASignaturePadding]::Pkcs1
-$store = [X509Store]::new([StoreName]::Root, [StoreLocation]::CurrentUser)
+# CurrentUser\Root can open a consent dialog; the hosted VM has an isolated machine store.
+$store = [X509Store]::new([StoreName]::Root, [StoreLocation]::LocalMachine)
 $rootKey = [RSA]::Create(2048)
 $root = $null
 $publicRoot = $null
@@ -43,6 +44,7 @@ function New-LoopbackCertificate($Name, $DnsName, $From, $Until) {
 
 function Test-MailTls($Trusted) {
     $env:WAFT_TEST_MAIL_TLS_TRUSTED = $Trusted
+    Write-Host "Checking mail TLS with trusted root: $Trusted"
     cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml --lib mail_tls_trust_policy -- --ignored --nocapture
     if ($LASTEXITCODE -ne 0) { throw "Mail TLS regression failed with trusted root $Trusted." }
 }
@@ -64,10 +66,12 @@ try {
 
     $store.Open([OpenFlags]::ReadWrite)
     $storeOpen = $true
+    Write-Host 'Temporarily trusting the generated root in the virtual machine.'
     $store.Add($publicRoot)
     Test-MailTls '1'
 
     $store.Remove($publicRoot)
+    Write-Host 'Removed the generated root from the virtual machine.'
     Test-MailTls '0'
 } finally {
     if ($storeOpen) { $store.Remove($publicRoot) }
