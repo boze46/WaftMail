@@ -1,7 +1,5 @@
 name: Desktop notification acceptance
 on:
-  push:
-    branches: [peng/fix-background-mail-notifications]
   workflow_dispatch:
 permissions:
   contents: read
