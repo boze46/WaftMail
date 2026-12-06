@@ -1,12 +1,16 @@
 export const inspectWideMail = String.raw`(() => {
   const doc = document.querySelector('[data-tour=reader] iframe')?.contentDocument;
+  const slider = document.querySelector('[data-tour=reader] .waftmail-mail-scroll');
   const ink = doc?.getElementById("waft-test-ink");
   const last = doc?.getElementById("waft-test-last-column");
-  if (!ink || !last) return null;
+  if (!ink || !last || !slider?.getBoundingClientRect().width) return null;
   const width = doc.documentElement.clientWidth;
   const scrollWidth = doc.scrollingElement.scrollWidth;
   const color = doc.defaultView.getComputedStyle(ink).color;
-  doc.scrollingElement.scrollLeft = scrollWidth;
+  if (slider.value !== slider.max) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(slider, slider.max);
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  }
   const range = doc.createRange();
   range.selectNodeContents(last);
   const text = range.getBoundingClientRect();

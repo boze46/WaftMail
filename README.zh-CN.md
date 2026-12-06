@@ -27,6 +27,7 @@
 | 平台 | 安装包 |
 | --- | --- |
 | Apple 芯片 Mac | 下载 `*_aarch64.dmg`，打开后将 Waft 拖入「应用程序」。 |
+| Intel 芯片 Mac | 下载 `*_x64.dmg`，打开后将 Waft 拖入「应用程序」。 |
 | Windows x64 | 下载 `*_x64-setup.exe`。发布说明会标明签名状态。 |
 | Linux x64 | Ubuntu 或 Debian 用户可安装 `.deb`，也可为 `.AppImage` 添加执行权限后运行。 |
 

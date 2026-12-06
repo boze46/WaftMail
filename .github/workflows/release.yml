@@ -93,7 +93,7 @@ jobs:
             fi
             gh api "$run/jobs" | jq -e '
               [.jobs[] | select(.conclusion == "success") | .name] as $passed
-              | ["macOS (Apple silicon)", "Windows (x64)", "Linux (x64)"] - $passed | length == 0' >/dev/null
+              | ["macOS (Apple silicon)", "macOS (Intel)", "Windows (x64)", "Linux (x64)"] - $passed | length == 0' >/dev/null
           fi
           if git show-ref --verify --quiet "refs/tags/$tag" &&
              [[ "$(git rev-list -n 1 "refs/tags/$tag")" != "$sha" ]]; then
@@ -124,12 +124,24 @@ jobs:
         include:
           - name: macOS (Apple silicon)
             runner: macos-26
+            target: aarch64-apple-darwin
+            arch: arm64
             environment: macos-release
             artifact: release-macos-arm64
             installers: |
               src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
               src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app.tar.gz
               src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app.tar.gz.sig
+          - name: macOS (Intel)
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+            environment: macos-release
+            artifact: release-macos-x64
+            installers: |
+              src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Waft_x64.app.tar.gz
+              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Waft_x64.app.tar.gz.sig
           - name: Windows (x64)
             runner: windows-2025
             environment: windows-release
@@ -186,6 +198,9 @@ jobs:
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          MAC_TARGET: ${{ matrix.target }}
+          MAC_ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -201,11 +216,18 @@ jobs:
               exit 1
             fi
           done
-          pnpm tauri build --config "$RUNNER_TEMP/waft-updater.json" --target aarch64-apple-darwin --bundles app,dmg --ci -- --locked
+          pnpm tauri build --config "$RUNNER_TEMP/waft-updater.json" --target "$MAC_TARGET" --bundles app,dmg --ci -- --locked
 
-          bundle="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+          bundle="src-tauri/target/$MAC_TARGET/release/bundle/macos"
+          archive="$bundle/Waft.app.tar.gz"
+          if [[ "$MAC_ARCH" == x86_64 ]]; then
+            intel_archive="$bundle/Waft_x64.app.tar.gz"
+            mv "$archive" "$intel_archive"
+            pnpm tauri signer sign --app-version "${RELEASE_TAG#v}" "$intel_archive"
+            archive="$intel_archive"
+          fi
           unpacked="$(mktemp -d "$RUNNER_TEMP/waft-app-update.XXXXXX")"
-          tar -xzf "$bundle/Waft.app.tar.gz" -C "$unpacked"
+          tar -xzf "$archive" -C "$unpacked"
           app="$unpacked/Waft.app"
           test -s "$app/Contents/Resources/Assets.car"
           test -s "$app/Contents/Resources/icon.icns"
@@ -214,17 +236,25 @@ jobs:
           codesign --display --verbose=2 "$app" 2>&1 | grep -Fqx "TeamIdentifier=$APPLE_TEAM_ID"
           xcrun stapler validate "$app"
           spctl --assess --type execute "$app"
-          test "$(lipo -archs "$app/Contents/MacOS/Waft")" = arm64
+          test "$(lipo -archs "$app/Contents/MacOS/Waft")" = "$MAC_ARCH"
       - name: Notarize and verify the final macOS DMG
         if: runner.os == 'macOS'
         shell: bash
         env:
+          MAC_TARGET: ${{ matrix.target }}
+          MAC_ARCH: ${{ matrix.arch }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          bash .github/scripts/verify-macos-installer.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          bash .github/scripts/notarize-macos-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          shopt -s nullglob
+          installers=(src-tauri/target/"$MAC_TARGET"/release/bundle/dmg/*.dmg)
+          if (( ${#installers[@]} != 1 )); then
+            echo "::error::Expected one $MAC_ARCH DMG."
+            exit 1
+          fi
+          bash .github/scripts/verify-macos-installer.sh "${installers[0]}" "$MAC_ARCH"
+          bash .github/scripts/notarize-macos-dmg.sh "${installers[0]}"
       - name: Build the Windows NSIS installer
         if: runner.os == 'Windows'
         shell: pwsh

@@ -4,7 +4,7 @@
 
 ## 合并检查
 
-GitHub 的 `verify` 汇总 Apple 芯片 Mac、Windows x64 和 Linux x64 的检查。各平台按锁文件安装依赖、构建前端并运行 Rust 测试。macOS 会挂载 DMG 检查应用、Applications 链接和品牌布局，再从安装包复制应用，验证首次启动和合成邮箱初始化。Windows 会测试原生凭据存取与 NSIS 安装、启动和卸载。Linux 在隔离的 D-Bus 会话中验证 Secret Service 凭据读写，并安装 DEB 来检查实际 WebKitGTK 界面。Windows 和 Linux 运行会保存默认及窄窗的浅色、深色截图，并验证超宽正文的最后一列可见。截图和 Windows 测试安装包可在对应 Actions 运行的 Artifacts 下载。
+GitHub 的 `verify` 汇总 Apple 芯片 Mac、Intel 芯片 Mac、Windows x64 和 Linux x64 的检查。各平台按锁文件安装依赖、构建前端并运行 Rust 测试，也用合成邮件核对宽正文自适应和批量移至废纸篓。两种架构的 macOS runner 分别挂载自己的 DMG，核对二进制架构、Applications 链接和品牌布局，复制应用后验证启动及原生右键操作。Windows 会测试原生凭据存取与 NSIS 安装、启动和卸载。Linux 在隔离的 D-Bus 会话中验证 Secret Service 凭据读写，并安装 DEB 来检查实际 WebKitGTK 界面。Windows 和 Linux 运行会保存默认及窄窗的浅色、深色截图，并通过横向滚动条验证超宽正文的最后一列可见。截图和 Windows 测试安装包可在对应 Actions 运行的 Artifacts 下载。
 
 本机常用检查从仓库根目录运行。首次准备环境见 [README](../README.zh-CN.md)。
 
@@ -52,7 +52,7 @@ Windows CI 为脚本传入 `-VisualDirectory`，从已安装应用的原生标�
 ## 发布候选验收
 
 1. 确认标签指向的提交在三个平台的 CI 都通过。下载安装包，并按 [发版流程](releasing.md) 比较 SHA-256。
-2. Apple 芯片 Mac 打开正式 DMG，检查品牌背景、双语提示和拖拽位置，完成安装和首次启动，并核对签名、公证票据和应用版本。Windows 11 x64 验证 NSIS 交互安装、启动和卸载。Linux 验证 DEB 安装和卸载，以及 AppImage 启动。
+2. 分别在 Apple 芯片和 Intel 芯片 Mac 打开对应的正式 DMG，检查品牌背景、双语提示和拖拽位置，完成安装和首次启动，并核对架构、签名、公证票据和应用版本。Windows 11 x64 验证 NSIS 交互安装、启动和卸载。Linux 验证 DEB 安装和卸载，以及 AppImage 启动。
 3. 有已发布上一版时，用其创建测试邮箱、草稿和缓存后覆盖安装，核对数据与凭据仍可使用。首发验证空库情形。只使用独立测试用户和测试数据。
 4. 若官方包预设 Gmail 或 Outlook OAuth，用对应的测试账号验证首次登录、重启、同步和重新授权。用测试邮箱验证账号、收件人、附件和投递结果。记录使用的平台、版本及未覆盖的场景。
 5. 在发布说明或验收记录里写出版本、提交、平台、命令或步骤及实际结果。分别记录原生 CI、安装后升级、桌面交互和真实邮箱收发，标明未覆盖的实际环境。

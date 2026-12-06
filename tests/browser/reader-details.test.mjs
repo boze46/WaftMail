@@ -27,7 +27,7 @@ for (const engine of availableEngines()) {
         }
         assert.fail("Missing rendered state: " + expression);
       };
-      await read((await (bundle ??= buildTestBundle("reader-details.tsx", "fixture"))) + "\n;void 0");
+      await read((await (bundle ??= buildTestBundle("reader-details.tsx", "fixture", { styles: true }))) + "\n;void 0");
       for (const view of ["reader", "flow"]) {
         await read('fixture.open("' + view + '"); void 0');
         await until("!!document.querySelector('iframe')");
@@ -141,6 +141,96 @@ for (const engine of availableEngines()) {
         assert.equal(await read("fixture.inlineRequests()[2]"), "example:graph:inline:8");
         await read("fixture.resolveInline(); void 0");
         await until(doc + ".getElementById('meeting-screenshot')?.src.startsWith('data:image/png;')");
+      });
+
+      const table = '<table style="min-width:1440px;table-layout:fixed"><tr><td id="first-cell" style="width:1120px">December</td>' +
+        '<td id="last-cell" style="text-align:center"><a href="https://example.test/attendance">Final column</a></td></tr></table>';
+      const fixedTable = '<div style="width:1440px"><h1>Attendance report</h1>' + table + '</div>';
+      const openTemplate = async (view, body, marker) => {
+        await read(`fixture.open(${JSON.stringify(view)},"manual",${JSON.stringify({body})}); void 0`);
+        await until("document.querySelector('iframe')?.contentDocument?.documentElement?.dataset.waftmailBound === '1'");
+        await until(`${doc}.getElementById(${JSON.stringify(marker)}) !== null`);
+      };
+      const frame = "document.querySelector('iframe')";
+      const fits = `(() => {
+        const d = ${doc};
+        const cell = d.getElementById("last-cell").getBoundingClientRect();
+        return cell.width > 0 && cell.left >= 0 && cell.right <= d.defaultView.innerWidth + 1;
+      })()`;
+      const slider = 'document.querySelector(\'input[aria-label="横向滚动邮件正文"]\')';
+      await t.test("a fixed-width template fits the available width in both reading views", async () => {
+        await page.setViewport(1330, 850);
+        for (const view of ["reader", "flow"]) {
+          await openTemplate(view, fixedTable, "last-cell");
+          await until(`${frame}.clientWidth > 1150 && ${fits} && !${slider}`);
+          assert.ok(await read(`Number(${doc}.documentElement.style.zoom) > 0.8`));
+        }
+      });
+      await t.test("a clipped table is readable at desktop width and scrollable in a narrow reader", async () => {
+        await page.setViewport(1330, 850);
+        await openTemplate("reader", '<div style="width:100%;overflow:hidden">' + fixedTable + "</div>", "last-cell");
+        await until(`${frame}.clientWidth > 1150 && ${fits}`);
+        await page.setViewport(740, 560);
+        await until(`!!${slider} && ${frame}.clientWidth <= 740 && !${fits}`);
+        const point = await read(`(() => {
+          const rect = ${slider}.getBoundingClientRect();
+          return { x: rect.right - 3, y: rect.top + rect.height / 2 };
+        })()`);
+        await page.pointer("down", point.x, point.y, "left", 1);
+        await page.pointer("up", point.x, point.y, "left", 0);
+        await until(`${doc}.scrollingElement.scrollLeft > 0 && ${fits}`);
+        await until(`(() => {
+          const link = document.querySelector('[role=link][aria-label="Final column"]')?.getBoundingClientRect();
+          const frame = ${frame}.getBoundingClientRect();
+          return link && link.left >= frame.left && link.right <= frame.right;
+        })()`);
+        await read(`${doc}.scrollingElement.scrollLeft = 0`);
+        await until(`${slider}.valueAsNumber === 0 && !${fits}`);
+        await page.setViewport(1330, 850);
+        await until(`!${slider} && ${fits}`);
+        await read("fixture.nextMail(); void 0");
+        await until(`${frame}?.clientWidth === 716 && !${slider}`);
+      });
+      await t.test("a responsive wide picture and intentional vertical cropping retain their layout", async () => {
+        await page.setViewport(1330, 850);
+        const image = '<img id="photo" width="1440" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+rXCsAAAAASUVORK5CYII=">';
+        await openTemplate("reader", image, "photo");
+        await until(`${doc}.getElementById("photo").naturalWidth > 0`);
+        assert.equal(await read(`${frame}.clientWidth`), 716);
+        assert.equal(await read(`${doc}.getElementById("photo").clientWidth`), 716);
+        assert.equal(await read(`!!${slider}`), false);
+        await openTemplate("reader", '<div id="crop" style="overflow:hidden;height:12px">' + fixedTable + "</div>", "crop");
+        assert.ok(await read(`${doc}.getElementById("crop").scrollHeight > 12`));
+        assert.equal(await read(`${doc}.getElementById("crop").style.overflow`), "hidden");
+        assert.equal(await read(`!!${slider}`), false);
+      });
+      await t.test("a wide quoted reply can scroll after it is expanded", async () => {
+        await page.setViewport(740, 560);
+        await openTemplate("reader", '<p id="lead">Current reply</p><div class="gmail_quote">' + fixedTable + "</div>", "lead");
+        assert.equal(await read(`!!${slider}`), false);
+        const toggleQuote = (label) => read(`[...document.querySelectorAll("button")]
+          .find((button) => button.textContent.includes(${JSON.stringify(label)})).click()`);
+        await toggleQuote("展开历史引用");
+        await until(`!!${slider} && ${doc}.getElementById("last-cell").offsetWidth > 0`);
+        await toggleQuote("收起引用内容");
+        await until(`!${slider}`);
+      });
+      await t.test("a centered wide table keeps its first column reachable", async () => {
+        await page.setViewport(740, 560);
+        await openTemplate("reader", '<div style="display:flex;justify-content:center">' + table + '</div>', "first-cell");
+        await until(`!!${slider} && ${doc}.getElementById("first-cell").getBoundingClientRect().left >= 0`);
+      });
+      await t.test("a wide right-to-left table scrolls to its left edge", async () => {
+        await page.setViewport(740, 560);
+        await openTemplate("reader", '<p dir="rtl">رسالة تجريبية</p><style>html{direction:rtl}</style>' + table, "last-cell");
+        await until(`!!${slider} && Number(${slider}.min) < 0 && ${slider}.valueAsNumber === 0`);
+        const point = await read(`(() => {
+          const rect = ${slider}.getBoundingClientRect();
+          return {x: rect.left + 3, y: rect.top + rect.height / 2};
+        })()`);
+        await page.pointer("down", point.x, point.y, "left", 1);
+        await page.pointer("up", point.x, point.y, "left", 0);
+        await until(`${doc}.scrollingElement.scrollLeft < 0 && ${fits}`);
       });
     } finally {
       await browser.close();

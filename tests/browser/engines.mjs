@@ -387,12 +387,13 @@ export function availableEngines() {
  * The test code and the application modules it exercises, as one script for the page. It
  * defines the global `globalName`.
  */
-export async function buildTestBundle(entry = "entry.ts", globalName = "__waftBrowserTests") {
+export async function buildTestBundle(entry = "entry.ts", globalName = "__waftBrowserTests", { styles = false } = {}) {
   const { build } = await import("vite");
   const result = await build({
     configFile: false,
     root: repoRoot,
     logLevel: "silent",
+    plugins: styles ? [(await import("@tailwindcss/vite")).default()] : [],
     resolve: { alias: { "@": path.join(repoRoot, "src") } },
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
     build: {
@@ -405,5 +406,10 @@ export async function buildTestBundle(entry = "entry.ts", globalName = "__waftBr
   const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) => item.output);
   const chunk = outputs.find((item) => item.type === "chunk");
   if (!chunk) throw new Error("the test bundle is empty");
+  if (styles) {
+    const css = outputs.find((item) => item.type === "asset" && item.fileName.endsWith(".css"));
+    if (!css) throw new Error("the test stylesheet is empty");
+    return `document.head.appendChild(document.createElement("style")).textContent = ${JSON.stringify(css.source)};\n${chunk.code}`;
+  }
   return chunk.code;
 }

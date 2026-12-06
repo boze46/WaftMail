@@ -1543,7 +1543,7 @@ export const ThreadReader = memo(function ThreadReader({
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.14, ease: EASE_APPLE }}
-          className="max-w-[780px] mx-auto px-8 pt-4 pb-10 space-y-4"
+          className="waftmail-reading-column max-w-[780px] mx-auto px-8 pt-4 pb-10 space-y-4"
         >
             {/* Multi-Message Thread Header */}
             {!isSingleMessage && (

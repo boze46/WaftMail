@@ -14,6 +14,7 @@ import {
   restoreDocumentTranslation,
 } from "@/lib/emailTranslator";
 import * as ContextMenu from "@radix-ui/react-context-menu";
+import { MoveHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { openMailLink } from "@/lib/mailConfirmation";
 import { dispatchMailTextAction } from "@/lib/mailTextSelection";
@@ -25,6 +26,40 @@ interface RenderedLink {
   href: string;
   label: string;
   rects: { left: number; top: number; width: number; height: number }[];
+}
+
+const OVERFLOW_TOLERANCE = 4;
+
+function keepWideTablesReachable(doc: Document, viewportWidth: number) {
+  const view = doc.defaultView;
+  if (!view) return;
+  const clipped = new Set<HTMLElement>();
+  const centered = new Set<HTMLElement>();
+  for (const table of doc.querySelectorAll("table")) {
+    const bounds = table.getBoundingClientRect();
+    if (bounds.width <= viewportWidth + OVERFLOW_TOLERANCE || bounds.height === 0) continue;
+    for (let wrapper = table.parentElement; wrapper && wrapper !== doc.body; wrapper = wrapper.parentElement) {
+      if (clipped.has(wrapper) || !wrapper.clientWidth || !wrapper.clientHeight) continue;
+      const left = wrapper.getBoundingClientRect().left + wrapper.clientLeft;
+      const right = left + wrapper.clientWidth;
+      if (bounds.left >= left - OVERFLOW_TOLERANCE && bounds.right <= right + OVERFLOW_TOLERANCE) continue;
+      const style = view.getComputedStyle(wrapper);
+      if (wrapper === table.parentElement &&
+          (style.display === "flex" || style.display === "inline-flex") &&
+          style.flexDirection === "row" && style.justifyContent === "center") {
+        centered.add(wrapper);
+      }
+      if ((style.overflowX === "hidden" || style.overflowX === "clip") &&
+          style.overflowY !== "auto" && style.overflowY !== "scroll" &&
+          wrapper.scrollHeight <= wrapper.clientHeight + OVERFLOW_TOLERANCE) {
+        clipped.add(wrapper);
+      }
+    }
+  }
+  // A fixed-width table can otherwise be cut off before it reaches the iframe's scroll area.
+  for (const wrapper of clipped) wrapper.style.setProperty("overflow", "visible", "important");
+  // A centered flex child can protrude past the start of the scroll area.
+  for (const wrapper of centered) wrapper.style.setProperty("justify-content", "safe center", "important");
 }
 
 function renderedLinks(doc: Document): RenderedLink[] {
@@ -126,6 +161,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   }, [activeHref]);
   const menuLink = useRef<RenderedLink | null>(null);
   const [height, setHeight] = useState(140);
+  const [horizontalScroll, setHorizontalScroll] = useState<{ min: number; max: number; left: number } | null>(null);
   const [quotesExpanded, setQuotesExpanded] = useState(false);
   // Height changes animate only after the first measurement, so a freshly opened mail
   // appears at its real size instead of visibly growing from the placeholder height.
@@ -204,6 +240,16 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   const measureNow = useCallback((doc: Document) => {
     if (!doc.body || doc !== iframeRef.current?.contentDocument) return;
     perfTime("waft:mail-measure", () => {
+      const scroll = doc.scrollingElement ?? doc.documentElement;
+      const overflow = scroll.scrollWidth - scroll.clientWidth;
+      let horizontal = null;
+      if (overflow > OVERFLOW_TOLERANCE) {
+        const rtl = doc.defaultView?.getComputedStyle(scroll).direction === "rtl";
+        const min = rtl ? -overflow : 0;
+        const max = rtl ? 0 : overflow;
+        horizontal = { min, max, left: Math.round(Math.min(max, Math.max(min, scroll.scrollLeft))) };
+      }
+      setHorizontalScroll((old) => jsonEqual(old, horizontal) ? old : horizontal);
       const nextLinks = renderedLinks(doc);
       setLinks((old) => jsonEqual(old, nextLinks) ? old : nextLinks);
       // Measure body rather than documentElement so shrinking translated text contracts iframe cleanly
@@ -235,17 +281,23 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
     (doc: Document) => {
       const iframe = iframeRef.current;
       const container = containerRef.current;
-      if (!doc.body || !iframe) return;
+      if (!doc.body || !iframe || doc !== iframe.contentDocument) return;
 
-      const availWidth = container?.clientWidth || iframe.clientWidth || 680;
-      lastWidthRef.current = availWidth;
-
+      const viewportWidth = () => container?.clientWidth || iframe.clientWidth || 680;
+      const contentWidth = () => Math.max(doc.body.scrollWidth, doc.documentElement.scrollWidth);
+      let availWidth = viewportWidth();
       doc.documentElement.style.zoom = "1";
-      const naturalWidth = Math.max(
-        doc.body.scrollWidth,
-        doc.documentElement.scrollWidth
-      );
-      const fit = availWidth > 120 && naturalWidth > availWidth + 4 ? availWidth / naturalWidth : 1;
+      keepWideTablesReachable(doc, availWidth);
+      let naturalWidth = contentWidth();
+      if (container && container.dataset.mailWide === undefined &&
+          availWidth > 120 && naturalWidth > availWidth + OVERFLOW_TOLERANCE) {
+        // Measure the fit against the expanded column before rendering its scroll control.
+        container.dataset.mailWide = "";
+        availWidth = viewportWidth();
+        naturalWidth = contentWidth();
+      }
+      lastWidthRef.current = availWidth;
+      const fit = availWidth > 120 && naturalWidth > availWidth + OVERFLOW_TOLERANCE ? availWidth / naturalWidth : 1;
       // Once fitting would make the whole message too small, keep its text at full size.
       const scale = fit >= 0.55 ? fit : 1;
       scaleRef.current = scale;
@@ -386,6 +438,8 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
 
     if (doc.documentElement.dataset.waftmailBound !== "1") {
       doc.documentElement.dataset.waftmailBound = "1";
+      // Keep the column expanded until this document is replaced, including after it fits.
+      if (containerRef.current) delete containerRef.current.dataset.mailWide;
 
       if (isDarkActive) {
         perfTime("waft:dark-layer2", () => applyDarkLuminanceInversion(doc, declaresDarkScheme));
@@ -417,7 +471,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
       });
       for (const img of imgs) {
         if (!img.complete) {
-          img.addEventListener("load", () => measureHeight(doc), { once: true });
+          img.addEventListener("load", () => recomputeScale(doc), { once: true });
           img.addEventListener("error", () => measureHeight(doc), { once: true });
         }
       }
@@ -465,6 +519,7 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
     measureQueue.current?.flush();
     quotesExpandedRef.current = false;
     setLinks([]);
+    setHorizontalScroll(null);
     menuLink.current = null;
     setQuotesExpanded(false);
     setSettled(false);
@@ -502,10 +557,10 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
   useEffect(() => {
     quotesExpandedRef.current = quotesExpanded;
     const doc = iframeRef.current?.contentDocument;
-    if (!doc) return;
+    if (!doc || doc.documentElement?.dataset.waftmailBound !== "1") return;
     doc.documentElement.classList.toggle("waftmail-quotes-open", quotesExpanded);
-    measureHeight(doc);
-  }, [quotesExpanded, measureHeight]);
+    recomputeScale(doc);
+  }, [quotesExpanded, recomputeScale]);
 
   const hasQuoteMarker = html.includes("waftmail-quote-block");
   const activate = (link: RenderedLink) => {
@@ -525,6 +580,27 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
 
   return (
     <div ref={containerRef} className="w-full min-w-0">
+      {horizontalScroll && (
+        <div className="mb-2 flex items-center gap-2 text-[var(--waftmail-ink-3)]">
+          <MoveHorizontal aria-hidden="true" className="size-4 shrink-0" />
+          <input
+            type="range"
+            min={horizontalScroll.min}
+            max={horizontalScroll.max}
+            value={horizontalScroll.left}
+            aria-label={uiText("横向滚动邮件正文")}
+            title={uiText("横向滚动邮件正文")}
+            className="waftmail-mail-scroll h-5 min-w-0 flex-1 cursor-ew-resize rounded-md focus-visible:outline-2 focus-visible:outline-[var(--waftmail-accent)]"
+            onChange={(event) => {
+              const doc = iframeRef.current?.contentDocument;
+              const scroll = doc?.scrollingElement;
+              if (!doc || !scroll) return;
+              scroll.scrollLeft = event.currentTarget.valueAsNumber;
+              measureHeight(doc);
+            }}
+          />
+        </div>
+      )}
       <div className="relative isolate">
       <iframe
         ref={iframeRef}

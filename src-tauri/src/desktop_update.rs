@@ -57,6 +57,7 @@ pub(crate) fn begin_activity() -> Result<UpdateActivity<'static>, String> {
 pub(crate) fn desktop_update_target(app: tauri::AppHandle) -> Option<&'static str> {
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "darwin-aarch64",
+        ("macos", "x86_64") => "darwin-x86_64",
         ("windows", "x86_64") => "windows-x86_64",
         _ => return None,
     };

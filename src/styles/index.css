@@ -316,6 +316,32 @@ body.waftmail-resizing iframe {
   animation: waftmail-pop-out 110ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.waftmail-reading-column:has([data-mail-wide]) {
+  max-width: none;
+}
+
+@media (forced-colors: none) {
+  .waftmail-mail-scroll {
+    appearance: none;
+    background: transparent;
+  }
+
+  .waftmail-mail-scroll::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--waftmail-wash-strong);
+  }
+
+  .waftmail-mail-scroll::-webkit-slider-thumb {
+    appearance: none;
+    width: 32px;
+    height: 8px;
+    margin-top: -2px;
+    border-radius: 999px;
+    background: var(--waftmail-scroll-thumb-hover);
+  }
+}
+
 /* The thumb is always drawn. Showing it only while the pointer was over the pane relied on
    the web view repainting the scrollbar when the pane's hover state changed, which WebView2
    and WebKit do only once the scrollbar itself is touched or scrolled. The whole 10px strip

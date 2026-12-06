@@ -26,6 +26,11 @@ jobs:
           - name: macOS (Apple silicon)
             runner: macos-26
             target: aarch64-apple-darwin
+            arch: arm64
+          - name: macOS (Intel)
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
           - name: Windows (x64)
             runner: windows-2025
             target: x86_64-pc-windows-msvc
@@ -92,10 +97,17 @@ jobs:
         env:
           WAFT_REQUIRE_BROWSER: "1"
         run: WAFT_QA_SCREENSHOT_DIR="$RUNNER_TEMP/waft-community-ui/account-sync" node --test --test-name-pattern '^Chromium:' tests/browser/account-sync.test.mjs
+      - name: Verify wide mail and batch trash
+        shell: bash
+        env:
+          WAFT_REQUIRE_BROWSER: "1"
+        run: |
+          export WAFT_QA_SCREENSHOT_DIR="$RUNNER_TEMP/waft-community-ui/batch-trash"
+          node --test --test-name-pattern '^Chromium:' tests/browser/reader-details.test.mjs tests/browser/batch-trash.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: community-ui-${{ runner.os }}
+          name: community-ui-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-community-ui
           retention-days: 7
       - name: Run Rust tests
@@ -103,6 +115,8 @@ jobs:
       - name: Test the macOS WebDAV credential in an isolated keychain
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          MAC_TARGET: ${{ matrix.target }}
         run: |
           original="$(security default-keychain -d user | tr -d '" ' )"
           keychain="$RUNNER_TEMP/waft-webdav.keychain-db"
@@ -110,7 +124,7 @@ jobs:
           trap 'security default-keychain -d user -s "$original"; security delete-keychain "$keychain"' EXIT
           security default-keychain -d user -s "$keychain"
           security unlock-keychain -p waftmail-ci-keychain "$keychain"
-          cargo test --locked --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
+          cargo test --locked --target "$MAC_TARGET" --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
       - name: Test the Windows WebDAV credential store
         if: runner.os == 'Windows'
         run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
@@ -125,13 +139,16 @@ jobs:
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          MAC_TARGET: ${{ matrix.target }}
+          MAC_ARCH: ${{ matrix.arch }}
         run: |
-          pnpm tauri build --debug --target aarch64-apple-darwin --bundles app,dmg --ci --no-sign -- --locked
-          bash .github/scripts/verify-macos-installer.sh src-tauri/target/aarch64-apple-darwin/debug/bundle/dmg/*.dmg --ci-install
+          test "$(uname -m)" = "$MAC_ARCH"
+          pnpm tauri build --debug --target "$MAC_TARGET" --bundles app,dmg --ci --no-sign -- --locked
+          bash .github/scripts/verify-macos-installer.sh src-tauri/target/"$MAC_TARGET"/debug/bundle/dmg/*.dmg "$MAC_ARCH" --ci-install
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'macOS' && (success() || failure())
         with:
-          name: macos-arm64-appearance
+          name: macos-${{ matrix.arch }}-appearance
           path: ${{ runner.temp }}/waft-macos-appearance/*.png
           if-no-files-found: ignore
           retention-days: 7

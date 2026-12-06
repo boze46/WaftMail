@@ -6,6 +6,7 @@ import { ThreadReader } from "@/components/ThreadReader";
 import { applyUiLanguage } from "@/i18n";
 import { api } from "@/lib/tauri";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
+import "@/styles/index.css";
 import type { Account, MessageDetail, ThreadDetail, ThreadSummary } from "@/types/mail";
 
 const from = { name: "Mira Chen", email: "mira@example.test" };
@@ -81,12 +82,15 @@ layoutMail.messages[1].htmlBody = [
 let root: Root | undefined;
 let requests: string[] = [];
 let submitted: string[] = [];
+let templateSequence = 0;
 export const translations = () => requests;
 export const translationInput = () => submitted;
-export function open(view = "reader", mode = "suggest", { conversation = false, hasLocalResult = true, layout = false, inline = false } = {}) {
+export function open(view = "reader", mode = "suggest", { conversation = false, hasLocalResult = true, layout = false, inline = false, body = "" } = {}) {
   if (root) flushSync(() => root!.unmount());
   applyUiLanguage("zh-CN");
-  const source = inline ? inlineMail : layout ? layoutMail : conversation ? thread : first;
+  const source = body ? example("template-" + (++templateSequence))
+    : inline ? inlineMail : layout ? layoutMail : conversation ? thread : first;
+  if (body) source.messages[0].htmlBody = body;
   const detail = hasLocalResult ? source : {
     ...source, messages: source.messages.map((message) => ({ ...message, securityAnalysis: undefined })),
   };
