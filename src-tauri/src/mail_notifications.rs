@@ -107,8 +107,25 @@ mod macos {
         notification
     }
 
+    extern "C" fn delivered(error: *const std::ffi::c_char) {
+        if error.is_null() {
+            tracing::debug!("desktop new-mail notification requested");
+        } else {
+            let error = unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy();
+            tracing::warn!(%error, "could not show desktop new-mail notification");
+        }
+    }
+
     pub(super) fn show(app: &AppHandle, body: &'static str) -> bool {
         if let Err(error) = app.run_on_main_thread(move || {
+            if objc2::available!(macos = 10.14) {
+                extern "C" {
+                    fn waft_deliver_notification(body: *const std::ffi::c_char, complete: extern "C" fn(*const std::ffi::c_char));
+                }
+                let body = std::ffi::CString::new(body).expect("localized notification text has no NUL");
+                unsafe { waft_deliver_notification(body.as_ptr(), delivered) };
+                return;
+            }
             let center = NSUserNotificationCenter::defaultUserNotificationCenter();
             DELEGATE.with(|delegate| {
                 // The delegate is unretained by the center. Keep it on the main thread.

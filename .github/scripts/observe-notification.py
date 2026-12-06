@@ -285,6 +285,7 @@ report = dict(permission=permission, history=history, mail=mail, banner=banner, 
 print(json.dumps(report, indent=2), flush=True)
 assert wait_file("finished")["ok"]
 assert history["requested"] is False and mail["requested"] and not mail["duplicate"]
+assert permission["state"] == "allowed", "Waft could not confirm that the system allowed notifications"
 assert historical_banner is None and baseline["peakRms"] < .0005, "Historical import produced a banner or sound"
 assert banner, "No visible new-mail banner matched the isolated desktop screenshots"
 assert report["soundObserved"], "No new-mail sound measured against calibrated system audio"
