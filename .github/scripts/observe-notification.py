@@ -284,9 +284,19 @@ def contains_banner(files):
     for path in files:
         cmd = [tesseract, str(path), "stdout", "--psm", "11"]
         text = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
+        if not mac and "you have new mail" not in " ".join(text.lower().split()):
+            # Wallpaper and unrelated windows can interleave OCR lines with the native toast.
+            # Read the banner area again at a larger scale while retaining the untouched screenshot.
+            from PIL import Image
+            with Image.open(path) as frame:
+                w, h = frame.size
+                toast = frame.crop((max(0, w - 395), max(0, h - 180), w, h - 42)).convert("L")
+                tmp = io.BytesIO()
+                toast.resize((toast.width * 3, toast.height * 3)).save(tmp, format="PNG")
+            text += "\n" + subprocess.check_output([tesseract, "stdin", "stdout", "--psm", "6"], input=tmp.getvalue(),
+                                                    stderr=subprocess.DEVNULL).decode("utf-8")
         path.with_suffix(".txt").write_text(text, encoding="utf-8")
-        body = " ".join(text.lower().split())
-        if "you have new mail" in body:
+        if "you have new mail" in " ".join(text.lower().split()):
             return path.name
     return None
 
