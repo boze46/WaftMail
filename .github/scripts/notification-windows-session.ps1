@@ -62,6 +62,21 @@ if ($window) {
             Note "Switched $name to $($toggle.Current.ToggleState)"
         }
     }
+    # Verify what Waft itself reads when the user turns off system notifications before first launch.
+    $idCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'SystemSettings_Notifications_ShowAppNotifications_ToggleSwitch')
+    $master = $window.FindFirst($scope, $idCondition).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($master.Current.ToggleState -eq 'On') { $master.Toggle() }
+    $marker = Join-Path $dir 'check-system-off'
+    New-Item -ItemType File $marker -Force | Out-Null
+    try {
+        Start-Sleep -Milliseconds 700
+        $probe = Start-Process (Join-Path $env:LOCALAPPDATA 'WaftAcceptance\Waft.exe') -PassThru
+        if (!$probe.WaitForExit(25000)) { throw 'Waft did not finish its disabled-permission check' }
+    } finally {
+        Remove-Item $marker -ErrorAction SilentlyContinue
+        $master = $window.FindFirst($scope, $idCondition).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($master.Current.ToggleState -eq 'Off') { $master.Toggle() }
+    }
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
 }
 foreach ($name in @('Notification.Default','SystemNotification')) {

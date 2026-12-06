@@ -22,6 +22,12 @@ fn record(dir: &Path, name: &str, value: serde_json::Value) {
 pub(crate) fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let dir = Path::new(env!("WAFT_NOTIFICATION_SMOKE_DIR"));
+        if dir.join("check-system-off").exists() {
+            let state = tauri::async_runtime::block_on(mail_notifications::permission::notification_permission(app.clone()));
+            record(dir, "system-off", json!({"state": state}));
+            app.exit(0);
+            return;
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tauri::async_runtime::block_on(run(&app, dir))
         }));

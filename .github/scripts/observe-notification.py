@@ -86,7 +86,7 @@ def allow_on_mac(settings=False):
                             return
 
 
-def click_mac_permission_switch(attempt):
+def click_mac_permission_switch(attempt, enable=True):
     # Some hosted desktops expose the Settings pixels but no AX windows to Python.
     # Target the actual Waft permission row inside the visible Settings window.
     import Quartz as cg
@@ -109,9 +109,9 @@ def click_mac_permission_switch(attempt):
             continue
         x = int(panel["X"] + panel["Width"] - 52)
         y = int((int(word["top"]) + int(word["height"]) / 2) / scale)
-        # Enabled switches are blue on this clean runner. Do not toggle an enabled switch off.
+        # Enabled switches are blue on this clean runner. Only request the intended transition.
         row = screen.crop((int((x-17)*scale), int((y-5)*scale), int((x+17)*scale), int((y+5)*scale))).convert("RGB")
-        if any(b > r + 40 and b > g + 15 for r, g, b in row.getdata()):
+        if any(b > r + 40 and b > g + 15 for r, g, b in row.getdata()) == enable:
             return
         if attempt % 2:
             for kind in (cg.kCGEventLeftMouseDown, cg.kCGEventLeftMouseUp):
@@ -466,9 +466,20 @@ if meter_path.exists():
     # A native system-sounds session peak AND physical render endpoint peak must each clear their controls.
     report["mixerSoundObserved"] = all(reference[k] > .001 and arrival[k] > max(.001, quiet[k] * 4) for k in quiet)
     report["soundObserved"] |= report["mixerSoundObserved"]
+assert wait_file("finished")["ok"]
+if mac:
+    # Read through the same installed Waft permission command after actually turning the OS control off.
+    time.sleep(1)
+    subprocess.run(["open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop"], check=True)
+    for attempt in range(5):
+        time.sleep(.8)
+        click_mac_permission_switch(attempt, enable=False)
+    (root / "check-system-off").touch()
+    subprocess.run(["open", "-n", "/Applications/Waft.app"], check=True)
+report["systemPermissionDisabled"] = wait_file("system-off", 20)
 (root / "observation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 print(json.dumps(report, indent=2), flush=True)
-assert wait_file("finished")["ok"]
+assert report["systemPermissionDisabled"]["state"] == "denied", "Waft did not report the actual disabled system setting"
 assert history["requested"] is False and mail["requested"] and not mail["duplicate"]
 assert permission["state"] == "allowed", "Waft could not confirm that the system allowed notifications"
 assert historical_banner is None and baseline["peakRms"] < .0005, "Historical import produced a banner or sound"

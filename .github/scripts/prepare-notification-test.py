@@ -49,6 +49,6 @@ for module in ("notification_desktop", "notification_inbox"):
 # Keep the native submission HRESULT in the test evidence without capturing mail or unrelated logs.
 logger = "    tracing_subscriber::fmt()"
 assert text.count(logger) == 1
-text = text.replace(logger, logger + '\n        .with_ansi(false).with_writer(std::fs::File::create(std::path::Path::new(env!("WAFT_NOTIFICATION_SMOKE_DIR")).join("native.log")).unwrap())')
+text = text.replace(logger, logger + '\n        .with_ansi(false).with_writer(std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(env!("WAFT_NOTIFICATION_SMOKE_DIR")).join("native.log")).unwrap())')
 text = text.replace('"waftmail=info".into()', '"waftmail_lib::mail_notifications=debug".into()')
 lib.write_text(text, encoding="utf-8")
