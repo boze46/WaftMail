@@ -1,8 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$bin = Join-Path $env:RUNNER_TEMP 'waft-0.3.9-setup.exe'
-curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.9/Waft_0.3.9_x64-setup.exe -o $bin
-if ($LASTEXITCODE) { throw 'Could not obtain previous public installer' }
+$bin = $env:WAFT_STAGE_OLD_INSTALLER
+if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { throw 'The test-signed previous installer is missing' }
 $dir = Join-Path $env:LOCALAPPDATA 'Waft'
 $db = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'app.waftmail.desktop\waftmail.sqlite'
 if ((Test-Path $dir) -or (Test-Path $db)) { throw 'An unused runner profile is required' }
