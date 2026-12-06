@@ -209,6 +209,25 @@ def windows_audio(cable=False):
         (root / (prefix + "audio-error.txt")).write_text(str(error), encoding="utf-8")
 
 
+def windows_meters():
+    import comtypes
+    from pycaw.api.endpointvolume import IAudioMeterInformation
+    from pycaw.pycaw import AudioUtilities
+    try:
+        speakers = AudioUtilities.GetSpeakers()
+        endpoint = speakers._dev.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None).QueryInterface(IAudioMeterInformation)
+        sessions, refresh_at = [], 0
+        with (root / "windows-meters.csv").open("w", buffering=1) as out:
+            while True:
+                if time.monotonic() > refresh_at:
+                    sessions = [s._ctl.QueryInterface(IAudioMeterInformation) for s in AudioUtilities.GetAllSessions() if s.ProcessId == 0]
+                    refresh_at = time.monotonic() + .45
+                print(time.time(), endpoint.GetPeakValue(), max((s.GetPeakValue() for s in sessions), default=0), sep=",", file=out)
+                time.sleep(.015)
+    except Exception as error:
+        (root / "windows-meters-error.txt").write_text(str(error))
+
+
 def dshow_audio():
     errors = (root / "dshow-device.log").open("wb")
     recorder = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-f", "dshow",
@@ -299,7 +318,9 @@ if sys.argv[1:2] == ["--prepare-windows-desktop"]:
 
 # Separate PortAudio processes prevent two streams from reinitializing the same native library.
 if sys.argv[1:2] == ["--record-windows"]:
-    if sys.argv[2] == "dshow":
+    if sys.argv[2] == "meters":
+        windows_meters()
+    elif sys.argv[2] == "dshow":
         dshow_audio()
     else:
         windows_audio(cable=sys.argv[2] == "cable")
@@ -336,7 +357,7 @@ if mac:
 else:
     subprocess.run([sys.executable, __file__, "--volume-windows"], check=False)
     recorders = [subprocess.Popen([sys.executable, __file__, "--record-windows", device])
-                 for device in ("system", "cable", "dshow")]
+                 for device in ("system", "cable", "dshow", "meters")]
 time.sleep(2)
 (root / "import").touch()
 history = wait_file("import")
@@ -356,6 +377,8 @@ else:
     with wave.open(tone, "wb") as clip:
         clip.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
         clip.writeframes(b"".join(struct.pack("<h", int(6500 * math.sin(2 * math.pi * 660 * i / 48000))) for i in range(24000)))
+    # SND_SYSTEM routes the control through the Windows system-notification audio session.
+    winsound.PlaySound("SystemNotification", winsound.SND_ALIAS | 0x00200000)
     winsound.PlaySound(tone.getvalue(), winsound.SND_MEMORY)
     # Verify the selected native render endpoint too; both tones are outside the mail window.
     import pyaudiowpatch as pa
@@ -430,6 +453,19 @@ if mac:
 report = dict(permission=permission, history=history, mail=mail, banner=banner, bannerSource=banner_source, historicalBanner=historical_banner,
               historyAudio=baseline, notificationAudio=sound, calibrationAudio=control, measuringEndpoint=prefix or "system",
               soundObserved=control["peakRms"] > .0005 and sound["peakRms"] > max(.0005, baseline["peakRms"] * 4))
+report["pcmSoundObserved"] = report["soundObserved"]
+meter_path = root / "windows-meters.csv"
+if meter_path.exists():
+    with meter_path.open() as file:
+        meters = [(float(t), float(endpoint), float(system)) for t, endpoint, system in csv.reader(file)]
+    def peaks(start, duration):
+        values = [(e, s) for t, e, s in meters if start <= t < start + duration]
+        return {"endpointPeak": max((e for e, _ in values), default=0), "systemSoundPeak": max((s for _, s in values), default=0)}
+    quiet, arrival, reference = peaks(history["timeMs"] / 1000, 3.6), peaks(mail["timeMs"] / 1000, 5), peaks(calibration, 4)
+    report["windowsAudioMixer"] = {"history": quiet, "mail": arrival, "calibration": reference}
+    # A native system-sounds session peak AND physical render endpoint peak must each clear their controls.
+    report["mixerSoundObserved"] = all(reference[k] > .001 and arrival[k] > max(.001, quiet[k] * 4) for k in quiet)
+    report["soundObserved"] |= report["mixerSoundObserved"]
 (root / "observation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 print(json.dumps(report, indent=2), flush=True)
 assert wait_file("finished")["ok"]

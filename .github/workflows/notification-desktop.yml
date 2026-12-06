@@ -68,6 +68,15 @@ jobs:
       - name: Install Mac bundle and observation tools
         if: runner.os == 'macOS'
         run: |
+          # GitHub's configure-system.sh unloads notificationcenterui. Local mail needs its GUI agent.
+          domain="gui/$(id -u)"
+          plist=/System/Library/LaunchAgents/com.apple.notificationcenterui.plist
+          label=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist")
+          launchctl print-disabled "$domain" | grep -i notification > "$WAFT_NOTIFICATION_SMOKE_DIR/mac-agent-before.txt" || true
+          launchctl enable "$domain/$label"
+          if ! launchctl print "$domain/$label" >/dev/null 2>&1; then launchctl bootstrap "$domain" "$plist"; fi
+          launchctl kickstart "$domain/$label"
+          launchctl print "$domain/$label" > "$WAFT_NOTIFICATION_SMOKE_DIR/mac-agent-after.txt"
           cp -R src-tauri/target/debug/bundle/macos/Waft.app /Applications/Waft.app
           codesign --force --deep --sign - /Applications/Waft.app
           command -v tesseract || brew install tesseract
