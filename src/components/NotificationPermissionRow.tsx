@@ -24,7 +24,10 @@ export function NotificationPermissionRow({ onboarding = false }: { onboarding?:
   const refresh = useCallback(async () => {
     const id = ++revision.current;
     const value = await api.notificationPermission().catch(() => "unknown" as const);
-    if (id === revision.current) setState(value);
+    if (id === revision.current) {
+      setState(value);
+      setFailed(false);
+    }
   }, []);
   useEffect(() => {
     void refresh();
@@ -58,7 +61,7 @@ export function NotificationPermissionRow({ onboarding = false }: { onboarding?:
       <div role="status" className="text-[12px] text-[var(--waftmail-ink-2)]">
         {failed ? uiText("无法打开系统通知设置，请在系统设置中查看 Waft 的通知。") : permissionLabel(state)}
       </div>
-      <PressButton size="sm" disabled={pending} onClick={() => void act()}>
+      <PressButton size="sm" variant="subtle" disabled={pending} onClick={() => void act()}>
         {request ? uiText("允许通知") : uiText("打开系统通知设置")}
       </PressButton>
     </div>

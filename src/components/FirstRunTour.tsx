@@ -231,6 +231,7 @@ function TourCard({
   onBack,
   onDismiss,
 }: TourCardProps) {
+  const notificationsEnabled = useWaftmailStore((s) => s.settings.newMailNotifications);
   const cardRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const titleId = useId();
@@ -298,7 +299,7 @@ function TourCard({
       >
         {body}
       </p>
-      {step.id === "sidebar" && <TourNotificationPermission />}
+      {step.id === "sidebar" && notificationsEnabled && <NotificationPermissionRow onboarding />}
 
       <div className="mt-4 flex items-center justify-between gap-2">
         {dismiss ? (
@@ -327,11 +328,6 @@ function TourCard({
       </div>
     </motion.div>
   );
-}
-
-function TourNotificationPermission() {
-  const enabled = useWaftmailStore((s) => s.settings.newMailNotifications);
-  return enabled ? <NotificationPermissionRow onboarding /> : null;
 }
 
 function Tour() {

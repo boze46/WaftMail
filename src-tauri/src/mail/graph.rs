@@ -109,7 +109,7 @@ pub(crate) async fn sync_graph_folders_at(
             Ok(count) => {
                 total += count;
                 if folder.role == "inbox" {
-                    db.finish_inbox_notifications(account_id)?;
+                    db.finish_inbox_notifications(account_id);
                 }
             }
             Err(error) if first_sync_error.is_none() => first_sync_error = Some(error),

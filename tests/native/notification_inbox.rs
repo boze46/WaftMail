@@ -8,7 +8,7 @@ pub(crate) async fn receive(
     db: &Database, account: &str, messages: usize, other_fails: bool, directory: &Path,
 ) -> (Database, Result<usize, String>) {
     let last_synced = db.get_account(account).unwrap().unwrap().last_synced_at;
-    let tracked = db.track_sync_changes(account).track_inbox_notifications(account, last_synced).unwrap();
+    let tracked = db.track_sync_changes(account).track_inbox_notifications(account, last_synced);
     let (client, peer) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
         let (reader, mut writer) = tokio::io::split(peer);

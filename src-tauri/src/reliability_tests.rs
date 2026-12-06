@@ -729,12 +729,17 @@ fn incoming_notification_counts_only_new_unread_inbox_mail() {
     let db = Database::open_in_memory().unwrap();
     let account = account(&db);
     let inbox = format!("{account}:inbox");
-    let initial = db.clone().track_inbox_notifications(&account, None).unwrap();
+    let initial = db.clone().track_inbox_notifications(&account, None);
     initial.upsert_message(source(&account, &inbox, 42, "initial")).unwrap();
     assert_eq!(initial.take_new_inbox_count(), 0);
 
+    // Even if a non-inbox folder later marks the account synced, its first inbox stays silent.
+    let pending = db.clone().track_inbox_notifications(&account, Some(60_200));
+    pending.upsert_message(source(&account, &inbox, 43, "folder became visible")).unwrap();
+    assert_eq!(pending.take_new_inbox_count(), 0);
     // An upgraded mailbox with no inbox-specific cursor uses the legacy one-minute overlap.
-    let tracked = db.track_sync_changes(&account).track_inbox_notifications(&account, Some(60_200)).unwrap();
+    db.clear_sync_cursor(&account, "inbox_notification_round").unwrap();
+    let tracked = db.track_sync_changes(&account).track_inbox_notifications(&account, Some(60_200));
     let input = |uid: i64, date: i64, subject: &str| {
         let mut mail = source(&account, &inbox, 42, subject);
         mail.remote_uid = Some(uid);
@@ -1910,9 +1915,9 @@ async fn graph_only_advances_notification_checkpoint_after_the_last_inbox_page()
     let account = crate::perf_tests::add_account(&db, "graph-notifications");
     for n in 0..3 {
         round.store(n, Ordering::Relaxed);
-        let tracked = db.track_sync_changes(&account).track_inbox_notifications(&account, None).unwrap();
+        let tracked = db.track_sync_changes(&account).track_inbox_notifications(&account, None);
         assert!(graph::sync_graph_folders_at(&tracked, &account, "fixture-token", &base).await.is_err());
-        assert_eq!(db.get_sync_cursor(&account, "inbox_notification_round").unwrap().is_some(), n >= 1);
+        assert_eq!(db.get_sync_cursor(&account, "inbox_notification_round").unwrap().as_deref() == Some("initial"), n == 0);
         assert_eq!(tracked.take_new_inbox_count(), usize::from(n == 2));
     }
     srv.abort();

@@ -503,7 +503,7 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
     );
 
     let changes = db.track_sync_changes(account_id)
-        .track_inbox_notifications(account_id, account.last_synced_at)?;
+        .track_inbox_notifications(account_id, account.last_synced_at);
     let db = &changes;
     let round_started = std::time::Instant::now();
     let work = tokio::time::timeout(std::time::Duration::from_secs(3600), async {

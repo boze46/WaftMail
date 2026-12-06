@@ -28,6 +28,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Prepare isolated synthetic IMAP test
         shell: bash
@@ -65,7 +68,7 @@ jobs:
           $process = Start-Process $installer -ArgumentList "/S /D=$dir" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Installer failed" }
           if (!(Get-Command tesseract -ErrorAction SilentlyContinue)) { choco install tesseract -y --no-progress }
-          py -3.12 -m pip install --quiet pillow numpy PyAudioWPatch
+          python -m pip install --quiet pillow numpy PyAudioWPatch
           ./.github/scripts/notification-windows-audio.ps1
       - name: Start Windows app on the interactive desktop and observe it
         if: runner.os == 'Windows' && !cancelled()
@@ -77,7 +80,7 @@ jobs:
           $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
           Register-ScheduledTask -TaskName WaftAcceptance -Action $action -Principal $principal
           Start-ScheduledTask -TaskName WaftAcceptance
-          py -3.12 .github/scripts/observe-notification.py
+          python .github/scripts/observe-notification.py
       - name: Save macOS notification presentation log
         if: runner.os == 'macOS' && always()
         run: |

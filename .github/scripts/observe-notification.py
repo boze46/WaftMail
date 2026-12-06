@@ -140,8 +140,10 @@ if mac:
     subprocess.run(["afplay", "/System/Library/Sounds/Glass.aiff"], check=False)
 else:
     import winsound
-    winsound.PlaySound(str(Path(os.environ["WINDIR"]) / "Media" / "Windows Notify System Generic.wav"),
-                       winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+    try:
+        winsound.PlaySound("SystemNotification", winsound.SND_ALIAS | winsound.SND_NODEFAULT)
+    except RuntimeError:
+        winsound.MessageBeep(winsound.MB_OK)
 time.sleep(1)
 if mac:
     recorder.terminate()

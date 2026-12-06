@@ -249,21 +249,37 @@ impl Database {
         }
     }
 
-    pub(crate) fn track_inbox_notifications(mut self, account_id: &str, last_synced_at: Option<i64>) -> Result<Self, String> {
-        let since = self.get_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR)?
-            .and_then(|value| value.parse().ok())
-            .or_else(|| last_synced_at.map(|time| time.saturating_sub(60_000)));
-        // IMAP INTERNALDATE has one-second precision. Count only first inserts across the overlap.
-        let started_at = Utc::now().timestamp_millis().saturating_sub(1_000);
-        self.new_inbox = Some(Arc::new(NewInbox { since, started_at, count: 0.into() }));
-        Ok(self)
+    pub(crate) fn track_inbox_notifications(mut self, account_id: &str, last_synced_at: Option<i64>) -> Self {
+        let since = self.get_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR).and_then(|saved| {
+            match (saved, last_synced_at) {
+                (Some(value), _) => Ok(value.parse().ok()),
+                // Accounts upgraded from a version without an inbox checkpoint.
+                (None, Some(time)) => Ok(Some(time.saturating_sub(60_000))),
+                // An account can finish a folder list which did not include its inbox.
+                // Remember that its first actual inbox import must still be silent.
+                (None, None) => self.set_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR, "initial").map(|_| None),
+            }
+        });
+        self.new_inbox = match since {
+            Ok(since) => {
+                // IMAP INTERNALDATE has one-second precision. Only first inserts count across the overlap.
+                let started_at = Utc::now().timestamp_millis().saturating_sub(1_000);
+                Some(Arc::new(NewInbox { since, started_at, count: 0.into() }))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read inbox notification checkpoint");
+                None
+            }
+        };
+        self
     }
 
-    pub(crate) fn finish_inbox_notifications(&self, account_id: &str) -> Result<(), String> {
+    pub(crate) fn finish_inbox_notifications(&self, account_id: &str) {
         if let Some(round) = &self.new_inbox {
-            self.set_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR, &round.started_at.to_string())?;
+            if let Err(error) = self.set_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR, &round.started_at.to_string()) {
+                tracing::warn!(%error, "could not store inbox notification checkpoint");
+            }
         }
-        Ok(())
     }
 
     pub(crate) fn take_new_inbox_count(&self) -> usize {
