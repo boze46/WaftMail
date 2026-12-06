@@ -221,7 +221,7 @@ async fn webdav_credential_binding_is_checked_before_any_login_attempt() {
 async fn webdav_credential_file_only_stores_selected_ciphertext_and_refuses_stale_writes() {
     let (url, fixture, server) =
         super::super::tests::server_file("waftmail-credentials.v1.enc").await;
-    fixture.lock().unwrap().bare_etag = true;
+    fixture.lock().unwrap().nutstore = true;
     let key = Zeroizing::new([91; 32]);
     let connection = Connection {
         url: url.to_string(),
@@ -231,7 +231,7 @@ async fn webdav_credential_file_only_stores_selected_ciphertext_and_refuses_stal
     };
     let service = Service {
         connection,
-        dav: Dav::credentials(url).unwrap(),
+        dav: Dav::nutstore_fixture(url, Dav::credentials),
         password: Zeroizing::new("fixture-app-password".into()),
     };
     let chosen = account("chosen@example.test", false);
@@ -242,15 +242,21 @@ async fn webdav_credential_file_only_stores_selected_ciphertext_and_refuses_stal
     );
     let absent = service.read().await.unwrap();
     assert!(absent.is_none());
-    service.write(None, &vault, &key).await.unwrap();
-    assert!(service.write(None, &vault, &key).await.is_err());
+    let (first, second) = tokio::join!(
+        service.write(None, &vault, &key),
+        service.write(None, &vault, &key),
+    );
+    assert_ne!(first.is_ok(), second.is_ok());
+    let winner = first.or(second).unwrap();
+    assert!(fixture.lock().unwrap().uploads.is_empty());
     let old = service.read().await.unwrap().unwrap();
-    let (restored, _) = open_remote(
+    let (restored, anchor) = open_remote(
         &old,
         &format::parse_recovery_code(format::recovery_code(&key)).unwrap(),
         None,
     )
     .unwrap();
+    assert!(anchor == winner);
     assert!(restored.entries == vault.entries);
     assert_eq!(restored.entries.len(), 1);
     assert!(fixture
@@ -280,7 +286,14 @@ async fn webdav_credential_file_only_stores_selected_ciphertext_and_refuses_stal
 async fn webdav_backup_recovers_or_withdraws_after_lost_writes_and_local_commit_failures() {
     let scratch = crate::reliability_tests::scratch();
     for withdraw in [false, true] {
-        for fault in ["before read", "before write", "after write", "local commit"] {
+        for (fault, nutstore) in [
+            ("before read", false),
+            ("before write", false),
+            ("after write", false),
+            ("local commit", false),
+            ("before write", true),
+            ("after write", true),
+        ] {
             let (url, fixture, server) =
                 super::super::tests::server_file("waftmail-credentials.v1.enc").await;
             let connection = Connection {
@@ -289,9 +302,15 @@ async fn webdav_backup_recovers_or_withdraws_after_lost_writes_and_local_commit_
                 vault_id: Uuid::new_v4().to_string(),
                 verified_writes: true,
             };
+            let dav = if nutstore {
+                fixture.lock().unwrap().nutstore = true;
+                Dav::nutstore_fixture(url, Dav::credentials)
+            } else {
+                Dav::credentials(url).unwrap()
+            };
             let service = Service {
                 connection: connection.clone(),
-                dav: Dav::credentials(url).unwrap(),
+                dav,
                 password: Zeroizing::new("fixture-app-password".into()),
             };
             let key = Zeroizing::new([55; 32]);
@@ -331,6 +350,7 @@ async fn webdav_backup_recovers_or_withdraws_after_lost_writes_and_local_commit_
                 "{fault}"
             );
             assert!(db.mail_credential_sync().unwrap().is_none());
+            assert!(fixture.lock().unwrap().uploads.is_empty());
             assert_eq!(service.read().await.unwrap().is_some(), !fault.starts_with("before"));
             sqlite
                 .execute_batch("DROP TRIGGER IF EXISTS fail_credential_settings;")

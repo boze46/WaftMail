@@ -8,7 +8,9 @@ use super::crypto::MAX_FILE;
 
 const FILE: &str = "waftmail-accounts.v1.enc";
 const CREDENTIAL_FILE: &str = "waftmail-credentials.v1.enc";
+const NUTSTORE_HOST: &str = "dav.jianguoyun.com";
 const CONNECTION_ERROR: &str = "无法连接 WebDAV，请检查地址和网络";
+const WRITE_ERROR: &str = "无法保存 WebDAV 同步文件";
 const UNSAFE_WRITES: &str = "WebDAV 服务器不支持安全的条件写入";
 pub(super) const REMOTE_CHANGED: &str = "WebDAV 上的配置已更新，请重新预览";
 
@@ -103,7 +105,7 @@ impl Dav {
 
     pub(super) async fn check_writes(&self, user: &str, password: &str) -> Result<(), String> {
         // Test preconditions against a fresh disposable file, never the user's backup.
-        let filename = format!("waftmail-check-{}.tmp", uuid::Uuid::new_v4());
+        let filename = format!("waftmail-check-{}.enc", uuid::Uuid::new_v4());
         let probe = Self {
             client: self.client.clone(),
             collection: self.collection.clone(),
@@ -210,7 +212,7 @@ impl Dav {
         Ok(Some(RemoteFile { etag, blob }))
     }
 
-    // False means another writer won. Never fall back to an unconditional PUT.
+    // False means another writer won.
     pub(super) async fn write(
         &self,
         user: &str,
@@ -218,6 +220,9 @@ impl Dav {
         before: Option<&RemoteFile>,
         blob: Vec<u8>,
     ) -> Result<bool, String> {
+        if before.is_none() && self.collection.host_str() == Some(NUTSTORE_HOST) {
+            return self.create_by_move(user, password, blob).await;
+        }
         let request = self
             .client
             .put(self.file.clone())
@@ -238,8 +243,55 @@ impl Dav {
         {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(true),
             StatusCode::PRECONDITION_FAILED => Ok(false),
-            _ => Err("无法保存 WebDAV 同步文件".into()),
+            _ => Err(WRITE_ERROR.into()),
         }
+    }
+
+    async fn create_by_move(
+        &self,
+        user: &str,
+        password: &str,
+        blob: Vec<u8>,
+    ) -> Result<bool, String> {
+        // Nutstore ignores If-None-Match on PUT. Upload under a unique name
+        // so MOVE can create the actual backup without replacing a winner.
+        let filename = format!("waftmail-upload-{}.enc", uuid::Uuid::new_v4());
+        let staging = self.collection.join(&filename).map_err(|_| WRITE_ERROR)?;
+        let upload = self
+            .client
+            .put(staging.clone())
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(blob);
+        let result = async {
+            let uploaded = Self::send(upload, user, password).await?.status();
+            if !matches!(
+                uploaded,
+                StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT
+            ) {
+                return Err(WRITE_ERROR.into());
+            }
+            let publish = self
+                .client
+                .request(
+                    Method::from_bytes(b"MOVE").expect("valid method"),
+                    staging.clone(),
+                )
+                .header("Destination", self.file.as_str())
+                .header("Overwrite", "F");
+            let status = Self::send(publish, user, password).await?.status();
+            match status {
+                StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(true),
+                StatusCode::PRECONDITION_FAILED => Ok(false),
+                StatusCode::CONFLICT if self.read(user, password).await?.is_some() => Ok(false),
+                _ => Err(WRITE_ERROR.into()),
+            }
+        }
+        .await;
+        if !matches!(result, Ok(true)) {
+            // The move may have succeeded before the response was lost.
+            let _ = Self::send(self.client.delete(staging), user, password).await;
+        }
+        result
     }
 }
 
@@ -261,4 +313,22 @@ fn strong_etag(value: &str) -> bool {
                 .bytes()
                 .all(|byte| byte == b'!' || (0x23..=0x7e).contains(&byte))
         })
+}
+
+#[cfg(test)]
+impl Dav {
+    pub(super) fn nutstore_fixture(
+        mut collection: Url,
+        constructor: fn(Url) -> Result<Self, String>,
+    ) -> Self {
+        let address = collection.socket_addrs(|| None).unwrap()[0];
+        collection.set_host(Some(NUTSTORE_HOST)).unwrap();
+        let mut dav = constructor(collection).unwrap();
+        dav.client = Client::builder()
+            .no_proxy()
+            .resolve(NUTSTORE_HOST, address)
+            .build()
+            .unwrap();
+        dav
+    }
 }

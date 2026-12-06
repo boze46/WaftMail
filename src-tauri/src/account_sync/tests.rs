@@ -341,10 +341,14 @@ async fn webdav_nutstore_etags_support_two_devices_without_lost_updates() {
     two_devices_merge_and_restore(true).await;
 }
 
-async fn two_devices_merge_and_restore(bare_etag: bool) {
+async fn two_devices_merge_and_restore(nutstore: bool) {
     let (url, fixture, task) = server_file("waftmail-accounts.v1.enc").await;
-    fixture.lock().unwrap().bare_etag = bare_etag;
-    let dav = Dav::new(url.clone()).unwrap();
+    let dav = if nutstore {
+        fixture.lock().unwrap().nutstore = true;
+        Dav::nutstore_fixture(url.clone(), Dav::new)
+    } else {
+        Dav::new(url.clone()).unwrap()
+    };
     dav.check_folder("fixture", &secret().password)
         .await
         .unwrap();
@@ -378,6 +382,7 @@ async fn two_devices_merge_and_restore(bare_etag: bool) {
         .write("fixture", &secret().password, None, vec![0])
         .await
         .unwrap());
+    assert!(fixture.lock().unwrap().uploads.is_empty());
 
     prepared = prepare(&dav, &b, &url).await;
     let restore = plan::build(
@@ -559,6 +564,33 @@ async fn webdav_connection_probe_verifies_conditions_and_removes_its_test_file()
     server.abort();
 }
 
+#[tokio::test]
+async fn webdav_nutstore_connection_probe_checks_create_and_update_conditions() {
+    let (url, fixture, server) = server_file("probe-only").await;
+    fixture.lock().unwrap().nutstore = true;
+    let dav = Dav::nutstore_fixture(url, Dav::new);
+    let password = &secret().password;
+
+    dav.check_writes("fixture", password).await.unwrap();
+    assert!(fixture.lock().unwrap().blob.is_none());
+    assert!(fixture.lock().unwrap().uploads.is_empty());
+
+    fixture.lock().unwrap().ignore_overwrite = true;
+    assert!(dav.check_writes("fixture", password).await.is_err());
+    assert!(fixture.lock().unwrap().blob.is_none());
+    assert!(fixture.lock().unwrap().uploads.is_empty());
+
+    {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.ignore_overwrite = false;
+        fixture.ignore_conditions = true;
+    }
+    assert!(dav.check_writes("fixture", password).await.is_err());
+    assert!(fixture.lock().unwrap().blob.is_none());
+    assert!(fixture.lock().unwrap().uploads.is_empty());
+    server.abort();
+}
+
 async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
     let mut connection = stored(Snapshot::default(), Profiles::new()).connection;
     connection.url = url.to_string();
@@ -585,13 +617,16 @@ async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
 #[derive(Default)]
 pub(super) struct Fixture {
     pub(super) blob: Option<Vec<u8>>,
+    pub(super) uploads: BTreeMap<String, Vec<u8>>,
     etag: u64,
     pub(super) lose_next_ack: bool,
     pub(super) drop_next_write: bool,
     pub(super) drop_next_read: bool,
     weak_etag: bool,
     pub(super) bare_etag: bool,
+    pub(super) nutstore: bool,
     ignore_conditions: bool,
+    ignore_overwrite: bool,
 }
 
 pub(super) async fn server_file(
@@ -632,14 +667,22 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
     reader.read_exact(&mut body).await.unwrap();
     let expected_auth = format!("Basic {}", STANDARD.encode("fixture:fixture-app-password"));
     let route = request.split_ascii_whitespace().nth(1).unwrap();
-    let probe = filename == "probe-only"
-        && route
-            .strip_prefix("/files/waftmail-check-")
-            .and_then(|tail| tail.strip_suffix(".tmp"))
-            .is_some_and(|id| Uuid::parse_str(id).is_ok());
+    let probe = |path: &str| {
+        filename == "probe-only"
+            && path
+                .strip_prefix("/files/waftmail-check-")
+                .and_then(|tail| tail.strip_suffix(".enc"))
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    };
+    let is_target = |path: &str| probe(path) || path == format!("/files/{filename}");
+    let upload = route
+        .strip_prefix("/files/waftmail-upload-")
+        .and_then(|tail| tail.strip_suffix(".enc"))
+        .is_some_and(|id| Uuid::parse_str(id).is_ok());
+    let move_upload = upload && request.starts_with("MOVE ");
     let (status, etag, reply) = {
         let mut fixture = fixture.lock().unwrap();
-        let etag = if fixture.bare_etag {
+        let etag = if fixture.bare_etag || fixture.nutstore {
             format!("nutstore_{}", fixture.etag)
         } else {
             format!("\"{}\"", fixture.etag)
@@ -649,7 +692,7 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
         } else if request.starts_with("PROPFIND /files/ ") {
             assert_eq!(&headers["depth"], "0");
             ("207 Multi-Status", String::new(), vec![])
-        } else if request.starts_with("GET ") && (probe || route == format!("/files/{filename}")) {
+        } else if request.starts_with("GET ") && is_target(route) {
             if std::mem::take(&mut fixture.drop_next_read) {
                 return;
             }
@@ -664,28 +707,46 @@ async fn respond(mut stream: TcpStream, fixture: Arc<Mutex<Fixture>>, filename: 
                 }
                 None => ("404 Not Found", String::new(), vec![]),
             }
-        } else if request.starts_with("PUT ") && (probe || route == format!("/files/{filename}")) {
-            let allowed = if fixture.blob.is_none() {
-                headers
-                    .get("if-none-match")
-                    .is_some_and(|value| value == "*")
+        } else if upload && request.starts_with("PUT ") {
+            assert!(fixture.nutstore);
+            assert!(fixture.uploads.insert(route.to_owned(), body).is_none());
+            ("201 Created", String::new(), vec![])
+        } else if move_upload || (request.starts_with("PUT ") && is_target(route)) {
+            let allowed = if move_upload {
+                let origin = format!("http://{}", headers["host"]);
+                assert!(is_target(headers["destination"].strip_prefix(&origin).unwrap()));
+                assert_eq!(headers["overwrite"], "F");
+                assert!(fixture.uploads.contains_key(route));
+                fixture.blob.is_none() || fixture.ignore_overwrite
+            } else if let Some(tag) = headers.get("if-match") {
+                fixture.ignore_conditions || (fixture.blob.is_some() && tag == &etag)
             } else {
-                headers.get("if-match") == Some(&etag)
+                assert_eq!(headers.get("if-none-match").map(String::as_str), Some("*"));
+                fixture.ignore_conditions || fixture.nutstore || fixture.blob.is_none()
             };
-            if allowed || fixture.ignore_conditions {
+            if allowed {
                 if std::mem::take(&mut fixture.drop_next_write) {
                     return;
                 }
                 fixture.etag += 1;
-                fixture.blob = Some(body);
+                fixture.blob = Some(if move_upload {
+                    fixture.uploads.remove(route).unwrap()
+                } else {
+                    body
+                });
                 if std::mem::take(&mut fixture.lose_next_ack) {
                     return;
                 }
                 ("201 Created", String::new(), vec![])
+            } else if move_upload && filename != "probe-only" {
+                ("409 Conflict", String::new(), vec![])
             } else {
                 ("412 Precondition Failed", String::new(), vec![])
             }
-        } else if probe && request.starts_with("DELETE ") {
+        } else if upload && request.starts_with("DELETE ") {
+            fixture.uploads.remove(route);
+            ("204 No Content", String::new(), vec![])
+        } else if probe(route) && request.starts_with("DELETE ") {
             fixture.blob = None;
             ("204 No Content", String::new(), vec![])
         } else {
