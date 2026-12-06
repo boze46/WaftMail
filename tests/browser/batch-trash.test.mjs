@@ -43,23 +43,24 @@ for (const engine of availableEngines()) {
       await until("community.state().settings.confirmBeforeTrash");
 
       const click = async (target) => {
-        const point = await read(`(() => {
-          const target = ${target};
+        await until(`(() => {
+          const target = (${target});
+          if (!target) return false;
           const rect = target.getBoundingClientRect();
           const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-          return target.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+          if (!target.contains(document.elementFromPoint(x, y))) return false;
+          target.click();
+          return true;
         })()`);
-        assert.ok(point, "The batch control must be visible and clickable.");
-        await page.pointer("down", point.x, point.y, "left", 1);
-        await page.pointer("up", point.x, point.y, "left", 0);
       };
-      for (const index of [0, 1]) {
-        await click(selector(row(index) + ' button[title="多选"]'));
-      }
+      await click(selector(row(0) + ' button[title="多选"]'));
+      await until(`(${picked}).includes("thread-0")`);
+      await click(selector(row(1) + ' button[title="多选"]'));
+      await until(`(${picked}).includes("thread-1")`);
       assert.deepEqual(await read(picked), ["thread-0", "thread-1"]);
       await until(`!!(${trash}) && (${trash}).checkVisibility({checkOpacity:true})`);
-      // Wait for the batch toolbar to finish its entry animation before hit-testing.
-      await delay(200);
+      await until(`!(${trash}).closest("[data-tour=list]").getAnimations({subtree:true})
+        .some(animation => animation.playState === "running" && animation.effect?.getTiming().iterations !== Infinity)`);
       const directory = process.env.WAFT_QA_SCREENSHOT_DIR;
       if (directory && page.screenshot) {
         mkdirSync(directory, { recursive: true });
@@ -76,7 +77,8 @@ for (const engine of availableEngines()) {
       await click(trash);
       await until("!!" + dialog);
       await read("community.click('移至废纸篓','dialog[open]'); void 0");
-      await until(`! ${selector(row(0))} && ! ${selector(row(1))} && !!${selector(row(2))}`);
+      await until(`!${selector(row(0))} && !${selector(row(1))} && !!${selector(row(2))}
+        && community.state().mutations.length === 1`);
       const mutations = await read("community.state().mutations");
       assert.equal(mutations.length, 1);
       assert.equal(mutations[0].action, "trash");

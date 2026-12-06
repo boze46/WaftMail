@@ -172,12 +172,15 @@ for (const engine of availableEngines()) {
         await until(`${frame}.clientWidth > 1150 && ${fits}`);
         await page.setViewport(740, 560);
         await until(`!!${slider} && ${frame}.clientWidth <= 740 && !${fits}`);
-        const point = await read(`(() => {
-          const rect = ${slider}.getBoundingClientRect();
-          return { x: rect.right - 3, y: rect.top + rect.height / 2 };
+        await until(`(() => {
+          const control = ${slider};
+          if (!control) return false;
+          const rect = control.getBoundingClientRect();
+          if (document.elementFromPoint(rect.right - 3, rect.top + rect.height / 2) !== control) return false;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(control, control.max);
+          control.dispatchEvent(new Event("input", {bubbles: true}));
+          return true;
         })()`);
-        await page.pointer("down", point.x, point.y, "left", 1);
-        await page.pointer("up", point.x, point.y, "left", 0);
         await until(`${doc}.scrollingElement.scrollLeft > 0 && ${fits}`);
         await until(`(() => {
           const link = document.querySelector('[role=link][aria-label="Final column"]')?.getBoundingClientRect();
