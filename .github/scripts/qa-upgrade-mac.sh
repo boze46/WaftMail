@@ -55,3 +55,5 @@ for version in 0.3.9 0.3.10; do
     wait "$app_pid" || true
 done
 echo 'Public macOS 0.3.9 and 0.3.10 both launched, with the signed new app installed over the old copy and the prior synthetic mailbox, draft and body cache preserved.'
+echo 'The in-app update still requires verification on this runner.' >&2
+exit 1

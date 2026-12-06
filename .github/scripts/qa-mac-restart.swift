@@ -81,26 +81,27 @@ let stop = Date().addingTimeInterval(60)
 var attempt = 0
 while Date() < stop {
     attempt += 1
+    if let onboarding = findButton(["Get started", "Get Started", "开始使用", "Skip tour", "跳过引导", "Close account setup", "关闭添加邮箱"]),
+       AXUIElementPerformAction(onboarding, kAXPressAction as CFString) == .success {
+        Thread.sleep(forTimeInterval: 1)
+        continue
+    }
     if let restart = findButton(["Restart to update", "重启更新"]),
        AXUIElementPerformAction(restart, kAXPressAction as CFString) == .success {
         print("Pressed Restart to update in the accessibility tree of the public Mac app.")
         exit(0)
     }
-    if let onboarding = findButton(["Get started", "Get Started", "开始使用", "Skip tour", "跳过引导", "Close account setup", "关闭添加邮箱"]) {
-        _ = AXUIElementPerformAction(onboarding, kAXPressAction as CFString)
-    }
     if attempt % 3 == 1 {
         let controls = visibleControls()
         if attempt == 1 || attempt == 10 { print("Waft window text sample:", controls.prefix(30).map { $0.0 }) }
-        if let restart = controls.first(where: { $0.0.lowercased().contains("restart to update") || $0.0.contains("重启更新") }) {
-            click(restart.1)
-            print("Clicked Restart to update in the visible public Mac app.")
-            exit(0)
-        }
         if let enter = controls.first(where: { ["get started", "skip tour", "开始使用", "跳过引导"].contains($0.0.lowercased()) }) {
             click(enter.1)
         } else if controls.contains(where: { $0.0.lowercased().contains("add email account") || $0.0.contains("添加邮箱账号") }) {
             pressKey(53)
+        } else if let restart = controls.first(where: { $0.0.lowercased().contains("restart to update") || $0.0.contains("重启更新") }) {
+            click(restart.1)
+            print("Clicked Restart to update in the visible public Mac app.")
+            exit(0)
         }
     }
     Thread.sleep(forTimeInterval: 1)
