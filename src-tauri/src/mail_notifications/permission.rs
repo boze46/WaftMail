@@ -52,6 +52,10 @@ async fn permission(app: &AppHandle, _request: bool) -> Permission {
         Ok(NotificationSetting::Enabled) => Permission::Allowed,
         Ok(NotificationSetting::DisabledForApplication | NotificationSetting::DisabledForUser |
             NotificationSetting::DisabledByGroupPolicy | NotificationSetting::DisabledByManifest) => Permission::Denied,
+        Err(error) => {
+            tracing::debug!(%error, "Windows could not read the toast notification setting");
+            Permission::Unknown
+        }
         _ => Permission::Unknown,
     }
 }

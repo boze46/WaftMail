@@ -1,6 +1,8 @@
 """Observe an installed Waft window, the OS banner pixels and the system audio output."""
 import csv
 import json
+import io
+import struct
 import math
 import os
 from pathlib import Path
@@ -174,10 +176,12 @@ if mac:
     subprocess.run(["afplay", "/System/Library/Sounds/Glass.aiff"], check=False)
 else:
     import winsound
-    try:
-        winsound.PlaySound("SystemNotification", winsound.SND_ALIAS | winsound.SND_NODEFAULT)
-    except RuntimeError:
-        winsound.MessageBeep(winsound.MB_OK)
+    # Calibrate independently of the VM's Windows sound scheme.
+    tone = io.BytesIO()
+    with wave.open(tone, "wb") as clip:
+        clip.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        clip.writeframes(b"".join(struct.pack("<h", int(6500 * math.sin(2 * math.pi * 660 * i / 48000))) for i in range(24000)))
+    winsound.PlaySound(tone.getvalue(), winsound.SND_MEMORY)
 time.sleep(1)
 if mac:
     recorder.terminate()

@@ -15,6 +15,8 @@ jobs:
             bundle: app
           - os: windows-2025
             bundle: nsis
+          - os: windows-11-arm
+            bundle: nsis
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -31,6 +33,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+          architecture: ${{ runner.os == 'Windows' && 'x64' || 'arm64' }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Prepare isolated synthetic IMAP test
         shell: bash
@@ -75,6 +78,10 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Installer failed" }
           if (!(Get-Command tesseract -ErrorAction SilentlyContinue)) { choco install tesseract -y --no-progress }
           python -m pip install --quiet pillow numpy PyAudioWPatch
+      - name: Check system notification settings on the Windows VM
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./.github/scripts/notification-windows-session.ps1
       - name: Start Windows app on the interactive desktop and observe it
         if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
