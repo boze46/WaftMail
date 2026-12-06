@@ -4,6 +4,9 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a hosted Windows V
 $dir = $env:WAFT_NOTIFICATION_SMOKE_DIR
 $id = 'app.waftmail.desktop'
 $log = Join-Path $dir 'windows-environment.txt'
+(New-Object -ComObject Shell.Application).MinimizeAll()
+Start-Sleep -Milliseconds 500
+python "$PSScriptRoot/observe-notification.py" --prepare-windows-desktop
 function Note($message) { $message | Out-File -Encoding utf8 -Append $log; Write-Host $message }
 Note ("Worker token " + ((whoami /groups | Select-String 'S-1-16-') -join ' '))
 Note ("Worker session " + (Get-Process -Id $PID).SessionId)

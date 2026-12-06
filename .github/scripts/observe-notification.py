@@ -148,6 +148,39 @@ def prepare_windows_volume():
         (root / "windows-volume-error.txt").write_text(str(error))
 
 
+def prepare_windows_desktop():
+    # A fresh Windows 11 runner can still be displaying its full-screen privacy wizard.
+    # Only finish that specific screen in the disposable VM; leave any unrelated prompt alone.
+    import ctypes
+    ui = ctypes.windll.user32
+    ui.SetProcessDPIAware()
+    ocr = shutil.which("tesseract") or str(Path(os.environ["ProgramFiles"]) / "Tesseract-OCR" / "tesseract.exe")
+    for step in range(8):
+        image = root / f"windows-desktop-setup-{step}.png"
+        ImageGrab.grab().save(image)
+        output = subprocess.check_output([ocr, str(image), "stdout", "--psm", "11", "tsv"], stderr=subprocess.DEVNULL, text=True)
+        words = [w for w in csv.DictReader(output.splitlines(), delimiter="\t") if w["text"].strip()]
+        labels = " ".join(w["text"].lower() for w in words)
+        privacy = ("privacy settings" in labels or all(s in labels for s in ("location", "find my device", "inking"))
+                   or all(s in labels for s in ("diagnostic data", "advertising")))
+        paging = "system properties" in labels and "temporary paging file" in labels
+        if not privacy and not paging:
+            break
+        choices = ("next", "accept", "done") if privacy else ("ok",)
+        button = next((w for w in reversed(words) if w["text"].lower() in choices), None)
+        if not button:
+            break
+        x = int(button["left"]) + int(button["width"]) // 2
+        y = int(button["top"]) + int(button["height"]) // 2
+        ui.SetCursorPos(x, y)
+        ui.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(.08)
+        ui.mouse_event(4, 0, 0, 0, 0)
+        with (root / "windows-desktop-setup.txt").open("a") as status:
+            print("Windows VM setup:", "privacy preferences" if privacy else "paging information", button["text"], file=status)
+        time.sleep(1.3)
+
+
 def windows_audio(cable=False):
     import pyaudiowpatch as pa
     import numpy as np
@@ -259,6 +292,10 @@ def contains_banner(files):
             return path.name
     return None
 
+
+if sys.argv[1:2] == ["--prepare-windows-desktop"]:
+    prepare_windows_desktop()
+    sys.exit(0)
 
 # Separate PortAudio processes prevent two streams from reinitializing the same native library.
 if sys.argv[1:2] == ["--record-windows"]:
