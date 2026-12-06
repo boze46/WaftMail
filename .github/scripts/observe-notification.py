@@ -121,18 +121,42 @@ def click_mac_permission_switch(attempt):
         return
 
 
-def windows_audio():
+def prepare_windows_volume():
+    from pycaw.pycaw import AudioUtilities
+    try:
+        endpoint = AudioUtilities.GetSpeakers().EndpointVolume
+        with (root / "windows-volume.txt").open("w") as status:
+            print("Initial device mute/volume:", endpoint.GetMute(), endpoint.GetMasterVolumeLevelScalar(), file=status)
+            endpoint.SetMute(0, None)
+            endpoint.SetMasterVolumeLevelScalar(.72, None)
+            for session in AudioUtilities.GetAllSessions():
+                if session.ProcessId == 0:
+                    volume = session.SimpleAudioVolume
+                    print("System sound mute/volume:", volume.GetMute(), volume.GetMasterVolume(), file=status)
+                    volume.SetMute(0, None)
+                    volume.SetMasterVolume(.8, None)
+    except Exception as error:
+        (root / "windows-volume-error.txt").write_text(str(error))
+
+
+def windows_audio(cable=False):
     import pyaudiowpatch as pa
     import numpy as np
+    prefix = "cable-" if cable else ""
     try:
         with pa.PyAudio() as audio:
-            device = audio.get_default_wasapi_loopback()
-            (root / "audio-device.txt").write_text(device["name"], encoding="utf-8")
+            if cable:
+                host = audio.get_host_api_info_by_type(pa.paWASAPI)["index"]
+                device = next(d for d in audio.get_device_info_generator() if d["hostApi"] == host
+                              and d["maxInputChannels"] and not d["isLoopbackDevice"] and "cable output" in d["name"].lower())
+            else:
+                device = audio.get_default_wasapi_loopback()
+            (root / (prefix + "audio-device.txt")).write_text(device["name"], encoding="utf-8")
             channels = int(device["maxInputChannels"])
-            (root / "audio-rate.txt").write_text(str(int(device["defaultSampleRate"])))
+            (root / (prefix + "audio-rate.txt")).write_text(str(int(device["defaultSampleRate"])))
             with audio.open(format=pa.paInt16, channels=channels,
                             rate=int(device["defaultSampleRate"]), input=True, frames_per_buffer=1024,
-                            input_device_index=device["index"]) as stream, (root / "levels.csv").open("w", buffering=1) as out, (root / "desktop.pcm").open("wb", buffering=0) as pcm:
+                            input_device_index=device["index"]) as stream, (root / (prefix + "levels.csv")).open("w", buffering=1) as out, (root / (prefix + "desktop.pcm")).open("wb", buffering=0) as pcm:
                 while True:
                     raw = np.frombuffer(stream.read(1024, exception_on_overflow=False), dtype="<i2")
                     mono = raw.reshape(-1, channels).mean(axis=1).astype("<i2")
@@ -140,7 +164,7 @@ def windows_audio():
                     values = mono.astype(float) / 32768
                     print(time.time(), math.sqrt(np.mean(values ** 2)), len(values), sep=",", file=out)
     except Exception as error:
-        (root / "audio-error.txt").write_text(str(error), encoding="utf-8")
+        (root / (prefix + "audio-error.txt")).write_text(str(error), encoding="utf-8")
 
 
 def frames(label, seconds):
@@ -200,7 +224,9 @@ tesseract = shutil.which("tesseract") or str(Path(os.environ.get("ProgramFiles",
 if mac:
     recorder = subprocess.Popen([str(root.parent / "waft-audio"), str(root / "levels.csv")])
 else:
-    threading.Thread(target=windows_audio, daemon=True).start()
+    prepare_windows_volume()
+    for cable in (False, True):
+        threading.Thread(target=windows_audio, args=(cable,), daemon=True).start()
 time.sleep(2)
 (root / "import").touch()
 history = wait_file("import")
@@ -224,21 +250,27 @@ else:
 time.sleep(1)
 if mac:
     recorder.terminate()
-levels = root / "levels.csv"
-rows = []
-if levels.exists():
-    with levels.open() as file:
-        rows = [(float(t), float(rms), int(n)) for t, rms, n in csv.reader(file) if n and rms]
-def level(start, duration):
+def level(rows, start, duration):
     samples = [r for t, r, _ in rows if start <= t <= start + duration]
     return {"buffers": len(samples), "peakRms": max(samples, default=0)}
-baseline = level(history["timeMs"] / 1000, 3.6)
-sound = level(mail["timeMs"] / 1000, 5)
-control = level(calibration, 3)
-if rows and (root / "desktop.pcm").exists():
-    rate = 48000 if mac else int((root / "audio-rate.txt").read_text())
+
+# Choose the measuring endpoint by the independent calibration tone, before scoring the mail.
+sources = {}
+for prefix in (("",) if mac else ("", "cable-")):
+    levels = root / (prefix + "levels.csv")
+    if levels.exists():
+        with levels.open() as file:
+            sources[prefix] = [(float(t), float(rms), int(n)) for t, rms, n in csv.reader(file) if n and rms]
+prefix = max(sources, key=lambda p: level(sources[p], calibration, 3)["peakRms"], default="")
+rows = sources.get(prefix, [])
+baseline = level(rows, history["timeMs"] / 1000, 3.6)
+sound = level(rows, mail["timeMs"] / 1000, 5)
+control = level(rows, calibration, 3)
+pcm_path = root / (prefix + "desktop.pcm")
+if rows and pcm_path.exists():
+    rate = 48000 if mac else int((root / (prefix + "audio-rate.txt")).read_text())
     start = mail["timeMs"] / 1000
-    with (root / "desktop.pcm").open("rb") as pcm, wave.open(str(root / "new-mail.wav"), "wb") as clip:
+    with pcm_path.open("rb") as pcm, wave.open(str(root / "new-mail.wav"), "wb") as clip:
         clip.setparams((1, 2, rate, 0, "NONE", "not compressed"))
         for timestamp, _, count in rows:
             data = pcm.read(count * 2)
@@ -247,7 +279,7 @@ if rows and (root / "desktop.pcm").exists():
 banner = contains_banner(delivery_frames)
 historical_banner = contains_banner(silent_frames)
 report = dict(permission=permission, history=history, mail=mail, banner=banner, historicalBanner=historical_banner,
-              historyAudio=baseline, notificationAudio=sound, calibrationAudio=control,
+              historyAudio=baseline, notificationAudio=sound, calibrationAudio=control, measuringEndpoint=prefix or "system",
               soundObserved=control["peakRms"] > .0005 and sound["peakRms"] > max(.0005, baseline["peakRms"] * 4))
 (root / "observation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 print(json.dumps(report, indent=2), flush=True)

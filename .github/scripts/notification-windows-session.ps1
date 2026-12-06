@@ -5,6 +5,8 @@ $dir = $env:WAFT_NOTIFICATION_SMOKE_DIR
 $id = 'app.waftmail.desktop'
 $log = Join-Path $dir 'windows-environment.txt'
 function Note($message) { $message | Out-File -Encoding utf8 -Append $log; Write-Host $message }
+Note ("Worker token " + ((whoami /groups | Select-String 'S-1-16-') -join ' '))
+Note ("Worker session " + (Get-Process -Id $PID).SessionId)
 Get-Service Wpn*,Audio* | Format-Table Name,Status,StartType | Out-String | ForEach-Object { Note $_ }
 Get-StartApps | Where-Object { $_.Name -match 'Waft' } | Out-String | ForEach-Object { Note $_ }
 foreach ($key in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications',
@@ -18,6 +20,8 @@ function Check-Notifier {
         Note "Shell WinRT notifier setting: $($notifier.Setting)"
     } catch { Note "Shell WinRT error: $($_.Exception.GetBaseException().Message) HR: $($_.Exception.GetBaseException().HResult)" }
 }
+$class = "HKCU:\Software\Classes\AppUserModelId\$id"
+Note ("Installed notification sender class: " + (Test-Path $class))
 Check-Notifier
 # Use the real Settings controls, including the user's Do not disturb toggle. Never edit policy.
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -56,3 +60,5 @@ foreach ($name in @('Notification.Default','SystemNotification')) {
     if (Test-Path $k) { Note "$name sound: $((Get-Item $k).GetValue(''))" }
 }
 Check-Notifier
+# Leave the normal desktop visible when the app minimizes. A fullscreen runner console can suppress toasts.
+(New-Object -ComObject Shell.Application).MinimizeAll()
