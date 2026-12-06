@@ -38,6 +38,12 @@ jobs:
           python -c 'import os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"waft-notification"; p.mkdir(); open(os.environ["GITHUB_ENV"],"a").write(f"WAFT_NOTIFICATION_SMOKE_DIR={p}\n")'
           python .github/scripts/prepare-notification-test.py
           pnpm install --frozen-lockfile
+      - name: Prepare Windows system audio
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./.github/scripts/notification-windows-audio.ps1
       - name: Build instrumented desktop bundle
         shell: bash
         run: |
@@ -69,7 +75,6 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Installer failed" }
           if (!(Get-Command tesseract -ErrorAction SilentlyContinue)) { choco install tesseract -y --no-progress }
           python -m pip install --quiet pillow numpy PyAudioWPatch
-          ./.github/scripts/notification-windows-audio.ps1
       - name: Start Windows app on the interactive desktop and observe it
         if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
