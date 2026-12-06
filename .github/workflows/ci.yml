@@ -143,8 +143,8 @@ jobs:
           MAC_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$MAC_ARCH"
-          pnpm tauri build --debug --target "$MAC_TARGET" --bundles app,dmg --ci --no-sign -- --locked
-          bash .github/scripts/verify-macos-installer.sh src-tauri/target/"$MAC_TARGET"/debug/bundle/dmg/*.dmg "$MAC_ARCH" --ci-install
+          pnpm tauri build --target "$MAC_TARGET" --bundles app,dmg --ci --no-sign -- --locked
+          bash .github/scripts/verify-macos-installer.sh src-tauri/target/"$MAC_TARGET"/release/bundle/dmg/*.dmg "$MAC_ARCH" --ci-install
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'macOS' && (success() || failure())
         with:
