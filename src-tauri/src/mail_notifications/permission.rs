@@ -44,11 +44,11 @@ async fn permission(_app: &AppHandle, request: bool) -> Permission {
 
 #[cfg(target_os = "windows")]
 async fn permission(app: &AppHandle, _request: bool) -> Permission {
-    use windows::core::HSTRING;
-    use windows::UI::Notifications::{NotificationSetting, ToastNotificationManager};
-
-    let id = HSTRING::from(&app.config().identifier);
-    match ToastNotificationManager::CreateToastNotifierWithId(&id).and_then(|notifier| notifier.Setting()) {
+    use windows::UI::Notifications::NotificationSetting;
+    let id = app.config().identifier.clone();
+    let setting = tauri::async_runtime::spawn_blocking(move || super::windows_sender::setting(&id)).await;
+    let Ok(setting) = setting else { return Permission::Unknown };
+    match setting {
         Ok(NotificationSetting::Enabled) => Permission::Allowed,
         Ok(NotificationSetting::DisabledForApplication | NotificationSetting::DisabledForUser |
             NotificationSetting::DisabledByGroupPolicy | NotificationSetting::DisabledByManifest) => Permission::Denied,

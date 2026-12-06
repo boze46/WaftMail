@@ -1,6 +1,8 @@
 use crate::db::Database;
 use tauri::{AppHandle, Manager};
 pub(crate) mod permission;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_sender;
 #[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
 

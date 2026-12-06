@@ -73,8 +73,16 @@ jobs:
           command -v tesseract || brew install tesseract
           python3 -m venv "$RUNNER_TEMP/observer-env"
           "$RUNNER_TEMP/observer-env/bin/pip" install --quiet pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa pyobjc-framework-ApplicationServices
-          swiftc -parse-as-library .github/scripts/notification-audio.swift -o "$RUNNER_TEMP/waft-audio"
-          system_profiler SPAudioDataType
+          brew install sox switchaudio-osx
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          for i in {1..20}; do SwitchAudioSource -a -t output | grep -Fx 'BlackHole 2ch' && break; sleep 1; done
+          for role in output system; do
+            SwitchAudioSource -t "$role" -s 'BlackHole 2ch'
+            SwitchAudioSource -c -t "$role"
+          done
+          osascript -e 'set volume without output muted' -e 'set volume alert volume 80' -e 'get volume settings'
+          system_profiler SPAudioDataType > "$WAFT_NOTIFICATION_SMOKE_DIR/mac-audio-devices.txt"
       - name: Start Mac app and observe the desktop
         if: runner.os == 'macOS'
         timeout-minutes: 5

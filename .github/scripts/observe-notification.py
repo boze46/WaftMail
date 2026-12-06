@@ -1,5 +1,8 @@
 """Observe an installed Waft window, the OS banner pixels and the system audio output."""
+import array
 import csv
+import datetime
+import threading
 import json
 import io
 import struct
@@ -166,10 +169,50 @@ def windows_audio(cable=False):
         (root / (prefix + "audio-error.txt")).write_text(str(error), encoding="utf-8")
 
 
+def mac_audio():
+    # Capture the virtual output that macOS uses for both system sounds and normal audio.
+    # Recording only audio leaves the display available for notification banners.
+    errors = (root / "audio-device.log").open("wb")
+    recorder = subprocess.Popen(["sox", "-q", "--buffer", "1024", "-t", "coreaudio", "BlackHole 2ch",
+                                 "-c", "1", "-r", "48000", "-b", "16", "-e", "signed-integer", "-t", "raw", "-"],
+                                stdout=subprocess.PIPE, stderr=errors)
+    def collect():
+        with (root / "levels.csv").open("w", buffering=1) as levels, (root / "desktop.pcm").open("wb", buffering=0) as pcm:
+            while data := recorder.stdout.read(1920):
+                samples = array.array("h", data)
+                pcm.write(data)
+                rms = math.sqrt(sum(s*s for s in samples) / len(samples)) / 32768
+                print(time.time(), rms, len(samples), sep=",", file=levels)
+        errors.close()
+    reader = threading.Thread(target=collect, daemon=True)
+    reader.start()
+    return recorder, reader
+
+
+def mac_banner_windows(label, seen):
+    import Quartz as cg
+    info = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID)
+    for w in info:
+        owner = w.get("kCGWindowOwnerName", "")
+        bounds = w["kCGWindowBounds"]
+        if "notification" not in owner.lower() or bounds["Width"] < 140 or bounds["Height"] < 30:
+            continue
+        number = int(w["kCGWindowNumber"])
+        if number in seen:
+            continue
+        seen.add(number)
+        with (root / f"{label}-system-windows.txt").open("a") as out:
+            print(time.time(), owner, number, bounds, file=out)
+        path = root / f"{label}-native-window-{number}.png"
+        subprocess.run(["screencapture", "-x", "-o", "-l", str(number), str(path)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def frames(label, seconds):
     samples = []
     until = time.monotonic() + seconds
     previous = None
+    seen = set()
     while time.monotonic() < until:
         image = ImageGrab.grab().convert("RGB")
         width, height = image.size
@@ -182,8 +225,10 @@ def frames(label, seconds):
             crop.save(name)
             samples.append(name)
             previous = pixels
+        if mac:
+            mac_banner_windows(label, seen)
         time.sleep(.22)
-    return samples
+    return samples + list(root.glob(f"{label}-native-window-*.png"))
 
 
 def contains_banner(files):
@@ -229,7 +274,7 @@ permission = wait_file("permission-after", 50)
 assert wait_file("ready-import")["minimized"]
 tesseract = shutil.which("tesseract") or str(Path(os.environ.get("ProgramFiles", "")) / "Tesseract-OCR" / "tesseract.exe")
 if mac:
-    recorder = subprocess.Popen([str(root.parent / "waft-audio"), str(root / "levels.csv")])
+    recorder, audio_reader = mac_audio()
 else:
     subprocess.run([sys.executable, __file__, "--volume-windows"], check=False)
     recorders = [subprocess.Popen([sys.executable, __file__, "--record-windows", device])
@@ -257,6 +302,7 @@ else:
 time.sleep(1)
 if mac:
     recorder.terminate()
+    audio_reader.join(timeout=3)
 else:
     for process in recorders:
         process.terminate()
@@ -288,7 +334,26 @@ if rows and pcm_path.exists():
                 clip.writeframesraw(data)
 banner = contains_banner(delivery_frames)
 historical_banner = contains_banner(silent_frames)
-report = dict(permission=permission, history=history, mail=mail, banner=banner, historicalBanner=historical_banner,
+banner_source = "desktop pixels" if banner else None
+if mac:
+    # WindowServer can omit notification layers from screenshots. usernoted separately records
+    # the actual banner presentation, after scheduling and permission checks.
+    predicate = 'process == "usernoted" AND eventMessage BEGINSWITH "Presenting" AND eventMessage CONTAINS "as banner"'
+    presentation = subprocess.check_output(["/usr/bin/log", "show", "--last", "3m", "--info", "--style", "compact",
+                                            "--timezone", "UTC", "--predicate", predicate], text=True)
+    lines = [line for line in presentation.splitlines() if 'NotificationRecord app:"app.waftmail.desktop"' in line]
+    (root / "new-mail-system-presentation.txt").write_text("\n".join(lines), encoding="utf-8")
+    def presented(event):
+        for line in lines:
+            stamp = datetime.datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=datetime.timezone.utc)
+            if 0 <= stamp.timestamp() - event["timeMs"] / 1000 < 5:
+                return True
+        return False
+    if not banner and presented(mail):
+        banner, banner_source = "new-mail-system-presentation.txt", "macOS notification service"
+    if not historical_banner and presented(history):
+        historical_banner = "macOS notification service"
+report = dict(permission=permission, history=history, mail=mail, banner=banner, bannerSource=banner_source, historicalBanner=historical_banner,
               historyAudio=baseline, notificationAudio=sound, calibrationAudio=control, measuringEndpoint=prefix or "system",
               soundObserved=control["peakRms"] > .0005 and sound["peakRms"] > max(.0005, baseline["peakRms"] * 4))
 (root / "observation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
