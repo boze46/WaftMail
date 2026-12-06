@@ -1,6 +1,14 @@
 // Included only in the GitHub acceptance build by prepare-notification-test.py.
-use crate::{db::Database, mail_notifications, models::ProviderKind};
-use super::notification_inbox;
+use crate::{credentials::AccountSecret, db::Database, mail::sync::sync_account_now, mail_notifications, models::{AuthMethod, ProviderKind, ServerConfig}};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub(crate) const ACCOUNT: &str = "notification-acceptance";
+pub(crate) static MESSAGES: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn secret() -> AccountSecret {
+    AccountSecret { password: Some("fixture".into()), access_token: None, refresh_token: None, expires_at: None, client_id: None }
+}
 use serde_json::json;
 use std::{path::Path, time::Duration};
 use tauri::{AppHandle, Manager};
@@ -47,9 +55,11 @@ async fn run(app: &AppHandle, dir: &Path) {
     let db = Database::open_in_memory().unwrap();
     db.seed_demo_if_empty().unwrap();
     let mut account = db.list_accounts().unwrap().remove(0);
-    account.id = "notification-acceptance".into();
+    account.id = ACCOUNT.into();
     account.email = "inbox@example.invalid".into();
     account.provider = ProviderKind::CustomImap;
+    account.auth_method = AuthMethod::Password;
+    account.server_config = ServerConfig { imap_host: "127.0.0.1".into(), imap_port: 1, ..Default::default() };
     account.last_synced_at = None;
     db.insert_account(&account).unwrap();
     db.ensure_default_folders(&account.id).unwrap();
@@ -69,16 +79,22 @@ async fn run(app: &AppHandle, dir: &Path) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         assert!(dir.join(trigger).exists(), "recorder did not trigger {trigger}");
-        let (tracked, result) = notification_inbox::receive(&db, &account.id, n, true, dir).await;
+        MESSAGES.store(n, Ordering::SeqCst);
+        let before = REQUESTS.load(Ordering::SeqCst);
+        let timestamp = chrono::Utc::now().timestamp_millis();
+        let result = sync_account_now(app, &db, ACCOUNT).await;
         assert!(result.unwrap_err().contains("Other"));
+        let requests = REQUESTS.load(Ordering::SeqCst) - before;
+        assert!(requests <= 1);
         let rows = db.list_threads(Some(&account.id), "inbox", None, false, false, 10, None).unwrap();
         assert_eq!(rows.len(), n);
         assert!(window.is_minimized().unwrap());
-        let timestamp = chrono::Utc::now().timestamp_millis();
-        let requested = mail_notifications::announce(app, &tracked);
+        assert!(sync_account_now(app, &db, ACCOUNT).await.unwrap_err().contains("Other"));
+        let duplicate = REQUESTS.load(Ordering::SeqCst) > before + requests;
         record(dir, trigger, json!({"rows": n, "otherFolderFailed": true, "window": window_state(),
-            "requested": requested, "timeMs": timestamp, "duplicate": mail_notifications::announce(app, &tracked)}));
-        assert_eq!(requested, n == 2);
+            "requested": requests == 1, "timeMs": timestamp, "duplicate": duplicate, "entryPoint": "sync_account_now"}));
+        assert!(!duplicate);
+        assert_eq!(requests, n - 1);
     }
     tokio::time::sleep(Duration::from_secs(10)).await;
 }

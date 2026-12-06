@@ -13,6 +13,32 @@ if os.environ["RUNNER_OS"] == "Windows":
     assert guard in source
     main.write_text(source.replace(guard, 'windows_subsystem = "windows"'), encoding="utf-8")
 
+# Exercise the same sync_account_now/sync_locked and notification code as the app.
+# Substitute only the synthetic account's saved password and authenticated IMAP transport.
+def replace_once(path, old, new):
+    file = Path(path)
+    source = file.read_text(encoding="utf-8")
+    assert source.count(old) == 1, (path, old)
+    file.write_text(source.replace(old, new), encoding="utf-8")
+
+sync = "src-tauri/src/mail/sync.rs"
+replace_once(sync, "let mut secret = load_secret(account_id)?;\n        // 1. Drain",
+             "let mut secret = if account_id == crate::notification_desktop::ACCOUNT { crate::notification_desktop::secret() } "
+             "else { load_secret(account_id)? };\n        // 1. Drain")
+anchor = "    let (credential, is_oauth) = if let Some(password) = &secret.password {"
+replace_once(sync, anchor,
+             "    if account.id == crate::notification_desktop::ACCOUNT {\n"
+             "        let count = crate::notification_desktop::MESSAGES.load(std::sync::atomic::Ordering::SeqCst);\n"
+             "        return Ok(crate::notification_inbox::session(count, true).await.0);\n    }\n" + anchor)
+anchor = "pub(crate) fn announce(app: &AppHandle, db: &Database) -> bool {"
+replace_once("src-tauri/src/mail_notifications.rs", anchor, anchor + """
+    let requested = announce_native(app, db);
+    if requested { crate::notification_desktop::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+    requested
+}
+
+fn announce_native(app: &AppHandle, db: &Database) -> bool {""")
+
 lib = Path("src-tauri/src/lib.rs")
 text = lib.read_text(encoding="utf-8")
 anchor = "            app.manage(AppState { db });"

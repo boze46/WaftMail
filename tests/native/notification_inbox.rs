@@ -9,6 +9,16 @@ pub(crate) async fn receive(
 ) -> (Database, Result<usize, String>) {
     let last_synced = db.get_account(account).unwrap().unwrap().last_synced_at;
     let tracked = db.track_sync_changes(account).track_inbox_notifications(account, last_synced);
+    let (session, server) = session(messages, other_fails).await;
+    let config = ServerConfig { imap_host: "127.0.0.1".into(), imap_port: 1, ..Default::default() };
+    let result = imap::sync_imap_account(
+        Some(session), &tracked, account, "inbox@example.invalid", &config, "fixture", false, directory, |_| {},
+    ).await;
+    server.await.unwrap();
+    (tracked, result)
+}
+
+pub(crate) async fn session(messages: usize, other_fails: bool) -> (imap::ImapSession, tokio::task::JoinHandle<()>) {
     let (client, peer) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
         let (reader, mut writer) = tokio::io::split(peer);
@@ -48,10 +58,5 @@ pub(crate) async fn receive(
     });
     let client = async_imap::Client::new(Box::new(client) as imap::BoxedStream);
     let session = client.login("fixture", "fixture").await.map_err(|(error, _)| error).unwrap();
-    let config = ServerConfig { imap_host: "127.0.0.1".into(), imap_port: 1, ..Default::default() };
-    let result = imap::sync_imap_account(
-        Some(session), &tracked, account, "inbox@example.invalid", &config, "fixture", false, directory, |_| {},
-    ).await;
-    server.await.unwrap();
-    (tracked, result)
+    (session, server)
 }
