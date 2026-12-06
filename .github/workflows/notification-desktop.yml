@@ -1,0 +1,37 @@
+name: Desktop notification acceptance
+on:
+  push:
+    branches: [peng/fix-background-mail-notifications]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Inspect macOS desktop and audio
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          system_profiler SPAudioDataType
+          stat -f '%Su' /dev/console
+          osascript -e 'tell application "System Events" to get UI elements enabled'
+          ls -d /Applications/Xcode*.app
+      - name: Inspect Windows desktop and audio
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-Process -Id $PID | Select-Object SessionId
+          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object Name,SessionId
+          Get-Service Audiosrv,AudioEndpointBuilder
+          Get-PnpDevice -Class AudioEndpoint,Media -ErrorAction SilentlyContinue | Format-Table Status,FriendlyName
+          Get-CimInstance Win32_SoundDevice | Select-Object Name,Status
+          exit 0
