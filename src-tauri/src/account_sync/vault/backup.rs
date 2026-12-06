@@ -191,7 +191,7 @@ impl BackupOperation {
                 .map_or(true, |(_, anchor)| anchor.id != self.prefs.anchor.id)
             {
                 // Another device won the initial create. Its file already blocks our
-                // If-None-Match request, and our unused key must not become a rollback anchor.
+                // create request, and our unused key must not become a rollback anchor.
                 self.upload = None;
                 self.phase = Phase::Discard;
                 return db.save_mail_credential_backup(self);
