@@ -1,6 +1,7 @@
 """Run two installed Waft versions with one disposable updater key on a hosted test desktop."""
 import base64
 from functools import partial
+import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -93,7 +94,10 @@ if mac:
     run("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k",
         "/Library/Keychains/System.keychain", run_dir / "root.crt")
 else:
-    run("certutil", "-user", "-addstore", "Root", run_dir / "root.crt")
+    # CurrentUser\Root can display an unattended consent dialog. This is a disposable hosted VM.
+    print("Temporarily trusting the generated root in the isolated Windows machine store.", flush=True)
+    root_thumbprint = hashlib.sha1(ssl.PEM_cert_to_DER_cert((run_dir / "root.crt").read_text())).hexdigest()
+    subprocess.run(["certutil", "-f", "-addstore", "Root", run_dir / "root.crt"], check=True, timeout=45)
 server = ThreadingHTTPServer(("127.0.0.1", port), partial(SimpleHTTPRequestHandler, directory=public))
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(run_dir / "tls.crt", run_dir / "tls.key")
@@ -153,3 +157,5 @@ try:
 finally:
     server.shutdown()
     server.server_close()
+    if not mac:
+        run("certutil", "-delstore", "Root", root_thumbprint)
