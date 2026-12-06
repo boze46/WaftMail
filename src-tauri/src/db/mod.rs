@@ -167,8 +167,11 @@ pub struct Database {
     new_inbox: Option<Arc<NewInbox>>,
 }
 
+const INBOX_NOTIFICATION_CURSOR: &str = "inbox_notification_round";
+
 struct NewInbox {
-    since: i64,
+    since: Option<i64>,
+    started_at: i64,
     count: std::sync::atomic::AtomicUsize,
 }
 
@@ -246,9 +249,21 @@ impl Database {
         }
     }
 
-    pub(crate) fn track_new_inbox(mut self, since: Option<i64>) -> Self {
-        self.new_inbox = since.map(|since| Arc::new(NewInbox { since, count: 0.into() }));
-        self
+    pub(crate) fn track_inbox_notifications(mut self, account_id: &str, last_synced_at: Option<i64>) -> Result<Self, String> {
+        let since = self.get_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR)?
+            .and_then(|value| value.parse().ok())
+            .or_else(|| last_synced_at.map(|time| time.saturating_sub(60_000)));
+        // IMAP INTERNALDATE has one-second precision. Count only first inserts across the overlap.
+        let started_at = Utc::now().timestamp_millis().saturating_sub(1_000);
+        self.new_inbox = Some(Arc::new(NewInbox { since, started_at, count: 0.into() }));
+        Ok(self)
+    }
+
+    pub(crate) fn finish_inbox_notifications(&self, account_id: &str) -> Result<(), String> {
+        if let Some(round) = &self.new_inbox {
+            self.set_sync_cursor(account_id, INBOX_NOTIFICATION_CURSOR, &round.started_at.to_string())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn take_new_inbox_count(&self) -> usize {
@@ -259,7 +274,7 @@ impl Database {
 
     fn record_new_inbox(&self, date: Option<i64>) {
         if let (Some(inbox), Some(date)) = (&self.new_inbox, date) {
-            if date >= inbox.since {
+            if inbox.since.is_some_and(|since| date >= since) {
                 inbox.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }

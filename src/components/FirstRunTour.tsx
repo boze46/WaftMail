@@ -13,6 +13,7 @@ import { shouldStartTour, useFirstRun } from "@/lib/firstRun";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import { EASE_APPLE, SPRING_GENTLE } from "@/lib/motion";
 import { PressButton } from "@/components/motion/PressButton";
+import { NotificationPermissionRow } from "@/components/NotificationPermissionRow";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { cn } from "@/lib/cn";
 
@@ -297,6 +298,7 @@ function TourCard({
       >
         {body}
       </p>
+      {step.id === "sidebar" && <TourNotificationPermission />}
 
       <div className="mt-4 flex items-center justify-between gap-2">
         {dismiss ? (
@@ -325,6 +327,11 @@ function TourCard({
       </div>
     </motion.div>
   );
+}
+
+function TourNotificationPermission() {
+  const enabled = useWaftmailStore((s) => s.settings.newMailNotifications);
+  return enabled ? <NotificationPermissionRow onboarding /> : null;
 }
 
 function Tour() {

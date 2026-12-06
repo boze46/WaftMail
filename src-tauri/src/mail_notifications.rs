@@ -1,5 +1,7 @@
 use crate::db::Database;
 use tauri::{AppHandle, Manager};
+pub(crate) mod permission;
+#[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
 
 /// An OS notification can show on the lock screen. Keep it free of mail and account details.
@@ -39,12 +41,18 @@ pub(crate) fn announce(app: &AppHandle, db: &Database) -> bool {
 
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let notification = app.notification().builder().title("Waft").body(body);
         #[cfg(target_os = "windows")]
-        let notification = notification.sound("Default");
-        #[cfg(target_os = "macos")]
-        let notification = notification.sound("NSUserNotificationDefaultSoundName");
-        match notification.show() {
+        let result = notify_rust::Notification::new()
+            .app_id(&app.config().identifier).summary("Waft").body(body).sound_name("Default")
+            .show().map(|_| ());
+        #[cfg(not(target_os = "windows"))]
+        let result = {
+            let notification = app.notification().builder().title("Waft").body(body);
+            #[cfg(target_os = "macos")]
+            let notification = notification.sound("NSUserNotificationDefaultSoundName");
+            notification.show()
+        };
+        match result {
             Ok(()) => tracing::debug!("desktop new-mail notification requested"),
             Err(error) => tracing::warn!(%error, "could not show desktop new-mail notification"),
         }

@@ -326,6 +326,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mail_notifications::permission::notification_permission,
+            mail_notifications::permission::request_notification_permission,
+            mail_notifications::permission::open_notification_settings,
             get_startup_issue,
             account_sync::webdav_status,
             account_sync::preview_webdav_sync,
