@@ -1911,7 +1911,7 @@ async fn graph_only_advances_notification_checkpoint_after_the_last_inbox_page()
     for n in 0..3 {
         round.store(n, Ordering::Relaxed);
         let tracked = db.track_sync_changes(&account).track_inbox_notifications(&account, None).unwrap();
-        assert!(graph::sync_graph_folders_at(&tracked, &account, "fixture", &base).await.is_err());
+        assert!(graph::sync_graph_folders_at(&tracked, &account, "fixture-token", &base).await.is_err());
         assert_eq!(db.get_sync_cursor(&account, "inbox_notification_round").unwrap().is_some(), n >= 1);
         assert_eq!(tracked.take_new_inbox_count(), usize::from(n == 2));
     }
