@@ -177,6 +177,12 @@ for (const engine of availableEngines()) {
           if (!control) return false;
           const rect = control.getBoundingClientRect();
           if (document.elementFromPoint(rect.right - 3, rect.top + rect.height / 2) !== control) return false;
+          // Change the width and use the slider before React can render its new range.
+          const doc = ${doc};
+          doc.querySelector("table").style.minWidth = "1620px";
+          doc.getElementById("first-cell").style.width = "1300px";
+          const scroll = doc.scrollingElement;
+          if (scroll.scrollWidth - scroll.clientWidth <= Number(control.max)) throw Error("Expected a stale slider range");
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(control, control.max);
           control.dispatchEvent(new Event("input", {bubbles: true}));
           return true;
