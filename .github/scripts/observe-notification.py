@@ -131,18 +131,32 @@ def prepare_windows_desktop():
         paging = "system properties" in labels and "temporary paging file" in labels
         if not privacy and not paging:
             break
-        choices = ("next", "accept", "done") if privacy else ("ok",)
-        button = next((w for w in reversed(words) if w["text"].lower() in choices), None)
-        if not button:
-            break
-        x = int(button["left"]) + int(button["width"]) // 2
-        y = int(button["top"]) + int(button["height"]) // 2
+        if privacy:
+            # Windows also says "select Accept" in the instructions. Select the actual blue action at the foot of the verified wizard.
+            import numpy as np
+            from PIL import Image
+            pixels = np.asarray(Image.open(image).convert("RGB"), dtype=int)
+            h, w = pixels.shape[:2]
+            x0, y0 = int(w * .75), int(h * .7)
+            r, g, b = pixels[y0:int(h*.94), x0:, :].transpose(2, 0, 1)
+            yy, xx = np.nonzero((b > 130) & (b > r + 85) & (b > g + 35) & (g > 55))
+            if len(xx) < 600:
+                break
+            x, y = x0 + int(np.median(xx)), y0 + int(np.median(yy))
+            action = "primary button"
+        else:
+            button = next((w for w in reversed(words) if w["text"].lower() == "ok"), None)
+            if not button:
+                break
+            x = int(button["left"]) + int(button["width"]) // 2
+            y = int(button["top"]) + int(button["height"]) // 2
+            action = "OK"
         ui.SetCursorPos(x, y)
         ui.mouse_event(2, 0, 0, 0, 0)
         time.sleep(.08)
         ui.mouse_event(4, 0, 0, 0, 0)
         with (root / "windows-desktop-setup.txt").open("a") as status:
-            print("Windows VM setup:", "privacy preferences" if privacy else "paging information", button["text"], file=status)
+            print("Windows VM setup:", "privacy preferences" if privacy else "paging information", action, x, y, file=status)
         time.sleep(1.3)
 
 
