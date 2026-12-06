@@ -9,7 +9,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import wave
 
@@ -198,6 +197,14 @@ def contains_banner(files):
     return None
 
 
+# Separate PortAudio processes prevent two streams from reinitializing the same native library.
+if sys.argv[1:2] == ["--record-windows"]:
+    windows_audio(cable=sys.argv[2] == "cable")
+    sys.exit(0)
+if sys.argv[1:2] == ["--volume-windows"]:
+    prepare_windows_volume()
+    sys.exit(0)
+
 initial = wait_file("permission-before")
 if mac and initial["state"] != "allowed":
     time.sleep(2)
@@ -224,9 +231,9 @@ tesseract = shutil.which("tesseract") or str(Path(os.environ.get("ProgramFiles",
 if mac:
     recorder = subprocess.Popen([str(root.parent / "waft-audio"), str(root / "levels.csv")])
 else:
-    prepare_windows_volume()
-    for cable in (False, True):
-        threading.Thread(target=windows_audio, args=(cable,), daemon=True).start()
+    subprocess.run([sys.executable, __file__, "--volume-windows"], check=False)
+    recorders = [subprocess.Popen([sys.executable, __file__, "--record-windows", device])
+                 for device in ("system", "cable")]
 time.sleep(2)
 (root / "import").touch()
 history = wait_file("import")
@@ -250,6 +257,9 @@ else:
 time.sleep(1)
 if mac:
     recorder.terminate()
+else:
+    for process in recorders:
+        process.terminate()
 def level(rows, start, duration):
     samples = [r for t, r, _ in rows if start <= t <= start + duration]
     return {"buffers": len(samples), "peakRms": max(samples, default=0)}

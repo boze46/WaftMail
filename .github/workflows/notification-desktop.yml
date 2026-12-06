@@ -106,6 +106,17 @@ jobs:
           Register-ScheduledTask -TaskName WaftAcceptance -Action $action -Principal $principal
           Start-ScheduledTask -TaskName WaftAcceptance
           python .github/scripts/observe-notification.py
+      - name: Diagnose the Windows notification service after a failed observation
+        if: runner.os == 'Windows' && failure()
+        shell: pwsh
+        run: |
+          $script = (Resolve-Path '.github/scripts/notification-windows-control.ps1').Path
+          $action = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -File `"$script`" -Directory `"$env:WAFT_NOTIFICATION_SMOKE_DIR`""
+          $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+          $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+          Register-ScheduledTask -TaskName WaftDesktopControl -Action $action -Principal $principal
+          Start-ScheduledTask -TaskName WaftDesktopControl
+          for ($i = 0; $i -lt 30 -and !(Test-Path "$env:WAFT_NOTIFICATION_SMOKE_DIR/windows-control.done"); $i++) { Start-Sleep 1 }
       - name: Save macOS notification presentation log
         if: runner.os == 'macOS' && always()
         run: |
