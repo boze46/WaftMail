@@ -221,7 +221,7 @@ finally {
         if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath $binary)) {
             throw "Uninstallation failed (exit code $($uninstall.ExitCode))."
         }
-        if ((Get-ItemProperty -LiteralPath $senderClass -Name DisplayName -ErrorAction SilentlyContinue).DisplayName) {
+        if (Get-ItemPropertyValue -LiteralPath $senderClass -Name DisplayName -ErrorAction SilentlyContinue) {
             throw 'The uninstaller left its notification identity registered.'
         }
         Write-Host 'Waft uninstalled successfully.'

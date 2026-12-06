@@ -125,9 +125,16 @@ def click_mac_permission_switch(attempt):
 
 def prepare_windows_volume():
     from pycaw.pycaw import AudioUtilities
+    from pycaw.constants import DEVICE_STATE, EDataFlow
     try:
+        devices = AudioUtilities.GetAllDevices(data_flow=EDataFlow.eRender.value, device_state=DEVICE_STATE.ACTIVE.value)
+        default = AudioUtilities.GetSpeakers()
+        cable = next((d for d in devices if "vb-audio virtual cable" in d.FriendlyName.lower()), None)
+        if cable:
+            AudioUtilities.SetDefaultDevice(cable.id)
         endpoint = AudioUtilities.GetSpeakers().EndpointVolume
         with (root / "windows-volume.txt").open("w") as status:
+            print("Render endpoints:", [d.FriendlyName for d in devices], "initial:", default.FriendlyName, "selected:", AudioUtilities.GetSpeakers().FriendlyName, file=status)
             print("Initial device mute/volume:", endpoint.GetMute(), endpoint.GetMasterVolumeLevelScalar(), file=status)
             endpoint.SetMute(0, None)
             endpoint.SetMasterVolumeLevelScalar(.72, None)
@@ -169,6 +176,25 @@ def windows_audio(cable=False):
         (root / (prefix + "audio-error.txt")).write_text(str(error), encoding="utf-8")
 
 
+def dshow_audio():
+    errors = (root / "dshow-device.log").open("wb")
+    recorder = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-f", "dshow",
+                                 "-audio_buffer_size", "30", "-i", "audio=CABLE Output (VB-Audio Virtual Cable)",
+                                 "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"], stdout=subprocess.PIPE, stderr=errors)
+    (root / "dshow-audio-rate.txt").write_text("48000")
+    collect_pcm(recorder, "dshow-", errors)
+
+
+def collect_pcm(recorder, prefix, errors):
+    with (root / (prefix + "levels.csv")).open("w", buffering=1) as levels, (root / (prefix + "desktop.pcm")).open("wb", buffering=0) as pcm:
+        while data := recorder.stdout.read(1920):
+            samples = array.array("h", data)
+            pcm.write(data)
+            rms = math.sqrt(sum(s*s for s in samples) / len(samples)) / 32768
+            print(time.time(), rms, len(samples), sep=",", file=levels)
+    errors.close()
+
+
 def mac_audio():
     # Capture the virtual output that macOS uses for both system sounds and normal audio.
     # Recording only audio leaves the display available for notification banners.
@@ -176,15 +202,7 @@ def mac_audio():
     recorder = subprocess.Popen(["sox", "-q", "--buffer", "1024", "-t", "coreaudio", "BlackHole 2ch",
                                  "-c", "1", "-r", "48000", "-b", "16", "-e", "signed-integer", "-t", "raw", "-"],
                                 stdout=subprocess.PIPE, stderr=errors)
-    def collect():
-        with (root / "levels.csv").open("w", buffering=1) as levels, (root / "desktop.pcm").open("wb", buffering=0) as pcm:
-            while data := recorder.stdout.read(1920):
-                samples = array.array("h", data)
-                pcm.write(data)
-                rms = math.sqrt(sum(s*s for s in samples) / len(samples)) / 32768
-                print(time.time(), rms, len(samples), sep=",", file=levels)
-        errors.close()
-    reader = threading.Thread(target=collect, daemon=True)
+    reader = threading.Thread(target=collect_pcm, args=(recorder, "", errors), daemon=True)
     reader.start()
     return recorder, reader
 
@@ -244,7 +262,10 @@ def contains_banner(files):
 
 # Separate PortAudio processes prevent two streams from reinitializing the same native library.
 if sys.argv[1:2] == ["--record-windows"]:
-    windows_audio(cable=sys.argv[2] == "cable")
+    if sys.argv[2] == "dshow":
+        dshow_audio()
+    else:
+        windows_audio(cable=sys.argv[2] == "cable")
     sys.exit(0)
 if sys.argv[1:2] == ["--volume-windows"]:
     prepare_windows_volume()
@@ -278,7 +299,7 @@ if mac:
 else:
     subprocess.run([sys.executable, __file__, "--volume-windows"], check=False)
     recorders = [subprocess.Popen([sys.executable, __file__, "--record-windows", device])
-                 for device in ("system", "cable")]
+                 for device in ("system", "cable", "dshow")]
 time.sleep(2)
 (root / "import").touch()
 history = wait_file("import")
@@ -299,6 +320,20 @@ else:
         clip.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
         clip.writeframes(b"".join(struct.pack("<h", int(6500 * math.sin(2 * math.pi * 660 * i / 48000))) for i in range(24000)))
     winsound.PlaySound(tone.getvalue(), winsound.SND_MEMORY)
+    # Verify the selected native render endpoint too; both tones are outside the mail window.
+    import pyaudiowpatch as pa
+    import numpy as np
+    try:
+        with pa.PyAudio() as output:
+            host = output.get_host_api_info_by_type(pa.paWASAPI)
+            device = output.get_device_info_by_index(host["defaultOutputDevice"])
+            rate = int(device["defaultSampleRate"])
+            channels = min(2, int(device["maxOutputChannels"]))
+            pcm = (np.sin(np.arange(rate // 2) * (2 * np.pi * 660 / rate)) * 6500).astype("<i2")
+            with output.open(format=pa.paInt16, channels=channels, rate=rate, output=True, output_device_index=device["index"]) as stream:
+                stream.write(np.repeat(pcm, channels).tobytes())
+    except Exception as error:
+        (root / "render-control-error.txt").write_text(str(error))
 time.sleep(1)
 if mac:
     recorder.terminate()
@@ -312,7 +347,7 @@ def level(rows, start, duration):
 
 # Choose the measuring endpoint by the independent calibration tone, before scoring the mail.
 sources = {}
-for prefix in (("",) if mac else ("", "cable-")):
+for prefix in (("",) if mac else ("", "cable-", "dshow-")):
     levels = root / (prefix + "levels.csv")
     if levels.exists():
         with levels.open() as file:
@@ -343,15 +378,17 @@ if mac:
                                             "--timezone", "UTC", "--predicate", predicate], text=True)
     lines = [line for line in presentation.splitlines() if 'NotificationRecord app:"app.waftmail.desktop"' in line]
     (root / "new-mail-system-presentation.txt").write_text("\n".join(lines), encoding="utf-8")
-    def presented(event):
+    def presented(start_ms, end_ms):
         for line in lines:
             stamp = datetime.datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=datetime.timezone.utc)
-            if 0 <= stamp.timestamp() - event["timeMs"] / 1000 < 5:
+            if start_ms <= stamp.timestamp() * 1000 < end_ms:
                 return True
         return False
-    if not banner and presented(mail):
+    # The unified log clock can differ slightly from the app wall clock. The two fixture events are over four seconds apart.
+    arrival_window = mail["timeMs"] - 500
+    if not banner and presented(arrival_window, mail["timeMs"] + 7000):
         banner, banner_source = "new-mail-system-presentation.txt", "macOS notification service"
-    if not historical_banner and presented(history):
+    if not historical_banner and presented(history["timeMs"] - 500, arrival_window):
         historical_banner = "macOS notification service"
 report = dict(permission=permission, history=history, mail=mail, banner=banner, bannerSource=banner_source, historicalBanner=historical_banner,
               historyAudio=baseline, notificationAudio=sound, calibrationAudio=control, measuringEndpoint=prefix or "system",

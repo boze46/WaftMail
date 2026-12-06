@@ -98,6 +98,7 @@ jobs:
           $process = Start-Process $installer -ArgumentList "/S /D=$dir" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Installer failed" }
           if (!(Get-Command tesseract -ErrorAction SilentlyContinue)) { choco install tesseract -y --no-progress }
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
           python -m pip install --quiet pillow numpy PyAudioWPatch pycaw
       - name: Check system notification settings on the Windows VM
         if: runner.os == 'Windows'

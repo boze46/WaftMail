@@ -41,14 +41,20 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 if ($window) {
     foreach ($element in @($window.FindAll($scope, $all))) {
+        if ($element.Current.Name -ne 'Notifications') { continue }
+        $expander = $null
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expander) -and
+            $expander.Current.ExpandCollapseState -eq 'Collapsed') { $expander.Expand(); Start-Sleep -Milliseconds 500; break }
+    }
+    foreach ($element in @($window.FindAll($scope, $all))) {
         $name = $element.Current.Name
         $autoId = $element.Current.AutomationId
-        if (!$name -or $name -notmatch 'not disturb|notifications') { continue }
+        if (!$name -or $name -notmatch 'not disturb|notifications|sounds') { continue }
         $toggle = $null
         if (!$element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) { continue }
         $state = $toggle.Current.ToggleState.ToString()
         Note "Settings switch: $name [$autoId] = $state"
-        if (($name -eq 'Do not disturb' -and $state -eq 'On') -or ($name -eq 'Notifications' -and $state -eq 'Off')) {
+        if (($name -eq 'Do not disturb' -and $state -eq 'On') -or ($name -in @('Notifications', 'Allow notifications to play sounds') -and $state -eq 'Off')) {
             $toggle.Toggle()
             Note "Switched $name to $($toggle.Current.ToggleState)"
         }
@@ -57,7 +63,10 @@ if ($window) {
 }
 foreach ($name in @('Notification.Default','SystemNotification')) {
     $k = "HKCU:\AppEvents\Schemes\Apps\.Default\$name\.Current"
-    if (Test-Path $k) { Note "$name sound: $((Get-Item $k).GetValue(''))" }
+    if (Test-Path $k) {
+        $sound = [Environment]::ExpandEnvironmentVariables((Get-Item $k).GetValue(''))
+        Note "$name sound: $sound existing file: $(if ($sound) { Test-Path $sound } else { $false })"
+    }
 }
 Check-Notifier
 # Leave the normal desktop visible when the app minimizes. A fullscreen runner console can suppress toasts.
