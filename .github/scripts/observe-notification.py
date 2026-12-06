@@ -32,58 +32,23 @@ def wait_file(name, timeout=45):
     raise RuntimeError(f"Timed out waiting for {name}")
 
 
-def allow_on_mac(settings=False):
-    import AppKit
-    import ApplicationServices as ax
-
-    def attribute(node, key):
-        code, value = ax.AXUIElementCopyAttributeValue(node, key, None)
-        return value if code == 0 else None
-
-    for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications():
-        identifier = (app.bundleIdentifier() or "").lower()
-        if settings:
-            if identifier != "com.apple.systempreferences":
-                continue
-        elif not any(s in identifier for s in ("notification", "controlcenter", "usernot", "coreservicesuiagent")):
-            continue
-        element = ax.AXUIElementCreateApplication(app.processIdentifier())
-        for window in attribute(element, "AXWindows") or []:
-            queue, labels, buttons, switches = [window], [], [], []
-            for _ in range(500):
-                if not queue:
-                    break
-                node = queue.pop()
-                label = " ".join(str(attribute(node, k) or "") for k in ("AXTitle", "AXDescription", "AXValue")).strip()
-                if label:
-                    labels.append(label)
-                if attribute(node, "AXRole") in ("AXButton", "AXMenuItem", "AXMenuButton"):
-                    buttons.append((label.lower().strip(), node))
-                if attribute(node, "AXRole") in ("AXCheckBox", "AXSwitch"):
-                    group = attribute(node, "AXParent")
-                    siblings = attribute(group, "AXChildren") or [] if group else []
-                    names = [label.lower()] + [
-                        str(attribute(child, key) or "").strip().lower() for child in siblings
-                        for key in ("AXTitle", "AXDescription", "AXValue") if len(siblings) <= 6]
-                    if any(name.startswith("allow notifications") for name in names):
-                        switches.append(node)
-                queue.extend(attribute(node, "AXChildren") or [])
-            (root / ("settings-ax.txt" if settings else "permission-ax.txt")).write_text(
-                f"{identifier} trusted={ax.AXIsProcessTrusted()}\n" + "\n".join(labels), encoding="utf-8")
-            if "waft" not in " ".join(labels).lower():
-                continue
-            (root / "consent-ui.txt").write_text("\n".join(labels), encoding="utf-8")
-            if settings:
-                for switch in switches:
-                    if str(attribute(switch, "AXValue")) in ("0", "False"):
-                        ax.AXUIElementPerformAction(switch, "AXPress")
-                        return
-                continue
-            for target in ("allow", "options", "show"):
-                for label, node in buttons:
-                    if target in label and "don’t" not in label and "don't" not in label and "disallow" not in label:
-                        if ax.AXUIElementPerformAction(node, "AXPress") == 0:
-                            return
+def start_mac_notification_ui():
+    # The GitHub image unloads NotificationCenter. Start it after setting Waft's permission
+    # so the image's unrelated Login Items reminder cannot cover the permission controls.
+    import plistlib
+    plist = "/System/Library/LaunchAgents/com.apple.notificationcenterui.plist"
+    with open(plist, "rb") as file:
+        label = plistlib.load(file)["Label"]
+    domain = f"gui/{os.getuid()}"
+    target = f"{domain}/{label}"
+    before = subprocess.check_output(["launchctl", "print-disabled", domain], text=True)
+    (root / "mac-agent-before.txt").write_text("\n".join(l for l in before.splitlines() if "notification" in l))
+    subprocess.run(["launchctl", "enable", target], check=True)
+    if subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(["launchctl", "bootstrap", domain, plist], check=True)
+    subprocess.run(["launchctl", "kickstart", target], check=True)
+    (root / "mac-agent-after.txt").write_bytes(subprocess.check_output(["launchctl", "print", target]))
+    time.sleep(5)
 
 
 def click_mac_permission_switch(attempt, enable=True):
@@ -331,25 +296,18 @@ if sys.argv[1:2] == ["--volume-windows"]:
 
 initial = wait_file("permission-before")
 if mac and initial["state"] != "allowed":
-    time.sleep(2)
     (root / "request-permission").touch()
-    for attempt in range(60):
+    for attempt in range(16):
         if (root / "permission-after.json").exists():
             break
-        if attempt in (0, 2, 8, 22, 48):
-            ImageGrab.grab().save(root / f"consent-{attempt}.png")
-        if attempt == 12 or (attempt == 1 and initial["state"] == "denied"):
-            # When the initial system banner times out, use the same per-app Settings page as Waft.
+        if attempt % 3 == 0:
             subprocess.run(["open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop"], check=True)
-        allow_on_mac(settings=attempt >= 12 or initial["state"] == "denied")
-        if attempt in (15, 20, 29, 38):
-            click_mac_permission_switch(attempt)
-        time.sleep(.5)
-    if (root / "permission-after.json").exists():
-        subprocess.run(["osascript", "-e", 'tell application "System Settings" to quit'], check=False)
-    else:
-        ImageGrab.grab().save(root / "consent-screen.png")
+        time.sleep(1)
+        click_mac_permission_switch(attempt)
+    subprocess.run(["osascript", "-e", 'tell application "System Settings" to quit'], check=False)
 permission = wait_file("permission-after", 50)
+if mac:
+    start_mac_notification_ui()
 assert wait_file("ready-import")["minimized"]
 tesseract = shutil.which("tesseract") or str(Path(os.environ.get("ProgramFiles", "")) / "Tesseract-OCR" / "tesseract.exe")
 if mac:
