@@ -440,7 +440,15 @@ if meter_path.exists():
     report["soundObserved"] |= report["mixerSoundObserved"]
 assert wait_file("finished")["ok"]
 if mac:
-    # Read through the same installed Waft permission command after actually turning the OS control off.
+    # Restore the runner's original notification agent state after the sound and banner measurements;
+    # its queued setup reminders can otherwise cover the actual permission switch.
+    import plistlib
+    with open("/System/Library/LaunchAgents/com.apple.notificationcenterui.plist", "rb") as file:
+        label = plistlib.load(file)["Label"]
+    if f'"{label}" => disabled' in (root / "mac-agent-before.txt").read_text():
+        target = f"gui/{os.getuid()}/{label}"
+        subprocess.run(["launchctl", "disable", target], check=True)
+        subprocess.run(["launchctl", "bootout", target], check=False)
     time.sleep(1)
     subprocess.run(["open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop"], check=True)
     for attempt in range(5):
@@ -448,6 +456,9 @@ if mac:
         click_mac_permission_switch(attempt, enable=False)
     (root / "check-system-off").touch()
     subprocess.run(["open", "-n", "/Applications/Waft.app"], check=True)
+else:
+    script = Path(__file__).with_name("notification-windows-session.ps1")
+    subprocess.run(["powershell.exe", "-NoProfile", "-File", str(script), "-CheckDenied"], check=True, timeout=65)
 report["systemPermissionDisabled"] = wait_file("system-off", 20)
 (root / "observation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 print(json.dumps(report, indent=2), flush=True)
