@@ -36,10 +36,11 @@ async fn run(app: &AppHandle, dir: &Path) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         tauri::async_runtime::spawn(mail_notifications::permission::request_notification_permission(app.clone()));
-        for _ in 0..180 {
-            if read().await != initial { break; }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+    }
+    #[cfg(target_os = "macos")]
+    for _ in 0..130 {
+        if read().await == mail_notifications::permission::Permission::Allowed { break; }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
     record(dir, "permission-after", json!({"state": read().await}));
 

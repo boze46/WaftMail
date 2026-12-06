@@ -30,7 +30,7 @@ def wait_file(name, timeout=45):
 
 def allow_on_mac(settings=False):
     import AppKit
-    import Quartz as ax
+    import ApplicationServices as ax
 
     def attribute(node, key):
         code, value = ax.AXUIElementCopyAttributeValue(node, key, None)
@@ -136,18 +136,18 @@ def contains_banner(files):
 
 
 initial = wait_file("permission-before")
-if mac and initial["state"] == "notDetermined":
+if mac and initial["state"] != "allowed":
     time.sleep(2)
     (root / "request-permission").touch()
     for attempt in range(60):
         if (root / "permission-after.json").exists():
             break
-        if attempt in (1, 8, 22, 48):
+        if attempt in (0, 2, 8, 22, 48):
             ImageGrab.grab().save(root / f"consent-{attempt}.png")
-        if attempt == 12:
+        if attempt == 12 or (attempt == 1 and initial["state"] == "denied"):
             # When the initial system banner times out, use the same per-app Settings page as Waft.
             subprocess.run(["open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop"], check=True)
-        allow_on_mac(settings=attempt >= 12)
+        allow_on_mac(settings=attempt >= 12 or initial["state"] == "denied")
         time.sleep(.5)
     if (root / "permission-after.json").exists():
         subprocess.run(["osascript", "-e", 'tell application "System Settings" to quit'], check=False)

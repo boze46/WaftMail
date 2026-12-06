@@ -56,7 +56,7 @@ jobs:
           codesign --force --deep --sign - /Applications/Waft.app
           command -v tesseract || brew install tesseract
           python3 -m venv "$RUNNER_TEMP/observer-env"
-          "$RUNNER_TEMP/observer-env/bin/pip" install --quiet pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa
+          "$RUNNER_TEMP/observer-env/bin/pip" install --quiet pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa pyobjc-framework-ApplicationServices
           swiftc -parse-as-library .github/scripts/notification-audio.swift -o "$RUNNER_TEMP/waft-audio"
           system_profiler SPAudioDataType
       - name: Start Mac app and observe the desktop
