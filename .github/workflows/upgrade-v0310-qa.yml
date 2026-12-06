@@ -20,6 +20,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
+      - name: Check the public Windows installer's Authenticode status
+        shell: pwsh
+        run: |
+          $name = 'Waft_0.3.10_x64-setup.exe'
+          $installer = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fsSL --retry 3 "https://github.com/peng2132/WaftMail/releases/download/v0.3.10/$name" -o $installer
+          if ($LASTEXITCODE) { throw 'The public Windows installer did not download' }
+          $status = (Get-AuthenticodeSignature -LiteralPath $installer).Status
+          Write-Host "Public Windows installer Authenticode status: $status"
+          if ($status -notin @('Valid', 'NotSigned')) { throw "Unexpected Authenticode result: $status" }
       - name: Verify the public update and its retained mailbox
         shell: pwsh
         run: ./.github/scripts/qa-upgrade.ps1
