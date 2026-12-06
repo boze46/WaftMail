@@ -47,11 +47,24 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: ./.github/scripts/notification-windows-audio.ps1
+      - name: Restore identical notification test bundle
+        id: bundle
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src-tauri/target/debug/bundle
+          key: notification-bundle-v1-${{ matrix.os }}-${{ hashFiles('src/**', 'src-tauri/**', 'tests/native/*.rs', '.github/scripts/prepare-notification-test.py', 'rust-toolchain.toml', 'pnpm-lock.yaml', 'package.json', 'vite.config.ts', 'index.html', 'public/**') }}
       - name: Build instrumented desktop bundle
+        if: steps.bundle.outputs.cache-hit != 'true'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer; fi
           pnpm tauri build --debug --bundles ${{ matrix.bundle }} --ci --no-sign -- --locked
+      - name: Cache test bundle before desktop observation
+        if: steps.bundle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src-tauri/target/debug/bundle
+          key: ${{ steps.bundle.outputs.cache-primary-key }}
       - name: Install Mac bundle and observation tools
         if: runner.os == 'macOS'
         run: |

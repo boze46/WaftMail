@@ -84,6 +84,43 @@ def allow_on_mac(settings=False):
                             return
 
 
+def click_mac_permission_switch(attempt):
+    # Some hosted desktops expose the Settings pixels but no AX windows to Python.
+    # Target the actual Waft permission row inside the visible Settings window.
+    import Quartz as cg
+    windows = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID)
+    panel = next((w["kCGWindowBounds"] for w in windows if w.get("kCGWindowOwnerName") == "System Settings"
+                  and w["kCGWindowBounds"]["Width"] > 500), None)
+    if not panel:
+        return
+    screen = ImageGrab.grab()
+    scale = screen.width / cg.CGDisplayBounds(cg.CGMainDisplayID()).size.width
+    image = root / "waft-permission-settings.png"
+    screen.save(image)
+    output = subprocess.check_output(["tesseract", str(image), "stdout", "--psm", "11", "tsv"],
+                                     stderr=subprocess.DEVNULL, text=True)
+    words = [w for w in csv.DictReader(output.splitlines(), delimiter="\t") if w["text"].strip()]
+    if not any(w["text"].lower() == "waft" for w in words):
+        return
+    for i, word in enumerate(words[:-1]):
+        if word["text"].lower() != "allow" or words[i + 1]["text"].lower() != "notifications":
+            continue
+        x = int(panel["X"] + panel["Width"] - 52)
+        y = int((int(word["top"]) + int(word["height"]) / 2) / scale)
+        # Enabled switches are blue on this clean runner. Do not toggle an enabled switch off.
+        row = screen.crop((int((x-17)*scale), int((y-5)*scale), int((x+17)*scale), int((y+5)*scale))).convert("RGB")
+        if any(b > r + 40 and b > g + 15 for r, g, b in row.getdata()):
+            return
+        if attempt % 2:
+            for kind in (cg.kCGEventLeftMouseDown, cg.kCGEventLeftMouseUp):
+                cg.CGEventPost(cg.kCGHIDEventTap, cg.CGEventCreateMouseEvent(None, kind, (x, y), cg.kCGMouseButtonLeft))
+        else:
+            subprocess.run(["osascript", "-e", f'tell application "System Events" to click at {{{x}, {y}}}'], timeout=8, check=False)
+        with (root / "permission-actions.txt").open("a") as out:
+            print("Clicked Waft's Allow notifications switch at", x, y, file=out)
+        return
+
+
 def windows_audio():
     import pyaudiowpatch as pa
     import numpy as np
@@ -150,12 +187,14 @@ if mac and initial["state"] != "allowed":
             # When the initial system banner times out, use the same per-app Settings page as Waft.
             subprocess.run(["open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop"], check=True)
         allow_on_mac(settings=attempt >= 12 or initial["state"] == "denied")
+        if attempt in (15, 20, 29, 38):
+            click_mac_permission_switch(attempt)
         time.sleep(.5)
     if (root / "permission-after.json").exists():
         subprocess.run(["osascript", "-e", 'tell application "System Settings" to quit'], check=False)
     else:
         ImageGrab.grab().save(root / "consent-screen.png")
-permission = wait_file("permission-after", 5)
+permission = wait_file("permission-after", 50)
 assert wait_file("ready-import")["minimized"]
 tesseract = shutil.which("tesseract") or str(Path(os.environ.get("ProgramFiles", "")) / "Tesseract-OCR" / "tesseract.exe")
 if mac:
