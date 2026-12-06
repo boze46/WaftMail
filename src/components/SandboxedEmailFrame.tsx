@@ -30,6 +30,13 @@ interface RenderedLink {
 
 const OVERFLOW_TOLERANCE = 4;
 
+function horizontalBounds(scroll: Element) {
+  const overflow = scroll.scrollWidth - scroll.clientWidth;
+  if (overflow <= OVERFLOW_TOLERANCE) return null;
+  const rtl = scroll.ownerDocument.defaultView?.getComputedStyle(scroll).direction === "rtl";
+  return rtl ? { min: -overflow, max: 0 } : { min: 0, max: overflow };
+}
+
 function keepWideTablesReachable(doc: Document, viewportWidth: number) {
   const view = doc.defaultView;
   if (!view) return;
@@ -241,14 +248,10 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
     if (!doc.body || doc !== iframeRef.current?.contentDocument) return;
     perfTime("waft:mail-measure", () => {
       const scroll = doc.scrollingElement ?? doc.documentElement;
-      const overflow = scroll.scrollWidth - scroll.clientWidth;
-      let horizontal = null;
-      if (overflow > OVERFLOW_TOLERANCE) {
-        const rtl = doc.defaultView?.getComputedStyle(scroll).direction === "rtl";
-        const min = rtl ? -overflow : 0;
-        const max = rtl ? 0 : overflow;
-        horizontal = { min, max, left: Math.round(Math.min(max, Math.max(min, scroll.scrollLeft))) };
-      }
+      const bounds = horizontalBounds(scroll);
+      const horizontal = bounds
+        ? { ...bounds, left: Math.round(Math.min(bounds.max, Math.max(bounds.min, scroll.scrollLeft))) }
+        : null;
       setHorizontalScroll((old) => jsonEqual(old, horizontal) ? old : horizontal);
       const nextLinks = renderedLinks(doc);
       setLinks((old) => jsonEqual(old, nextLinks) ? old : nextLinks);
@@ -595,7 +598,15 @@ export const SandboxedEmailFrame = memo(function SandboxedEmailFrame({
               const doc = iframeRef.current?.contentDocument;
               const scroll = doc?.scrollingElement;
               if (!doc || !scroll) return;
-              scroll.scrollLeft = event.currentTarget.valueAsNumber;
+              const fraction = (event.currentTarget.valueAsNumber - horizontalScroll.min) /
+                (horizontalScroll.max - horizontalScroll.min);
+              const width = containerRef.current?.clientWidth;
+              if (width && Math.abs(width - lastWidthRef.current) >= OVERFLOW_TOLERANCE) {
+                recomputeScale(doc);
+              }
+              // Resizing or late content can change the range before React paints its new bounds.
+              const bounds = horizontalBounds(scroll);
+              if (bounds) scroll.scrollLeft = bounds.min + fraction * (bounds.max - bounds.min);
               measureHeight(doc);
             }}
           />
