@@ -31,7 +31,15 @@ async fn run(app: &AppHandle, dir: &Path) {
     let initial = read().await;
     record(dir, "permission-before", json!({"state": initial, "identifier": app.config().identifier}));
     if initial == mail_notifications::permission::Permission::NotDetermined {
-        mail_notifications::permission::request_notification_permission(app.clone()).await;
+        for _ in 0..120 {
+            if dir.join("request-permission").exists() { break; }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        tauri::async_runtime::spawn(mail_notifications::permission::request_notification_permission(app.clone()));
+        for _ in 0..180 {
+            if read().await != initial { break; }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
     record(dir, "permission-after", json!({"state": read().await}));
 

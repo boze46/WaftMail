@@ -5,9 +5,13 @@ import ScreenCaptureKit
 // Measure the desktop's mono system-output stream. No microphone is opened.
 final class Samples: NSObject, SCStreamOutput {
     let output: FileHandle
+    let pcm: FileHandle
     init(_ url: URL) throws {
         FileManager.default.createFile(atPath: url.path, contents: nil)
         output = try FileHandle(forWritingTo: url)
+        let audio = url.deletingLastPathComponent().appendingPathComponent("desktop.pcm")
+        FileManager.default.createFile(atPath: audio.path, contents: nil)
+        pcm = try FileHandle(forWritingTo: audio)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -23,6 +27,8 @@ final class Samples: NSObject, SCStreamOutput {
         }
         guard result == noErr else { return }
         let rms = sqrt(values.reduce(0.0) { $0 + Double($1)*Double($1) } / Double(values.count))
+        let samples = values.map { Int16(max(-1, min(1, $0)) * 32767) }
+        samples.withUnsafeBytes { pcm.write(Data($0)) }
         output.write(Data("\(Date().timeIntervalSince1970),\(rms),\(values.count)\n".utf8))
     }
 }

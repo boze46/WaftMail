@@ -40,11 +40,11 @@ export function NotificationPermissionRow({ onboarding = false }: { onboarding?:
 
   if (!state || state === "unsupported" || (onboarding && state === "allowed")) return null;
   const request = state === "notDetermined";
-  async function act() {
-    setPending(true);
+  async function act(ask: boolean) {
+    if (ask) setPending(true);
     setFailed(false);
     try {
-      if (request) {
+      if (ask) {
         await api.requestNotificationPermission();
         await refresh();
       } else {
@@ -53,7 +53,7 @@ export function NotificationPermissionRow({ onboarding = false }: { onboarding?:
     } catch {
       setFailed(true);
     } finally {
-      setPending(false);
+      if (ask) setPending(false);
     }
   }
   return (
@@ -61,9 +61,16 @@ export function NotificationPermissionRow({ onboarding = false }: { onboarding?:
       <div role="status" className="text-[12px] text-[var(--waftmail-ink-2)]">
         {failed ? uiText("无法打开系统通知设置，请在系统设置中查看 Waft 的通知。") : permissionLabel(state)}
       </div>
-      <PressButton size="sm" variant="subtle" disabled={pending} onClick={() => void act()}>
-        {request ? uiText("允许通知") : uiText("打开系统通知设置")}
-      </PressButton>
+      <div className="flex flex-wrap gap-1">
+        {request && (
+          <PressButton size="sm" variant="subtle" disabled={pending} onClick={() => void act(true)}>
+            {uiText("允许通知")}
+          </PressButton>
+        )}
+        <PressButton size="sm" variant={request ? "ghost" : "subtle"} onClick={() => void act(false)}>
+          {uiText("打开系统通知设置")}
+        </PressButton>
+      </div>
     </div>
   );
 }

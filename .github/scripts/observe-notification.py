@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 
 from PIL import ImageGrab
 
@@ -27,7 +28,7 @@ def wait_file(name, timeout=45):
     raise RuntimeError(f"Timed out waiting for {name}")
 
 
-def allow_on_mac():
+def allow_on_mac(settings=False):
     import AppKit
     import Quartz as ax
 
@@ -37,11 +38,14 @@ def allow_on_mac():
 
     for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications():
         identifier = (app.bundleIdentifier() or "").lower()
-        if not any(s in identifier for s in ("notificationcenter", "usernotification", "usernot", "coreservicesuiagent")):
+        if settings:
+            if identifier != "com.apple.systempreferences":
+                continue
+        elif not any(s in identifier for s in ("notification", "controlcenter", "usernot", "coreservicesuiagent")):
             continue
         element = ax.AXUIElementCreateApplication(app.processIdentifier())
         for window in attribute(element, "AXWindows") or []:
-            queue, labels, buttons = [window], [], []
+            queue, labels, buttons, switches = [window], [], [], []
             for _ in range(500):
                 if not queue:
                     break
@@ -51,10 +55,26 @@ def allow_on_mac():
                     labels.append(label)
                 if attribute(node, "AXRole") in ("AXButton", "AXMenuItem", "AXMenuButton"):
                     buttons.append((label.lower().strip(), node))
+                if attribute(node, "AXRole") in ("AXCheckBox", "AXSwitch"):
+                    group = attribute(node, "AXParent")
+                    siblings = attribute(group, "AXChildren") or [] if group else []
+                    names = [label.lower()] + [
+                        str(attribute(child, key) or "").strip().lower() for child in siblings
+                        for key in ("AXTitle", "AXDescription", "AXValue") if len(siblings) <= 6]
+                    if any(name.startswith("allow notifications") for name in names):
+                        switches.append(node)
                 queue.extend(attribute(node, "AXChildren") or [])
+            (root / ("settings-ax.txt" if settings else "permission-ax.txt")).write_text(
+                f"{identifier} trusted={ax.AXIsProcessTrusted()}\n" + "\n".join(labels), encoding="utf-8")
             if "waft" not in " ".join(labels).lower():
                 continue
             (root / "consent-ui.txt").write_text("\n".join(labels), encoding="utf-8")
+            if settings:
+                for switch in switches:
+                    if str(attribute(switch, "AXValue")) in ("0", "False"):
+                        ax.AXUIElementPerformAction(switch, "AXPress")
+                        return
+                continue
             for target in ("allow", "options", "show"):
                 for label, node in buttons:
                     if target in label and "don’t" not in label and "don't" not in label and "disallow" not in label:
@@ -69,11 +89,16 @@ def windows_audio():
         with pa.PyAudio() as audio:
             device = audio.get_default_wasapi_loopback()
             (root / "audio-device.txt").write_text(device["name"], encoding="utf-8")
-            with audio.open(format=pa.paInt16, channels=int(device["maxInputChannels"]),
+            channels = int(device["maxInputChannels"])
+            (root / "audio-rate.txt").write_text(str(int(device["defaultSampleRate"])))
+            with audio.open(format=pa.paInt16, channels=channels,
                             rate=int(device["defaultSampleRate"]), input=True, frames_per_buffer=1024,
-                            input_device_index=device["index"]) as stream, (root / "levels.csv").open("w", buffering=1) as out:
+                            input_device_index=device["index"]) as stream, (root / "levels.csv").open("w", buffering=1) as out, (root / "desktop.pcm").open("wb", buffering=0) as pcm:
                 while True:
-                    values = np.frombuffer(stream.read(1024, exception_on_overflow=False), dtype="<i2").astype(float) / 32768
+                    raw = np.frombuffer(stream.read(1024, exception_on_overflow=False), dtype="<i2")
+                    mono = raw.reshape(-1, channels).mean(axis=1).astype("<i2")
+                    pcm.write(mono.tobytes())
+                    values = mono.astype(float) / 32768
                     print(time.time(), math.sqrt(np.mean(values ** 2)), len(values), sep=",", file=out)
     except Exception as error:
         (root / "audio-error.txt").write_text(str(error), encoding="utf-8")
@@ -112,12 +137,21 @@ def contains_banner(files):
 
 initial = wait_file("permission-before")
 if mac and initial["state"] == "notDetermined":
-    for _ in range(50):
+    time.sleep(2)
+    (root / "request-permission").touch()
+    for attempt in range(60):
         if (root / "permission-after.json").exists():
             break
-        allow_on_mac()
-        time.sleep(.45)
-    if not (root / "permission-after.json").exists():
+        if attempt in (1, 8, 22, 48):
+            ImageGrab.grab().save(root / f"consent-{attempt}.png")
+        if attempt == 12:
+            # When the initial system banner times out, use the same per-app Settings page as Waft.
+            subprocess.run(["open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.waftmail.desktop"], check=True)
+        allow_on_mac(settings=attempt >= 12)
+        time.sleep(.5)
+    if (root / "permission-after.json").exists():
+        subprocess.run(["osascript", "-e", 'tell application "System Settings" to quit'], check=False)
+    else:
         ImageGrab.grab().save(root / "consent-screen.png")
 permission = wait_file("permission-after", 5)
 assert wait_file("ready-import")["minimized"]
@@ -158,6 +192,15 @@ def level(start, duration):
 baseline = level(history["timeMs"] / 1000, 3.6)
 sound = level(mail["timeMs"] / 1000, 5)
 control = level(calibration, 3)
+if rows and (root / "desktop.pcm").exists():
+    rate = 48000 if mac else int((root / "audio-rate.txt").read_text())
+    start = mail["timeMs"] / 1000
+    with (root / "desktop.pcm").open("rb") as pcm, wave.open(str(root / "new-mail.wav"), "wb") as clip:
+        clip.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        for timestamp, _, count in rows:
+            data = pcm.read(count * 2)
+            if start - .25 <= timestamp < start + 4.5:
+                clip.writeframesraw(data)
 banner = contains_banner(delivery_frames)
 historical_banner = contains_banner(silent_frames)
 report = dict(permission=permission, history=history, mail=mail, banner=banner, historicalBanner=historical_banner,

@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             bundle: app
           - os: windows-2025
             bundle: nsis
@@ -89,5 +89,7 @@ jobs:
         if: always()
         with:
           name: notification-evidence-${{ matrix.os }}
-          path: ${{ runner.temp }}/waft-notification
+          path: |
+            ${{ runner.temp }}/waft-notification
+            !${{ runner.temp }}/waft-notification/desktop.pcm
           retention-days: 7
