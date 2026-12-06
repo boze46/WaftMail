@@ -14,7 +14,7 @@ const AUTOMATIC_CHECK_INTERVAL = 60 * 60 * 1000;
 const CHECK_TIMEOUT = 20_000;
 const DOWNLOAD_TIMEOUT = 5 * 60 * 1000;
 
-type Target = "darwin-aarch64" | "windows-x86_64";
+type Target = "darwin-aarch64" | "darwin-x86_64" | "windows-x86_64";
 type NoticePhase = "downloading" | "ready" | "downloadFailed" | "restartRequired";
 
 export interface UpdateNotice {
@@ -158,7 +158,7 @@ export function useDesktopUpdater(saveOpenDraft: () => Promise<boolean>) {
       // Windows is restarted by its installer. On macOS Waft restarts itself, in front:
       // Tauri's own restart reopens the app in the background, where it looks as if it
       // had not come back.
-      if (target === "darwin-aarch64") await invoke("restart_after_update");
+      if (target.startsWith("darwin-")) await invoke("restart_after_update");
     } catch {
       toast.error(uiText("更新未完成，请重试或从发布页下载"));
     } finally {

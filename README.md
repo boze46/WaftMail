@@ -27,6 +27,7 @@ Download an installer from [GitHub Releases](https://github.com/peng2132/WaftMai
 | Platform | Installer |
 | --- | --- |
 | Apple silicon Mac | Download `*_aarch64.dmg`, open it, and drag Waft to Applications. |
+| Intel Mac | Download `*_x64.dmg`, open it, and drag Waft to Applications. |
 | Windows x64 | Download `*_x64-setup.exe`. See the release notes for its signing status. |
 | Linux x64 | Install the `.deb` on compatible Ubuntu or Debian systems, or make the `.AppImage` executable and run it. |
 

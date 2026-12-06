@@ -902,6 +902,7 @@
   "DeepL 认证密钥": "DeepL authentication key",
   "订阅密钥": "Subscription key",
   "邮件正文": "Message body",
+  "横向滚动邮件正文": "Scroll message body horizontally",
   "此致\nAlex Chen": "Best,\nAlex Chen",
   "归档邮件": "Archive",
   "{0} · 待核对的操作：{1}": "{0} · Action pending review: {1}",

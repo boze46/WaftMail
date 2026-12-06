@@ -47,18 +47,25 @@ def assemble(tag: str, repository: str, artifacts: Path, notes_path: Path, outpu
     version = tag.removeprefix("v")
     _, notes = read_notes(notes_path)
     mac = artifacts / "release-macos-arm64"
+    mac_intel = artifacts / "release-macos-x64"
     windows = artifacts / "release-windows-x64"
     linux = artifacts / "release-linux-x64"
     dmg = one_asset(mac, f"Waft_{version}_aarch64.dmg")
     mac_update = one_asset(mac, "Waft.app.tar.gz")
+    intel_dmg = one_asset(mac_intel, f"Waft_{version}_x64.dmg")
+    intel_update = one_asset(mac_intel, "Waft_x64.app.tar.gz")
     setup = one_asset(windows, f"Waft_{version}_x64-setup.exe")
     deb = one_asset(linux, f"Waft_{version}_amd64.deb")
     appimage = one_asset(linux, f"Waft_{version}_amd64.AppImage")
 
     download = f"https://github.com/{repository}/releases/download/{tag}"
-    platform_assets = {"darwin-aarch64": mac_update, "windows-x86_64": setup}
+    platform_assets = {
+        "darwin-aarch64": mac_update,
+        "darwin-x86_64": intel_update,
+        "windows-x86_64": setup,
+    }
     manifest = {"version": version, "notes": notes, "platforms": {}}
-    attachments = [dmg, mac_update, setup, deb, appimage]
+    attachments = [dmg, mac_update, intel_dmg, intel_update, setup, deb, appimage]
 
     with tempfile.TemporaryDirectory(prefix="waft-verification-", dir=artifacts.parent) as folder:
         scratch = Path(folder)

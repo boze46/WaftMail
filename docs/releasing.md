@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [测试与验收](testing.md) · [应用内更新](automatic-updates.md)
 
-正式发布使用 `Desktop release`。它为 Apple 芯片 Mac、Windows x64 和 Linux x64 构建安装包，核对 Release 草稿中的安装和更新附件后自动公开。`Package macOS` 可在 `main` 单独生成签名、公证的 DMG 供验收，产物通过 Actions Artifacts 下载。[正式发版工作流](../.github/workflows/release.yml) · [macOS 单独打包](../.github/workflows/macos-package.yml)
+正式发布使用 `Desktop release`。它为 Apple 芯片和 Intel 芯片 Mac、Windows x64 和 Linux x64 构建安装包，核对 Release 草稿中的安装和更新附件后自动公开。`Package macOS` 可在 `main` 单独生成两种架构的签名、公证 DMG 供验收，产物通过 Actions Artifacts 下载。[正式发版工作流](../.github/workflows/release.yml) · [macOS 单独打包](../.github/workflows/macos-package.yml)
 
 ## 版本与标签
 
@@ -45,7 +45,7 @@ Windows 当前发布未做 Authenticode 签名的 x64 NSIS 安装包。验收时
 
 1. 在 GitHub Actions 从 `main` 运行 **Desktop release**，常规发版将 `resume_run` 留空。工作流从项目版本确定标签并在发布时创建。也可给通过检查的候选提交推送相同版本的标签。
 2. 查看各平台任务的结果。macOS 验证 DMG 布局和公证票据，并从更新归档中核验 `.app` 的签名、Team ID、票据和架构。Windows 验证 NSIS 安装、启动、数据库创建和卸载。Linux 验证 DEB 的安装和卸载以及 DEB、AppImage 在虚拟显示器中的启动。
-3. 工作流先验签，再把四个安装包、macOS 更新归档、两平台的更新签名、`latest.json`、`SHA256SUMS.txt` 和 `LICENSE` 上传到同一 Release。核对附件名称后公开，并从公开的 `Latest` 下载清单复查。
+3. 工作流先验签，再把五个安装包、两个 macOS 更新归档、三个更新目标的签名、`latest.json`、`SHA256SUMS.txt` 和 `LICENSE` 上传到同一 Release。核对附件名称后公开，并从公开的 `Latest` 下载清单复查。
 4. 从 Release 重新下载安装包与更新附件，核对标签、更新说明和实际签名状态。在附件所在目录用 `shasum -a 256 -c SHA256SUMS.txt` 比对校验值。Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Waft_0.1.1_x64-setup.exe` 核对指定版本的安装包。按[发布候选验收](testing.md#发布候选验收)记录平台实测。
 
 发布说明记录用户能感知的变更、安装包适用的系统与架构、签名状态，以及需要用户操作的迁移步骤。验收记录附版本、提交、Actions 运行记录和实际覆盖。
@@ -57,6 +57,6 @@ Windows 当前发布未做 Authenticode 签名的 x64 NSIS 安装包。验收时
 | 情况 | 处理 |
 | --- | --- |
 | 构建、平台检查或公证出现临时失败 | 在同一候选提交重跑对应任务。若要改代码，先让新提交通过 `main` 的 CI，并按版本与标签规则发版。 |
-| 三平台已成功，上传或公开失败 | Actions 产物保留 1 天。到期前可由 `main` 再次运行 **Desktop release**，在 `resume_run` 填入本仓库由 `main` 发起且已完成的发版运行 ID。工作流会核对来源、候选源码和三平台结果。到期后重新打包。 |
+| 全部构建目标已成功，上传或公开失败 | Actions 产物保留 1 天。到期前可由 `main` 再次运行 **Desktop release**，在 `resume_run` 填入本仓库由 `main` 发起且已完成的发版运行 ID。工作流会核对来源、候选源码和构建结果。到期后重新打包。 |
 | 存在同标签 Release | 工作流只能补齐自身创建并带标记的草稿。维护者先核对该标签是否仍对应候选提交。公开后的修订走更高版本。 |
 | 发布后发现回归 | 记录受影响的平台、版本和数据兼容性，保留已验证的安装包，按更高版本发修订。应用内更新启用后，按[更新恢复策略](automatic-updates.md#恢复与密钥管理)处理更新入口。 |

@@ -15,6 +15,7 @@ Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用�
 | 平台 | GitHub Release 首装包 | 更新清单键 | 应用内更新文件 |
 | --- | --- | --- | --- |
 | macOS Apple 芯片 | `Waft_<版本>_aarch64.dmg` | `darwin-aarch64` | `Waft.app.tar.gz` 和对应 `.sig` |
+| macOS Intel 芯片 | `Waft_<版本>_x64.dmg` | `darwin-x86_64` | `Waft_x64.app.tar.gz` 和对应 `.sig` |
 | Windows x64 | `Waft_<版本>_x64-setup.exe` | `windows-x86_64` | 复用同一 NSIS `-setup.exe` 和对应 `.sig` |
 
 两个平台的发布构建通过专用配置开启 `bundle.createUpdaterArtifacts: true` 并传入公钥。PR CI 使用普通测试构建。项目锁定 Tauri CLI 2.12.6、Updater 2.14.1 和 Rust 1.95.0。[Tauri 更新产物](https://v2.tauri.app/plugin/updater/#building) · [Rust 工具链](../rust-toolchain.toml)
@@ -34,7 +35,7 @@ Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用�
 稳定更新入口为 `https://github.com/peng2132/WaftMail/releases/latest/download/latest.json`。清单的 `version` 来自发布标签，`notes` 使用[版本更新说明](releases/README.md)的中文更新列表。各平台的 `url` 固定到同一版本的 `/releases/download/v<版本>/<文件名>`，`signature` 使用对应 `.sig` 的内容。[Tauri 静态清单格式](https://v2.tauri.app/plugin/updater/#static-json-file) · [GitHub 最新附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
 
 1. **构建与签名。** 保留现有三平台矩阵和版本检查。macOS、Windows 构建任务使用同一把 Tauri 更新签名密钥，由各自的受保护发布环境注入 `TAURI_SIGNING_PRIVATE_KEY` 及使用密码时的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。客户端内置对应公钥。选用支持 `requireSignedVersion` 的插件并开启它，让客户端同时核对签名绑定的版本和清单版本，延续默认的升版本判断。[Tauri 签名配置](https://v2.tauri.app/plugin/updater/#signing-updates) · [签名版本校验](https://github.com/tauri-apps/plugins-workspace/blob/updater-v2.14.1/plugins/updater/src/config.rs#L117-L135)
-2. **统一生成清单。** 发布任务按平台目录收集附件，通过 Minisign 验证最终字节、公钥及签名内的版本与文件名。[汇总脚本](../.github/scripts/prepare-desktop-release.py)生成一份 `latest.json` 和 `SHA256SUMS.txt`。两个更新平台和现有安装附件完整后才公开草稿。使用 `resume_run` 时做同样的检查。
+2. **统一生成清单。** 发布任务按平台目录收集附件，通过 Minisign 验证最终字节、公钥及签名内的版本与文件名。[汇总脚本](../.github/scripts/prepare-desktop-release.py)生成一份 `latest.json` 和 `SHA256SUMS.txt`。三个更新目标和所有安装附件完整后才公开草稿。使用 `resume_run` 时做同样的检查。
 3. **按版本推进 Latest。** 正式发布串行执行，公开前检查候选高于已公开的最高稳定版。每个成为 `Latest` 的版本都带两个平台的清单。工作流公开后匿名下载稳定清单并核对内容，验收时在两平台走安装路径。[GitHub 发布接口](https://docs.github.com/en/rest/releases/releases#update-a-release)
 
 ## 实施与验收

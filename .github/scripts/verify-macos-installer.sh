@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# < 1 || $# > 2 )) || [[ ! -f "$1" ]]; then
-  echo '::error::Expected exactly one macOS disk image.'
+if (( $# < 2 || $# > 3 )) || [[ ! -f "$1" || ! "$2" =~ ^(arm64|x86_64)$ ]]; then
+  echo '::error::Expected one macOS disk image and its architecture (arm64 or x86_64).'
   exit 1
 fi
-if (( $# == 2 )) && [[ "$2" != --ci-install || ${GITHUB_ACTIONS:-} != true || ! -d ${RUNNER_TEMP:-} ]]; then
+if (( $# == 3 )) && [[ "$3" != --ci-install || ${GITHUB_ACTIONS:-} != true || ! -d ${RUNNER_TEMP:-} || $(uname -m) != "$2" ]]; then
   echo '::error::The installation smoke test requires a GitHub-hosted test environment.'
   exit 1
 fi
@@ -28,6 +28,10 @@ app="$mount_dir/Waft.app"
 if [[ ! -x "$app/Contents/MacOS/Waft" || ! -L "$mount_dir/Applications" ]] ||
     [[ $(readlink "$mount_dir/Applications") != /Applications ]]; then
   echo '::error::The disk image must contain Waft.app and the Applications link.'
+  exit 1
+fi
+if [[ $(lipo -archs "$app/Contents/MacOS/Waft") != "$2" ]]; then
+  echo "::error::Waft.app must contain the $2 binary."
   exit 1
 fi
 
@@ -54,7 +58,7 @@ if [[ $cli_help != *'Usage: Waft agent'* || $cli_help != *'draft reply'* ]]; the
 fi
 echo 'Verified the Agent CLI in the Waft app executable.'
 
-if (( $# == 2 )); then
+if (( $# == 3 )); then
   database="$HOME/Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
   if [[ -e "$database" ]]; then
     echo '::error::The macOS installation smoke test requires a fresh application profile.'

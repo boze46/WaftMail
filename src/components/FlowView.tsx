@@ -377,7 +377,7 @@ export function FlowView() {
 
       {/* Full-Content Calm Reading Surface */}
       <div className="flex-1 overflow-y-auto waftmail-scroll px-8 pt-4 pb-28">
-        <div className="max-w-[740px] mx-auto">
+        <div className="waftmail-reading-column max-w-[740px] mx-auto">
           <AnimatePresence mode="wait" custom={exitDir}>
             <motion.div
               key={current.id}
