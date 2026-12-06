@@ -2577,18 +2577,35 @@ impl Database {
     pub fn list_due_pending_ops(&self, account_id: &str) -> Result<Vec<PendingOp>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
+        // Up to five due operations can check their slots directly. The indexed probe for
+        // a sixth lets larger batches share the earliest blocker per slot, while a nearly
+        // idle account avoids grouping its entire retry backlog.
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 r#"
+                WITH due AS NOT MATERIALIZED (
+                    SELECT * FROM pending_ops
+                    WHERE account_id = ?1 AND state IN ('pending', 'failed') AND next_attempt_at <= ?2
+                ), blockers AS NOT MATERIALIZED (
+                    SELECT slot_key, seq FROM pending_ops
+                    WHERE account_id = ?1 AND (
+                        (state IN ('pending', 'failed') AND next_attempt_at > ?2)
+                        OR (state = 'review' AND (last_error = ?3 OR instr(last_error, ?4) = 1))
+                    )
+                ), first_blockers AS MATERIALIZED (
+                    SELECT slot_key, MIN(seq) AS seq FROM blockers GROUP BY slot_key
+                )
                 SELECT op_id, account_id, queue, kind, slot_key, payload_json,
                        seq, state, attempt, last_error, created_at
-                FROM pending_ops AS current
-                WHERE account_id = ?1 AND state IN ('pending', 'failed') AND next_attempt_at <= ?2
-                  AND NOT EXISTS (SELECT 1 FROM pending_ops AS earlier
-                    WHERE earlier.account_id=current.account_id AND earlier.slot_key=current.slot_key AND earlier.seq<current.seq
-                      AND ((earlier.state IN ('pending','failed') AND earlier.next_attempt_at>?2)
-                        OR (earlier.state='review' AND (earlier.last_error=?3
-                          OR instr(earlier.last_error,?4)=1))))
+                FROM due AS current
+                WHERE CASE WHEN EXISTS (SELECT 1 FROM due LIMIT 1 OFFSET 5)
+                    THEN NOT EXISTS (
+                        SELECT 1 FROM first_blockers AS b WHERE b.slot_key = current.slot_key AND b.seq < current.seq
+                    )
+                    ELSE NOT EXISTS (
+                        SELECT 1 FROM blockers AS b WHERE b.slot_key = current.slot_key AND b.seq < current.seq
+                    )
+                END
                 ORDER BY seq ASC
                 LIMIT 100
                 "#,
