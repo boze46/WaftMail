@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $bin = Join-Path $env:RUNNER_TEMP 'waft-0.3.9-setup.exe'
-curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.9/Waft_0.3.8_x64-setup.exe -o $bin
+curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.9/Waft_0.3.9_x64-setup.exe -o $bin
 if ($LASTEXITCODE) { throw 'Could not obtain previous public installer' }
 $dir = Join-Path $env:LOCALAPPDATA 'Waft'
 $db = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'app.waftmail.desktop\waftmail.sqlite'
