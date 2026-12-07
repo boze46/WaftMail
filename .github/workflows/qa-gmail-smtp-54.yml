@@ -1,0 +1,44 @@
+name: Gmail SMTP timeout reproduction for issue 54
+
+on:
+  push:
+    branches: [peng/qa-gmail-smtp-54]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Installed Waft v${{ matrix.version }} on Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["0.3.10", "0.3.11"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Probe Gmail SMTP and IMAP before authentication
+        shell: pwsh
+        run: python .github/scripts/qa-gmail-smtp-54.py probe
+      - name: Reproduce the timeout in the installed application
+        shell: pwsh
+        env:
+          WAFT_VERSION: ${{ matrix.version }}
+        run: ./.github/scripts/qa-gmail-smtp-54.ps1
+  macos:
+    name: Gmail endpoint control on macOS
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Probe Gmail SMTP and IMAP before authentication
+        run: python3 .github/scripts/qa-gmail-smtp-54.py probe
