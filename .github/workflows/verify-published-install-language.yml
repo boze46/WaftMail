@@ -3,6 +3,7 @@ name: Published Waft installation language
 on:
   push:
     branches: [peng/waft-v0311-install-qa]
+    paths: [.github/workflows/verify-published-install-language.yml]
 
 permissions:
   contents: read
@@ -84,6 +85,8 @@ jobs:
           if ($code -eq 0 -or !$output.Contains('Selected Simplified Chinese in the native NSIS language dialog.') -or !$output.Contains("'Get started'")) {
             throw 'Expected the installed v0.3.10 app to show its English welcome after choosing Chinese.'
           }
+          Write-Host 'Reproduced the issue in the installed v0.3.10 app.'
+          exit 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
