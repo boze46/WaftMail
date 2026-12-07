@@ -15,6 +15,7 @@ let sink = FileHandle.standardError
 let input = CGEventSource(stateID: .hidSystemState)
 let accessibility = AXUIElementCreateApplication(pid)
 let accessibilityAvailable = AXIsProcessTrusted()
+var recognitionLanguages = afterLanguageChange ? ["zh-Hans", "en-US"] : ["en-US", "zh-Hans"]
 if accessibilityAvailable {
     _ = AXUIElementSetMessagingTimeout(accessibility, 1)
     _ = AXUIElementSetAttributeValue(accessibility, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -56,7 +57,7 @@ func capture(_ name: String = "failure", desktop: Bool = false) -> [VisibleText]
     guard process.terminationStatus == 0 else { fail("Could not capture the installed Waft window.") }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    request.recognitionLanguages = ["en-US", "zh-Hans"]
+    request.recognitionLanguages = recognitionLanguages
     request.customWords = ["Waft", "Ask AI", "Configure AI"]
     do {
         try VNImageRequestHandler(url: path).perform([request])
@@ -292,10 +293,11 @@ let currentChoice = settled("Could not find English in the language field") { li
     lines.first { hasLabel($0, ["english"]) && abs($0.point.y - language.point.y) < 20 }
 }
 click(currentChoice.point)
-let chinese = settled("Could not find Simplified Chinese in the language picker") {
-    $0.first { $0.name.filter { !$0.isWhitespace } == "简体中文" }
-}
-click(chinese.point)
+// The picker opens on English, below Simplified and Traditional Chinese.
+key(126)
+key(126)
+key(36)
+recognitionLanguages = ["zh-Hans", "en-US"]
 _ = settled("The Settings screen did not switch to Simplified Chinese") {
     $0.first { $0.name.filter { !$0.isWhitespace } == "界面语言" }
 }
