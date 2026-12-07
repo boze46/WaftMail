@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.3.13" and (.draft or .prerelease | not)'
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v0.3.13" --jq .sha)" = '864e5ec4f34c69bb270aeb731a59154c29c5c4c0'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v0.3.13" --jq .sha)" = '98f9c58562c6fae38a5439deaaa720fe64c51acf'
           downloads="$RUNNER_TEMP/waft-public"
           inputs="$RUNNER_TEMP/waft-public-inputs"
           verified="$RUNNER_TEMP/waft-public-verified"
