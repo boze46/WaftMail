@@ -125,8 +125,23 @@ pub async fn test_smtp_connection(
 }
 
 enum StartTlsCheckError {
-    Tcp(String),
+    RetryWithImplicitTls(String),
     Other(String),
+}
+
+fn smtp_check_error(error: lettre::transport::smtp::Error) -> StartTlsCheckError {
+    StartTlsCheckError::Other(super::tls::connection_error("SMTP", "验证失败", &error))
+}
+
+fn smtp_pre_auth_error(error: lettre::transport::smtp::Error) -> StartTlsCheckError {
+    // Lettre reports EOF during a reply this way. Leave malformed replies, explicit
+    // rejections and TLS errors on their original paths.
+    if error.is_response()
+        && std::error::Error::source(&error).is_some_and(|source| source.to_string() == "incomplete response")
+    {
+        return StartTlsCheckError::RetryWithImplicitTls(error.to_string());
+    }
+    smtp_check_error(error)
 }
 
 async fn check_smtp_starttls(
@@ -150,25 +165,27 @@ async fn check_smtp_starttls(
     let connects = addresses.into_iter().map(|address| Box::pin(TcpStream::connect(address)));
     let (stream, _) = timeout_at(dial_deadline, select_ok(connects))
         .await
-        .map_err(|_| StartTlsCheckError::Tcp("连接超时".into()))?
-        .map_err(|e| StartTlsCheckError::Tcp(e.to_string()))?;
+        .map_err(|_| StartTlsCheckError::RetryWithImplicitTls("连接超时".into()))?
+        .map_err(|e| StartTlsCheckError::RetryWithImplicitTls(e.to_string()))?;
     let _ = stream.set_nodelay(true);
 
-    // From this point on, a failure is in SMTP, TLS or authentication, even if it times out.
     let verification = async {
         let hello_name = ClientId::Domain("[127.0.0.1]".into());
-        let mut connection = AsyncSmtpConnection::connect_with_transport(Box::new(stream), &hello_name).await?;
-        connection.starttls(TlsParameters::new(host.clone())?, &hello_name).await?;
+        let mut connection = AsyncSmtpConnection::connect_with_transport(Box::new(stream), &hello_name)
+            .await
+            .map_err(smtp_pre_auth_error)?;
+        let tls = TlsParameters::new(host.clone()).map_err(smtp_check_error)?;
+        connection.starttls(tls, &hello_name).await.map_err(smtp_pre_auth_error)?;
         let credentials = Credentials::new(email.to_owned(), password.to_owned());
-        connection.auth(DEFAULT_MECHANISMS, &credentials).await?;
+        connection.auth(DEFAULT_MECHANISMS, &credentials).await.map_err(smtp_check_error)?;
         let connected = connection.test_connected().await;
-        connection.quit().await?;
-        Ok::<_, lettre::transport::smtp::Error>(connected)
+        connection.quit().await.map_err(smtp_check_error)?;
+        Ok(connected)
     };
     match timeout(SMTP_CHECK_TIMEOUT, verification).await {
         Ok(Ok(true)) => Ok(format!("SMTP {endpoint} 握手与认证正常")),
         Ok(Ok(false)) => Err(StartTlsCheckError::Other("SMTP NOOP 测试未通过".into())),
-        Ok(Err(e)) => Err(StartTlsCheckError::Other(super::tls::connection_error("SMTP", "验证失败", &e))),
+        Ok(Err(e)) => Err(e),
         Err(_) => Err(StartTlsCheckError::Other(format!("SMTP {endpoint} 验证超时"))),
     }
 }
@@ -184,7 +201,7 @@ pub(crate) async fn test_gmail_smtp_connection(
     let primary_error = match check_smtp_starttls(cfg, email, password).await {
         Ok(message) => return Ok(message),
         Err(StartTlsCheckError::Other(error)) => return Err(error),
-        Err(StartTlsCheckError::Tcp(error)) => error,
+        Err(StartTlsCheckError::RetryWithImplicitTls(error)) => error,
     };
     let fallback = ServerConfig {
         smtp_port: 465,
@@ -196,7 +213,7 @@ pub(crate) async fn test_gmail_smtp_connection(
         .unwrap_or_else(|_| Err("SMTP 验证超时".into()));
     let host = &cfg.smtp_host;
     let message = result.map_err(|error| {
-        format!("无法连接 SMTP {host}:587（{primary_error}），{host}:465 验证失败（{error}）")
+        format!("SMTP {host}:587 验证失败（{primary_error}），{host}:465 验证失败（{error}）")
     })?;
     *cfg = fallback;
     Ok(message)
@@ -311,7 +328,7 @@ mod tests {
             ..ServerConfig::default()
         };
         let check = || check_smtp_starttls(&cfg, "fixture@example.test", "fixture");
-        assert!(matches!(check().await, Err(StartTlsCheckError::Tcp(_))));
+        assert!(matches!(check().await, Err(StartTlsCheckError::RetryWithImplicitTls(_))));
 
         let listener = socket.listen(1).unwrap();
         let reject = async {
@@ -320,5 +337,29 @@ mod tests {
         };
         let (result, ()) = tokio::join!(check(), reject);
         assert!(matches!(result, Err(StartTlsCheckError::Other(message)) if message.contains("421")));
+    }
+
+    #[tokio::test]
+    async fn incomplete_smtp_greeting_qualifies_for_implicit_tls_retry() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = ServerConfig {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: listener.local_addr().unwrap().port(),
+            ..ServerConfig::default()
+        };
+        let interrupt_greeting = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"220 fixture greeting without line ending").await.unwrap();
+            stream.shutdown().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            check_smtp_starttls(&cfg, "fixture@example.test", "fixture"),
+            interrupt_greeting,
+        );
+        match result {
+            Err(StartTlsCheckError::RetryWithImplicitTls(message)) => assert!(message.contains("incomplete response")),
+            Err(StartTlsCheckError::Other(message)) => panic!("Incomplete greeting did not allow a fallback: {message}"),
+            Ok(message) => panic!("An incomplete greeting was accepted: {message}"),
+        }
     }
 }
