@@ -18,11 +18,24 @@ for version in 0.3.10 0.3.11; do
     test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
     "$app/Contents/MacOS/Waft" > "$qa_dir/run-$version.log" 2>&1 &
     app_pid=$!
+    ready=0
     for ((n=0; n<60; n++)); do
         kill -0 "$app_pid"
-        if test -f "$db" && /usr/bin/sqlite3 "$db" 'select count(*) from messages' 2>/dev/null | awk '{if($1 > 5)ok=1} END{exit !ok}'; then break; fi
+        if test -f "$db" && [[ $(/usr/bin/sqlite3 -readonly "$db" "
+            SELECT (SELECT count(*) FROM messages) > 5
+               AND EXISTS (SELECT 1 FROM kv_settings WHERE key = 'app_settings'
+                           AND json_extract(value_json, '$.language') <> '')
+        " 2>/dev/null) == 1 ]]; then
+            ready=1
+            break
+        fi
         sleep 1
     done
+    if [[ "$ready" != 1 ]]; then
+        echo "Waft $version did not load its sample messages and save its initial language." >&2
+        tail -30 "$qa_dir/run-$version.log"
+        exit 1
+    fi
     sleep 3
     kill -0 "$app_pid"
     if [[ $version == 0.3.10 ]]; then mode=before; else mode=after; fi
