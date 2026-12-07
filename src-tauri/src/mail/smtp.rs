@@ -1,9 +1,16 @@
 use crate::models::{ComposeRequest, SendOutcome, SendResponse, ServerConfig};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use futures::future::select_ok;
 use lettre::message::{header, Attachment, Mailbox, MultiPart, SinglePart};
-use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
 use lettre::transport::smtp::extension::ClientId;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use std::time::Duration;
+use tokio::net::{lookup_host, TcpStream};
+use tokio::time::{timeout, timeout_at, Instant};
+
+const SMTP_CHECK_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub fn build_rfc5322_message(
     from_name: &str,
@@ -107,7 +114,7 @@ pub async fn test_smtp_connection(
         .port(cfg.smtp_port)
         .credentials(creds)
         .hello_name(ClientId::Domain("[127.0.0.1]".into()))
-        .timeout(Some(std::time::Duration::from_secs(12)))
+        .timeout(Some(SMTP_CHECK_TIMEOUT))
         .build();
 
     match mailer.test_connection().await {
@@ -115,6 +122,84 @@ pub async fn test_smtp_connection(
         Ok(false) => Err("SMTP NOOP 测试未通过".into()),
         Err(e) => Err(super::tls::connection_error("SMTP", "验证失败", &e)),
     }
+}
+
+enum StartTlsCheckError {
+    Tcp(String),
+    Other(String),
+}
+
+async fn check_smtp_starttls(
+    cfg: &ServerConfig,
+    email: &str,
+    password: &str,
+) -> Result<String, StartTlsCheckError> {
+    let host = &cfg.smtp_host;
+    let endpoint = format!("{host}:{}", cfg.smtp_port);
+    let dial_deadline = Instant::now() + SMTP_CHECK_TIMEOUT;
+    let addresses: Vec<_> = timeout_at(dial_deadline, lookup_host((host.as_str(), cfg.smtp_port)))
+        .await
+        .map_err(|_| StartTlsCheckError::Other(format!("SMTP {host} DNS 查询超时")))?
+        .map_err(|e| StartTlsCheckError::Other(format!("SMTP {host} DNS 查询失败: {e}")))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(StartTlsCheckError::Other(format!("SMTP {host} 未解析到地址")));
+    }
+
+    // Give reachable IPv4 and IPv6 addresses a chance within the same TCP deadline.
+    let connects = addresses.into_iter().map(|address| Box::pin(TcpStream::connect(address)));
+    let (stream, _) = timeout_at(dial_deadline, select_ok(connects))
+        .await
+        .map_err(|_| StartTlsCheckError::Tcp("连接超时".into()))?
+        .map_err(|e| StartTlsCheckError::Tcp(e.to_string()))?;
+    let _ = stream.set_nodelay(true);
+
+    // From this point on, a failure is in SMTP, TLS or authentication, even if it times out.
+    let verification = async {
+        let hello_name = ClientId::Domain("[127.0.0.1]".into());
+        let mut connection = AsyncSmtpConnection::connect_with_transport(Box::new(stream), &hello_name).await?;
+        connection.starttls(TlsParameters::new(host.clone())?, &hello_name).await?;
+        let credentials = Credentials::new(email.to_owned(), password.to_owned());
+        connection.auth(DEFAULT_MECHANISMS, &credentials).await?;
+        let connected = connection.test_connected().await;
+        connection.quit().await?;
+        Ok::<_, lettre::transport::smtp::Error>(connected)
+    };
+    match timeout(SMTP_CHECK_TIMEOUT, verification).await {
+        Ok(Ok(true)) => Ok(format!("SMTP {endpoint} 握手与认证正常")),
+        Ok(Ok(false)) => Err(StartTlsCheckError::Other("SMTP NOOP 测试未通过".into())),
+        Ok(Err(e)) => Err(StartTlsCheckError::Other(super::tls::connection_error("SMTP", "验证失败", &e))),
+        Err(_) => Err(StartTlsCheckError::Other(format!("SMTP {endpoint} 验证超时"))),
+    }
+}
+
+pub(crate) async fn test_gmail_smtp_connection(
+    cfg: &mut ServerConfig,
+    email: &str,
+    password: &str,
+) -> Result<String, String> {
+    if cfg.smtp_port != 587 || !cfg.smtp_host.eq_ignore_ascii_case("smtp.gmail.com") {
+        return test_smtp_connection(cfg, email, password).await;
+    }
+    let primary_error = match check_smtp_starttls(cfg, email, password).await {
+        Ok(message) => return Ok(message),
+        Err(StartTlsCheckError::Other(error)) => return Err(error),
+        Err(StartTlsCheckError::Tcp(error)) => error,
+    };
+    let fallback = ServerConfig {
+        smtp_port: 465,
+        smtp_tls: "tls".into(),
+        ..cfg.clone()
+    };
+    let result = timeout(SMTP_CHECK_TIMEOUT, test_smtp_connection(&fallback, email, password))
+        .await
+        .unwrap_or_else(|_| Err("SMTP 验证超时".into()));
+    let host = &cfg.smtp_host;
+    let message = result.map_err(|error| {
+        format!("无法连接 SMTP {host}:587（{primary_error}），{host}:465 验证失败（{error}）")
+    })?;
+    *cfg = fallback;
+    Ok(message)
 }
 
 pub(crate) fn identify_message(message: &mut Message, rfc_id: &str, timestamp_ms: i64) {
@@ -207,5 +292,33 @@ pub(crate) async fn deliver_smtp(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpSocket;
+
+    #[tokio::test]
+    async fn distinguishes_tcp_refusal_from_smtp_rejection() {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let cfg = ServerConfig {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: socket.local_addr().unwrap().port(),
+            ..ServerConfig::default()
+        };
+        let check = || check_smtp_starttls(&cfg, "fixture@example.test", "fixture");
+        assert!(matches!(check().await, Err(StartTlsCheckError::Tcp(_))));
+
+        let listener = socket.listen(1).unwrap();
+        let reject = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"421 4.3.2 fixture unavailable\r\n").await.unwrap();
+        };
+        let (result, ()) = tokio::join!(check(), reject);
+        assert!(matches!(result, Err(StartTlsCheckError::Other(message)) if message.contains("421")));
     }
 }
