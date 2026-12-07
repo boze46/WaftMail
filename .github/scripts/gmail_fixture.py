@@ -161,15 +161,16 @@ def serve_mail(root):
             url = urlsplit(self.path)
             if url.path == "/mode":
                 suite.set_mode(parse_qs(url.query)["mode"][0])
-            elif url.path == "/stop":
-                Thread(target=self.server.shutdown, daemon=True).start()
             else:
-                assert url.path == "/stats"
+                assert url.path in ("/stats", "/stop")
             data = json.dumps(suite.stats()).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+            if url.path == "/stop":
+                self.wfile.flush()
+                Thread(target=self.server.shutdown, daemon=True).start()
 
         def log_message(self, *_):
             pass
