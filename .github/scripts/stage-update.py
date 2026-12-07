@@ -110,11 +110,12 @@ def prepare_gmail_test(source):
     security = config["app"]["security"]
     security["csp"] = security["csp"].replace("connect-src ", f"connect-src {url} ")
     tauri.write_text(json.dumps(config), encoding="utf8")
-    if mac:
-        trust_gmail_fixture(source)
-
 
 make_certificates()
+if mac:
+    # Prepare Cargo's private registry before either build. Cargo treats registry
+    # crates as immutable and would otherwise reuse the old compiled roots.
+    trust_gmail_fixture(workspace / "new")
 for checkout in ("old", "new"):
     run(pnpm, "install", "--frozen-lockfile", cwd=workspace / checkout)
 private = run_dir / "updater.key"

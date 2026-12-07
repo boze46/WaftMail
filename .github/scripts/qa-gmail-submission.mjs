@@ -54,6 +54,18 @@ async function clickConnect() {
   connect.click();
 }
 
+function setupError() {
+  return dialog()?.querySelector(".lucide-circle-alert, .lucide-alert-circle")?.nextElementSibling?.textContent;
+}
+
+async function savedAccount(email, verification) {
+  return waitFor(() => {
+    const failed = setupError();
+    if (failed) throw new Error(verification + ": " + failed);
+    return account(email);
+  }, verification + " did not save the account");
+}
+
 function ports(saved, port, tls) {
   const config = saved?.serverConfig;
   assert(saved?.provider === "gmail" && saved?.authMethod === "password", "Wrong saved account type");
@@ -67,10 +79,7 @@ async function rejected(mode, wantedError, wantedPorts) {
   await qa("mode", { mode });
   await openGmail(email);
   await clickConnect();
-  const notice = await waitFor(
-    () => dialog()?.querySelector(".lucide-circle-alert, .lucide-alert-circle")?.nextElementSibling?.textContent,
-    "Expected a visible SMTP error for " + mode,
-  );
+  const notice = await waitFor(setupError, "Expected a visible SMTP error for " + mode);
   assert(wantedError.test(notice), "Wrong error for " + mode + ": " + notice);
   assert(!(await account(email)), "Saved an account after failed SMTP verification");
   const { connections } = await qa("stats");
@@ -84,7 +93,7 @@ async function add() {
   await qa("mode", { mode: "primary" });
   await openGmail(primaryEmail);
   await clickConnect();
-  ports(await waitFor(() => account(primaryEmail), "Gmail 587 account was not saved"), 587, "starttls");
+  ports(await savedAccount(primaryEmail, "Gmail 587 verification"), 587, "starttls");
   await waitFor(() => !dialog(), "587 setup did not close after saving");
   assert((await qa("stats")).connections.join() === "587", "Unexpected 465 attempt with healthy 587");
   await qa("log", { line: "Gmail added through the dialog on 587 with mandatory STARTTLS; 465 untouched." });
@@ -99,13 +108,17 @@ async function add() {
   const test = await waitFor(() => button(dialog(), /^(测试收发连接|Test connections)/), "Test connections button");
   test.click();
   const checked = await waitFor(
-    () => dialog()?.querySelector(".lucide-circle-check, .lucide-circle-check-big, .lucide-check-circle")?.nextElementSibling?.textContent,
+    () => {
+      const failed = setupError();
+      if (failed) throw new Error("Fallback precheck: " + failed);
+      return dialog()?.querySelector(".lucide-circle-check, .lucide-circle-check-big, .lucide-check-circle")?.nextElementSibling?.textContent;
+    },
     "Fallback connection precheck failed",
   );
   assert(/smtp\.gmail\.com:\s*465/.test(checked), "Precheck didn't verify the alternative port: " + checked);
   assert(!(await account(fallbackEmail)), "Precheck saved the account");
   await clickConnect();
-  ports(await waitFor(() => account(fallbackEmail), "Gmail fallback account was not saved"), 465, "tls");
+  ports(await savedAccount(fallbackEmail, "Gmail fallback verification"), 465, "tls");
   await waitFor(() => !dialog(), "Fallback setup did not close after saving");
   assert((await qa("stats")).connections.join() === "465,465", "Expected one 465 verification for each action");
   await qa("log", { line: "587 refused TCP. Both Test connections and Connect verified 465 with implicit TLS. Connect saved it." });
