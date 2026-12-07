@@ -110,7 +110,7 @@ jobs:
         run: |
           python3 - <<'PY'
           from html.parser import HTMLParser
-          from urllib.request import Request, urlopen
+          from subprocess import check_output
 
           latest = "https://github.com/peng2132/WaftMail/releases/latest"
           expected = {"dmg", "dmg-intel", "exe", "deb", "appimage"}
@@ -127,10 +127,11 @@ jobs:
                       self.assets[attrs["data-asset"]] = attrs["href"]
 
           for origin in ("https://waftmail.app", "https://www.waftmail.app"):
-              request = Request(origin + "/", headers={"Cache-Control": "no-cache"})
-              with urlopen(request, timeout=25) as response:
-                  page = Downloads()
-                  page.feed(response.read().decode("utf-8"))
+              html = check_output([
+                  "curl", "-fsSL", "--max-time", "25", "--header", "Cache-Control: no-cache", origin + "/",
+              ], text=True, encoding="utf-8")
+              page = Downloads()
+              page.feed(html)
               assert page.assets == dict.fromkeys(expected, latest), (origin, page.assets)
               print(origin, "all five static buttons open the latest release")
           PY
