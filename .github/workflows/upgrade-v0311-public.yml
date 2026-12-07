@@ -1,4 +1,4 @@
-name: Public Waft v0.3.11 update
+name: Verify public Waft v0.3.11
 
 on:
   push:
@@ -9,6 +9,54 @@ permissions:
   contents: read
 
 jobs:
+  assets:
+    name: Public downloads, checksums and updater signatures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Download and verify all published v0.3.11 assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.3.11" and (.draft or .prerelease | not)'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v0.3.11" --jq .sha)" = '28495ddccd889aa570d9576d09daa276d333c1e1'
+          downloads="$RUNNER_TEMP/waft-public"
+          inputs="$RUNNER_TEMP/waft-public-inputs"
+          verified="$RUNNER_TEMP/waft-public-verified"
+          gh release download v0.3.11 --repo "$GITHUB_REPOSITORY" --dir "$downloads"
+          (cd "$downloads" && shasum -a 256 -c SHA256SUMS.txt)
+
+          group_assets() {
+            local folder=$1
+            shift
+            mkdir -p "$inputs/$folder"
+            for name in "$@"; do ln -s "$downloads/$name" "$inputs/$folder/$name"; done
+          }
+          group_assets release-macos-arm64 Waft_0.3.11_aarch64.dmg Waft.app.tar.gz Waft.app.tar.gz.sig
+          group_assets release-macos-x64 Waft_0.3.11_x64.dmg Waft_x64.app.tar.gz Waft_x64.app.tar.gz.sig
+          group_assets release-windows-x64 Waft_0.3.11_x64-setup.exe Waft_0.3.11_x64-setup.exe.sig
+          group_assets release-linux-x64 Waft_0.3.11_amd64.deb Waft_0.3.11_amd64.AppImage
+          python3 .github/scripts/prepare-desktop-release.py \
+            --tag v0.3.11 --repository "$GITHUB_REPOSITORY" --artifacts "$inputs" \
+            --notes docs/releases/v0.3.11.md --output "$verified"
+          cmp "$verified/SHA256SUMS.txt" "$downloads/SHA256SUMS.txt"
+          cmp "$verified/latest.json" "$downloads/latest.json"
+          cmp LICENSE "$downloads/LICENSE"
+          diff -u <(ls -1 "$downloads" | LC_ALL=C sort) <({ ls -1 "$verified"; echo LICENSE; } | LC_ALL=C sort)
+          curl -fsSL --retry 4 --retry-all-errors --max-time 20 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" > "$RUNNER_TEMP/waft-latest.json"
+          cmp "$verified/latest.json" "$RUNNER_TEMP/waft-latest.json"
+          echo 'Verified five installers, all SHA-256 checksums and three updater signatures bound to v0.3.11.'
   windows:
     name: Windows x64 Stable updater
     runs-on: windows-2025
