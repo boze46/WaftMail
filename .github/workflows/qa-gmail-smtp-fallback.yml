@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: gmail-smtp-fallback-qa
+  cancel-in-progress: true
+
 jobs:
   installed:
     name: Gmail setup and test-key update on ${{ matrix.os }}

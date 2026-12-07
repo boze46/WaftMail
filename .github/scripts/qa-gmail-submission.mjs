@@ -128,18 +128,22 @@ async function sendAfterRestart() {
   await qa("log", { line: "After process restart, reloaded saved 465 and delivered one synthetic message through TLS." });
 }
 
-let phase;
-try {
-  phase = await waitFor(async () => {
-    const { phase: current } = await qa("phase");
-    return current !== "wait" && current;
-  }, "Fixture controller did not start the installed test", 120_000);
-  await waitFor(() => typeof window.__TAURI_INTERNALS__?.invoke === "function", "Native IPC is unavailable");
-  assert(await invoke("plugin:app|version") === "0.3.12", "Wrong running candidate version");
-  if (phase === "add") await add();
-  else if (phase === "restart") await sendAfterRestart();
-  else throw new Error("Unexpected phase " + phase);
-  await qa("result", { phase });
-} catch (error) {
-  await qa("result", { phase: phase || "startup", error: String(error) });
+async function main() {
+  let phase;
+  try {
+    phase = await waitFor(async () => {
+      const { phase: current } = await qa("phase");
+      return current !== "wait" && current;
+    }, "Fixture controller did not start the installed test", 120_000);
+    await waitFor(() => typeof window.__TAURI_INTERNALS__?.invoke === "function", "Native IPC is unavailable");
+    assert(await invoke("plugin:app|version") === "0.3.12", "Wrong running candidate version");
+    if (phase === "add") await add();
+    else if (phase === "restart") await sendAfterRestart();
+    else throw new Error("Unexpected phase " + phase);
+    await qa("result", { phase });
+  } catch (error) {
+    await qa("result", { phase: phase || "startup", error: String(error) });
+  }
 }
+
+void main();
