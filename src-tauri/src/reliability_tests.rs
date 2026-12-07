@@ -1470,6 +1470,22 @@ fn interface_language_defaults_for_legacy_settings_and_round_trips() {
 }
 
 #[test]
+fn installer_language_initializes_settings_once() {
+    let db = Database::open_in_memory().unwrap();
+    db.initialize_ui_language("zh-CN").unwrap();
+    let mut settings = db.get_settings().unwrap();
+    assert_eq!(settings.language, "zh-CN");
+
+    settings.language = "en".into();
+    settings.theme = "dark".into();
+    db.save_settings(&settings).unwrap();
+    db.initialize_ui_language("zh-Hant").unwrap();
+    let saved = db.get_settings().unwrap();
+    assert_eq!(saved.language, "en");
+    assert_eq!(saved.theme, "dark");
+}
+
+#[test]
 fn first_run_leaves_the_interface_language_to_the_system_and_keeps_it_once_saved() {
     let db = Database::open_in_memory().unwrap();
     // Nothing saved yet: no language is imposed, so the window adopts the system one.

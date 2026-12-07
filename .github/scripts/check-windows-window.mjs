@@ -7,7 +7,7 @@ import { checkInstalledContacts } from "./desktop-contacts-fixture.mjs";
 import { checkInstalledTextSelection } from "./desktop-text-selection-fixture.mjs";
 import { checkInstalledAccountSync } from "./desktop-account-sync-fixture.mjs";
 
-const [port, theme, widthArg, language, screenshot, database] = process.argv.slice(2);
+const [port, theme, widthArg, language, screenshot, database, firstRun] = process.argv.slice(2);
 const width = Number(widthArg);
 const palette = JSON.parse(readFileSync(new URL("../../src/lib/windowsPalette.json", import.meta.url), "utf8"));
 const surface = "rgb(" + palette[theme].surface.join(", ") + ")";
@@ -64,6 +64,31 @@ try {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   };
+  const capture = async (path) => {
+    const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    writeFileSync(path, Buffer.from(result.data, "base64"));
+  };
+
+  if (firstRun === "check-first-run") {
+    const welcome = await waitFor(() => evaluate(`(async () => {
+      const button = document.querySelector(".waftmail-intro-enter[data-state=shown]");
+      if (!button) return null;
+      const settings = await window.__TAURI_INTERNALS__.invoke("get_settings");
+      return {
+        systemLanguage: navigator.language,
+        appLanguage: document.documentElement.lang,
+        savedLanguage: settings.language,
+        label: button.textContent,
+      };
+    })()`), Boolean, "Wait for the installed app's first-run welcome screen");
+    await capture(screenshot.replace(/\.png$/, "-first-launch.png"));
+    assert.match(welcome.systemLanguage, /^en(?:-|$)/i);
+    assert.deepEqual(
+      [welcome.appLanguage, welcome.savedLanguage, welcome.label],
+      ["zh-CN", "zh-CN", "开始使用"],
+    );
+    console.log("The installed app opened in Simplified Chinese on an English Windows desktop.");
+  }
 
   // Set the theme through the same command used by Settings, then load the normal inbox.
   await waitFor(() => evaluate("(async () => {"
@@ -84,10 +109,6 @@ try {
     + " && !!document.querySelector(" + JSON.stringify(listRow) + ")"),
   Boolean, "Wait for the synthetic inbox in " + language);
   await evaluate("document.fonts.ready.then(() => true)");
-  const capture = async (path) => {
-    const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
-    writeFileSync(path, Buffer.from(result.data, "base64"));
-  };
 
   if (language === "zh-CN") {
     const threadIds = await evaluate(`(async () => {

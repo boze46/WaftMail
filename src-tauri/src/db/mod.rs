@@ -2960,6 +2960,17 @@ impl Database {
         Self::get_settings_in(&conn)
     }
 
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn initialize_ui_language(&self, language: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut settings = Self::get_settings_in(&conn)?;
+        if settings.language.is_empty() {
+            settings.language = language.into();
+            Self::save_settings_in(&conn, &settings)?;
+        }
+        Ok(())
+    }
+
     fn get_settings_in(conn: &Connection) -> Result<AppSettings, String> {
         let json: Option<String> = conn
             .query_row(

@@ -254,7 +254,7 @@ async function adoptSettings(settings: AppSettings) {
   });
 }
 
-function loadSettings() {
+export function loadSettings() {
   settingsLoad ??= api.getSettings().then(adoptSettings).catch((error) => {
     settingsLoad = undefined;
     throw error;

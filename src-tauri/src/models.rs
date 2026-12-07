@@ -497,8 +497,8 @@ pub struct SyncProgress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    /// Empty until the first run adopts the system language. Settings saved before the field
-    /// existed were shown in Simplified Chinese, so they keep it.
+    /// Empty until the first run adopts the installer or system language. Settings saved
+    /// before the field existed were shown in Simplified Chinese, so they keep it.
     #[serde(default = "default_ui_language")]
     pub language: String,
     pub theme: String,                // "system" | "light" | "dark"

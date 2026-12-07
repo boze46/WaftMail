@@ -6,6 +6,7 @@ import { api, type StartupIssue } from "@/lib/tauri";
 import { installIntroDevTools, startLaunchIntro } from "@/lib/launchIntro";
 import { forgetFirstRun, useFirstRun } from "@/lib/firstRun";
 import { isComposeWindow } from "@/lib/composeWindow";
+import { loadSettings } from "@/store/useWaftmailStore";
 import { applyWindowsAppearance } from "@/lib/windowsAppearance";
 import "./styles/index.css";
 
@@ -64,7 +65,17 @@ function StartupGate() {
   useEffect(() => {
     let cancelled = false;
     void api.getStartupIssue().then(
-      (result) => { if (!cancelled) setIssue(result); },
+      async (result) => {
+        if (cancelled) return;
+        if (!result) {
+          // Apply the saved language before rendering the welcome scene or the mailbox.
+          await loadSettings().catch(() => {}); // App bootstrap retries if reading settings fails.
+          if (cancelled) return;
+          const firstRun = useFirstRun.getState();
+          if (firstRun.phase === "intro") startLaunchIntro(firstRun.finishIntro);
+        }
+        setIssue(result);
+      },
       (error) => {
         if (!cancelled) setIssue({ stage: uiText("连接桌面程序"), detail: String(error) });
       }
@@ -96,13 +107,7 @@ const ComposeWindowRoot = lazy(() =>
 );
 const composeWindow = isComposeWindow();
 
-if (!composeWindow) {
-  // The first time Waft is opened on this computer it greets the newcomer. Entering leads
-  // straight to adding a mailbox; the guided tour follows once the first one is in.
-  const firstRun = useFirstRun.getState();
-  if (firstRun.phase === "intro") startLaunchIntro(firstRun.finishIntro);
-  if (import.meta.env.DEV) installIntroDevTools(forgetFirstRun);
-}
+if (!composeWindow && import.meta.env.DEV) installIntroDevTools(forgetFirstRun);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
