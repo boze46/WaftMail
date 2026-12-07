@@ -1,0 +1,55 @@
+name: Public Waft v0.3.11 update
+
+on:
+  push:
+    branches: [peng/waft-v0311-install-qa]
+    paths: [.github/workflows/upgrade-v0311-public.yml, .github/scripts/qa-upgrade-mac.sh]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 Stable updater
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Verify the public installer and update the installed v0.3.10
+        shell: pwsh
+        run: |
+          $env:WAFT_STAGE_OLD_INSTALLER = Join-Path $env:RUNNER_TEMP 'Waft_0.3.10_x64-setup.exe'
+          $new = Join-Path $env:RUNNER_TEMP 'Waft_0.3.11_x64-setup.exe'
+          curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.10/Waft_0.3.10_x64-setup.exe -o $env:WAFT_STAGE_OLD_INSTALLER
+          if ($LASTEXITCODE) { throw 'Could not download the previous Windows installer.' }
+          curl.exe -fsSL --retry 3 https://github.com/peng2132/WaftMail/releases/download/v0.3.11/Waft_0.3.11_x64-setup.exe -o $new
+          if ($LASTEXITCODE) { throw 'Could not download the published Windows installer.' }
+          $status = (Get-AuthenticodeSignature -LiteralPath $new).Status
+          Write-Host "Public Windows installer Authenticode status: $status"
+          if ($status -notin @('Valid', 'NotSigned')) { throw "Unexpected Authenticode status: $status" }
+          ./.github/scripts/qa-upgrade.ps1
+  macos:
+    name: macOS ${{ matrix.arch }} Stable updater
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, arch: aarch64 }
+          - { runner: macos-26-intel, arch: x64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Update the installed public app and verify retained synthetic data
+        shell: bash
+        env:
+          WAFT_DMG_ARCH: ${{ matrix.arch }}
+        run: bash .github/scripts/qa-upgrade-mac.sh
