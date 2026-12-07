@@ -141,6 +141,36 @@ async function sendAfterRestart() {
   await qa("log", { line: "After process restart, reloaded saved 465 and delivered one synthetic message through TLS." });
 }
 
+async function verifyInlineImages(cached) {
+  const sender = await account(fallbackEmail);
+  if (!cached) await invoke("sync_account", { accountId: sender.id });
+  const match = await waitFor(async () => {
+    const rows = await invoke("search_messages", {
+      req: { query: "Waft CID fixture", accountId: sender.id, onlyUnread: false, hasAttachment: false },
+    });
+    return rows.find((row) => row.subject === "Waft CID fixture");
+  }, "Could not find the synthetic IMAP message");
+  const detail = await invoke("get_thread_detail", { threadId: match.threadId });
+  const message = detail.messages.find((item) => item.id === match.messageId);
+  const body = await invoke("get_message_body", { messageId: message.id, bodyVersion: message.bodyVersion });
+  assert(Object.keys(body.inlinePreviews).length === 3,
+    "Expected three inline previews, received " + Object.keys(body.inlinePreviews).length);
+
+  const row = await waitFor(() => [...document.querySelectorAll("[data-thread-id]")]
+    .find((item) => item.dataset.threadId === match.threadId), "IMAP fixture did not appear in the inbox");
+  row.click();
+  await waitFor(() => [...document.querySelectorAll("iframe")].some((frame) => {
+    const doc = frame.contentDocument;
+    return ["standard", "opaque", "alias"].every((name) => {
+      const image = doc?.getElementById("cid-" + name);
+      return image?.complete && image.naturalWidth === 1 && image.src.startsWith("data:image/png;");
+    }) && !doc.getElementById("cid-fake")?.src.startsWith("data:");
+  }), "The installed reader did not render all three supported CID images");
+  await qa("log", { line: cached
+    ? "With IMAP offline, the reader rendered both previously cached mislabeled PNGs. The non-image remained unrendered."
+    : "The installed reader rendered standard, octet-stream, and application/png inline PNGs synced over IMAP." });
+}
+
 async function main() {
   let phase;
   try {
@@ -150,9 +180,13 @@ async function main() {
     }, "Fixture controller did not start the installed test", 120_000);
     await waitFor(() => typeof window.__TAURI_INTERNALS__?.invoke === "function", "Native IPC is unavailable");
     assert(await invoke("plugin:app|version") === "0.3.12", "Wrong running candidate version");
-    if (phase === "add") await add();
-    else if (phase === "restart") await sendAfterRestart();
-    else throw new Error("Unexpected phase " + phase);
+    if (phase === "add") {
+      await add();
+      await verifyInlineImages(false);
+    } else if (phase === "restart") {
+      await sendAfterRestart();
+      await verifyInlineImages(true);
+    } else throw new Error("Unexpected phase " + phase);
     await qa("result", { phase });
   } catch (error) {
     await qa("result", { phase: phase || "startup", error: String(error) });

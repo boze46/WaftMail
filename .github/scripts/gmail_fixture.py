@@ -2,6 +2,8 @@
 
 import base64
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -90,23 +92,60 @@ class Imap(BaseRequestHandler):
     def handle(self):
         with self.server.context.wrap_socket(self.request, server_side=True) as tls, tls.makefile("rb") as peer:
             tls.sendall(b"* OK synthetic IMAP fixture\r\n")
+            has_fixture = False
             for line in peer:
                 tag, command, *args = line.strip().split()
                 if command == b"LOGIN":
                     assert args[0].startswith(b'"waft-') and args[0].endswith(b'@example.test"')
                     assert args[1] == b'"fixture"'
+                    has_fixture = args[0] == b'"waft-fallback@example.test"'
                 elif command == b"CAPABILITY":
                     tls.sendall(b"* CAPABILITY IMAP4rev1\r\n")
                 elif command == b"LIST":
                     tls.sendall(b'* LIST (\\HasNoChildren) "/" "INBOX"\r\n')
                 elif command in (b"SELECT", b"EXAMINE"):
-                    tls.sendall(b"* 0 EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 1] valid\r\n")
-                elif command == b"UID":
-                    tls.sendall(b"* SEARCH\r\n")
+                    count = int(has_fixture)
+                    tls.sendall(f"* {count} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 1] valid\r\n"
+                                f"* OK [UIDNEXT {count + 1}] next\r\n".encode())
+                elif command == b"UID" and args[0] == b"FETCH" and has_fixture:
+                    received = datetime.now(timezone.utc).strftime("%d-%b-%Y %H:%M:%S +0000")
+                    header = f'* 1 FETCH (UID 1 FLAGS () INTERNALDATE "{received}"'.encode()
+                    if b"BODY.PEEK" in line:
+                        message = cid_message()
+                        tls.sendall(header + f" BODY[] {{{len(message)}}}\r\n".encode() + message + b")\r\n")
+                    else:
+                        tls.sendall(header + b")\r\n")
+                elif command == b"UID" and args[0] == b"SEARCH":
+                    tls.sendall(b"* SEARCH 1\r\n" if has_fixture else b"* SEARCH\r\n")
                 elif command == b"LOGOUT":
                     tls.sendall(b"* BYE fixture closing\r\n" + tag + b" OK goodbye\r\n")
                     return
                 tls.sendall(tag + b" OK fixture accepted\r\n")
+
+
+def cid_message():
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    parts = [
+        ("standard", "image/png", png),
+        ("opaque", "application/octet-stream", png),
+        ("alias", "application/png", png),
+        ("fake", "application/octet-stream", "PHN2Zy8+"),
+    ]
+    images = "".join(f'<img id="cid-{name}" src="cid:{name}@example.test">' for name, _, _ in parts)
+    headers = [
+        "From: Synthetic fixture <sender@example.test>", "To: waft-fallback@example.test",
+        "Subject: Waft CID fixture", "Message-ID: <waft-cid@example.test>",
+        f"Date: {format_datetime(datetime.now(timezone.utc))}",
+        "MIME-Version: 1.0", "Content-Type: multipart/related; boundary=fixture", "",
+        "--fixture", "Content-Type: text/html; charset=utf-8", "", "<p>Inline compatibility</p>" + images,
+    ]
+    for name, kind, body in parts:
+        headers.extend([
+            "--fixture", f'Content-Type: {kind}; name="{name}.png"',
+            f'Content-Disposition: inline; filename="{name}.png"',
+            f"Content-ID: <{name}@example.test>", "Content-Transfer-Encoding: base64", "", body,
+        ])
+    return "\r\n".join([*headers, "--fixture--", ""]).encode()
 
 
 def tls_context(root, stem):
@@ -123,7 +162,7 @@ class MailSuite:
         self.lock = Lock()
         self.connections = []
         self.deliveries = 0
-        self.listen(993, Imap)
+        self.imap = self.listen(993, Imap)
 
     def listen(self, port, handler, reject_auth=False, reject_certificate=False):
         server = LocalServer(("127.0.0.1", port), handler)
@@ -134,6 +173,7 @@ class MailSuite:
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         if handler is Smtp:
             self.smtp.append(server)
+        return server
 
     def set_mode(self, mode):
         for server in self.smtp:
@@ -161,6 +201,9 @@ def serve_mail(root):
             url = urlsplit(self.path)
             if url.path == "/mode":
                 suite.set_mode(parse_qs(url.query)["mode"][0])
+            elif url.path == "/stop-imap":
+                suite.imap.shutdown()
+                suite.imap.server_close()
             else:
                 assert url.path in ("/stats", "/stop")
             data = json.dumps(suite.stats()).encode()

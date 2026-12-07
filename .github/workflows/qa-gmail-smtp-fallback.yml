@@ -1,4 +1,4 @@
-name: Installed Gmail SMTP fallback and isolated update
+name: Installed Gmail SMTP fallback and inline image regression
 
 on:
   push:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   installed:
-    name: Gmail setup and test-key update on ${{ matrix.os }}
+    name: Gmail, CID images and app update on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 0ef1312e696868dcabc9f31c0b0add6029c05ed8
+          ref: ae358f39dea515d16b0e0fdc68f19a31fb14c94f
           path: new
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -51,5 +51,5 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           package_json_file: new/package.json
-      - name: Verify update, Gmail settings, and delivery from the installed app
+      - name: Verify update, Gmail settings, delivery, and inline images from the installed app
         run: python qa/.github/scripts/stage-update.py

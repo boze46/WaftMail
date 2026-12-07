@@ -226,6 +226,16 @@ def test_installed_gmail(executable, db):
                 if app.poll() is None:
                     app.terminate()
                     app.wait(timeout=15)
+            if phase == "add":
+                with sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True) as con:
+                    updated = con.execute(
+                        "UPDATE attachments SET preview_data_url=NULL "
+                        "WHERE message_id IN (SELECT id FROM messages WHERE subject='Waft CID fixture') "
+                        "AND mime_type IN ('application/octet-stream','application/png') "
+                        "AND preview_data_url IS NOT NULL"
+                    ).rowcount
+                    assert updated == 2, "Expected two previously downloaded previews to simulate the old cache"
+                mail_control("stop-imap")
         with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as con:
             saved = dict(con.execute("SELECT email, server_config_json FROM accounts WHERE provider='gmail'"))
         configs = {name: (config["smtpPort"], config["smtpTls"]) for name, raw in saved.items()
