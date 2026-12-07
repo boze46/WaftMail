@@ -37,6 +37,10 @@ class Smtp(BaseRequestHandler):
             state.connections.append(port)
         raw = self.request
         raw.settimeout(20)
+        if self.server.incomplete_greeting:
+            raw.sendall(b"220 smtp.gmail.com greeting ended early")
+            raw.shutdown(socket.SHUT_WR)
+            return
         if port == 587:
             with raw.makefile("rb", buffering=0) as peer:
                 raw.sendall(b"220 smtp.gmail.com ESMTP fixture\r\n")
@@ -164,11 +168,12 @@ class MailSuite:
         self.deliveries = 0
         self.imap = self.listen(993, Imap)
 
-    def listen(self, port, handler, reject_auth=False, reject_certificate=False):
+    def listen(self, port, handler, reject_auth=False, reject_certificate=False, incomplete_greeting=False):
         server = LocalServer(("127.0.0.1", port), handler)
         server.context = self.wrong_name if reject_certificate else self.context
         server.reject_auth = reject_auth
         server.reject_certificate = reject_certificate
+        server.incomplete_greeting = incomplete_greeting
         server.state = self
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         if handler is Smtp:
@@ -185,8 +190,10 @@ class MailSuite:
             self.deliveries = 0
         if mode != "both-down":
             self.listen(465, Smtp, reject_auth=mode == "fallback-reject")
-        if mode in ("primary", "primary-reject", "primary-certificate"):
-            self.listen(587, Smtp, reject_auth=mode == "primary-reject", reject_certificate=mode == "primary-certificate")
+        if mode in ("primary", "primary-reject", "primary-certificate", "primary-incomplete"):
+            self.listen(587, Smtp, reject_auth=mode == "primary-reject",
+                        reject_certificate=mode == "primary-certificate",
+                        incomplete_greeting=mode == "primary-incomplete")
 
     def stats(self):
         with self.lock:

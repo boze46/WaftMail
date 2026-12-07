@@ -2,7 +2,7 @@
 import base64
 from functools import partial
 import hashlib
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -135,7 +135,7 @@ config_file.write_text(json.dumps(config))
 bundle = run_dir / "target/debug/bundle"
 installed = run_dir / "installed/Waft.app"
 old_exe = run_dir / "old-setup.exe"
-for checkout, version in (("old", "0.3.11"), ("new", "0.3.12")):
+for checkout, version in (("old", "0.3.12"), ("new", "0.3.13")):
     source = workspace / checkout
     assert json.loads((source / "package.json").read_text(encoding="utf8"))["version"] == version
     if checkout == "new":
@@ -154,7 +154,7 @@ shutil.copy2(asset, public / asset.name)
 signature = Path(str(asset) + ".sig").read_text().strip()
 notes = (workspace / "new/docs/releases/v0.3.12.md").read_text(encoding="utf8")
 notes = notes.partition("## What's new")[0].partition("## 更新内容")[2].strip()
-manifest = {"version": "0.3.12", "notes": notes,
+manifest = {"version": "0.3.13", "notes": notes,
             "platforms": {target: {"url": f"{url}/{asset.name}", "signature": signature}}}
 (public / "latest.json").write_text(json.dumps(manifest), encoding="utf8")
 
@@ -167,7 +167,23 @@ else:
     print("Temporarily trusting the generated root in the isolated Windows machine store.", flush=True)
     subprocess.run(["certutil", "-f", "-addstore", "Root", run_dir / "root.crt"], check=True, timeout=45)
 
-gmail = {"phase": "wait", "result": None}
+gmail = {"phase": "wait", "result": None, "compose": None}
+
+
+class ModelFixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert request["model"] in ("fixture-assistant", "fixture-decision")
+        answer = "ok" if request["model"] == "fixture-assistant" else json.dumps({"answers": {"probe": {"p": 0.99}}})
+        body = json.dumps({"choices": [{"message": {"content": answer}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class QaServer(SimpleHTTPRequestHandler):
@@ -184,6 +200,13 @@ class QaServer(SimpleHTTPRequestHandler):
             response = mail_control(action, params)
         elif action == "result":
             gmail["result"] = {key: value[0] for key, value in params.items()}
+        elif action == "compose":
+            if params:
+                gmail["compose"] = {key: value[0] for key, value in params.items()}
+            else:
+                response = gmail["compose"] or {}
+        elif action == "clear-compose":
+            gmail["compose"] = None
         elif action == "log":
             print(params["line"][0], flush=True)
         else:
@@ -206,6 +229,8 @@ class QaServer(SimpleHTTPRequestHandler):
 server = ThreadingHTTPServer(("127.0.0.1", port), partial(QaServer, directory=public))
 server.socket = tls_context(run_dir, "tls").wrap_socket(server.socket, server_side=True)
 threading.Thread(target=server.serve_forever, daemon=True).start()
+model = ThreadingHTTPServer(("127.0.0.1", 48733), ModelFixture)
+threading.Thread(target=model.serve_forever, daemon=True).start()
 
 def app_version():
     with (installed / "Contents/Info.plist").open("rb") as f:
@@ -213,10 +238,13 @@ def app_version():
 
 
 def test_installed_gmail(executable, db):
+    app_environment = dict(environment, HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="")
+    app_environment.pop("http_proxy", None)
+    app_environment.pop("no_proxy", None)
     with hosted_mail(run_dir):
         for phase in ("add", "restart"):
             gmail.update(phase=phase, result=None)
-            app = subprocess.Popen([executable], env=environment)
+            app = subprocess.Popen([executable], env=app_environment)
             try:
                 verdict = wait_for(lambda: gmail["result"], f"Installed Gmail {phase} did not report a result", 150)
                 assert app.poll() is None, "Installed Waft exited before verification"
@@ -245,7 +273,7 @@ def test_installed_gmail(executable, db):
 
 try:
     if mac:
-        assert app_version() == "0.3.11"
+        assert app_version() == "0.3.12"
         db = Path.home() / "Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
         assert not db.exists()
         run("xcrun", "swiftc", scripts / "qa-mac-restart.swift", "-o", run_dir / "press")
@@ -270,7 +298,7 @@ try:
                     version = app_version()
                 except FileNotFoundError:
                     version = None
-                if version == "0.3.12" and old.poll() is not None and pid.returncode == 0:
+                if version == "0.3.13" and old.poll() is not None and pid.returncode == 0:
                     new_pid = int(pid.stdout)
                     assert new_pid != old.pid
                     time.sleep(3)
@@ -290,8 +318,8 @@ try:
     else:
         environment["WAFT_STAGE_OLD_INSTALLER"] = str(old_exe)
         run("pwsh", "-NoProfile", "-File", scripts / "qa-upgrade.ps1")
-    print(f"{target}: installed 0.3.11 verified its test-signed update over local HTTPS, "
-          "installed 0.3.12, and retained the isolated mailbox.", flush=True)
+    print(f"{target}: installed 0.3.12 verified its test-signed update over local HTTPS, "
+          "installed 0.3.13, and retained the isolated mailbox.", flush=True)
     if mac:
         executable = installed / "Contents/MacOS/Waft"
     else:
@@ -300,6 +328,8 @@ try:
         db = Path(os.environ["APPDATA"]) / "app.waftmail.desktop/waftmail.sqlite"
     test_installed_gmail(executable, db)
 finally:
+    model.shutdown()
+    model.server_close()
     server.shutdown()
     server.server_close()
     if mac:

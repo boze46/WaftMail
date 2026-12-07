@@ -4,6 +4,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const testPassword = "fixture";
 const primaryEmail = "waft-primary@example.test";
 const fallbackEmail = "waft-fallback@example.test";
+const modelAddress = "http://127.0.0.1:48733/v1";
+const signature = "Synthetic Waft reply signature";
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -117,14 +119,18 @@ async function add() {
   );
   assert(/smtp\.gmail\.com:\s*465/.test(checked), "Precheck didn't verify the alternative port: " + checked);
   assert(!(await account(fallbackEmail)), "Precheck saved the account");
+  assert((await qa("stats")).connections.join() === "465", "TCP refusal did not use only 465");
+  await qa("mode", { mode: "primary-incomplete" });
   await clickConnect();
   ports(await savedAccount(fallbackEmail, "Gmail fallback verification"), 465, "tls");
   await waitFor(() => !dialog(), "Fallback setup did not close after saving");
-  assert((await qa("stats")).connections.join() === "465,465", "Expected one 465 verification for each action");
-  await qa("log", { line: "587 refused TCP. Both Test connections and Connect verified 465 with implicit TLS. Connect saved it." });
+  assert((await qa("stats")).connections.join() === "587,465", "Incomplete greeting did not retry 465 exactly once");
+  await qa("log", { line: "Test connections handled a TCP refusal. Connect handled an incomplete 587 greeting and saved the verified implicit TLS port 465." });
 }
 
 async function sendAfterRestart() {
+  assert((await invoke("get_ai_config")).baseUrl === modelAddress, "Assistant lost its stored loopback URL");
+  assert((await invoke("get_decision_config")).baseUrl === modelAddress, "Decision model lost its stored loopback URL");
   const sender = await account(fallbackEmail);
   ports(sender, 465, "tls");
   ports(await account(primaryEmail), 587, "starttls");
@@ -139,6 +145,92 @@ async function sendAfterRestart() {
   const stats = await qa("stats");
   assert(stats.connections.join() === "465" && stats.deliveries === 1, "Unexpected delivery: " + JSON.stringify(stats));
   await qa("log", { line: "After process restart, reloaded saved 465 and delivered one synthetic message through TLS." });
+}
+
+async function inspectCompose(label) {
+  try {
+    const draft = await waitFor(() => invoke("compose_window_draft"), "Compose draft was not handed to its window");
+    const editor = await waitFor(() => document.querySelector(".ProseMirror"), "Compose editor did not render");
+    await qa("compose", { mode: draft.mode, accountId: draft.accountId, to: draft.to.join(","), text: editor.innerText });
+  } catch (error) {
+    await qa("compose", { error: String(error) });
+  } finally {
+    await invoke("plugin:window|destroy", { label });
+  }
+}
+
+async function verifyReplySignatures(sender) {
+  for (const mode of ["reply", "replyAll"]) {
+    await qa("clear-compose");
+    const reader = document.querySelector('[data-tour="reader"]');
+    assert(reader, "The synthetic message did not open");
+    if (mode === "reply") {
+      const reply = [...reader.querySelectorAll("button:has(.lucide-reply)")].find((item) => item.getClientRects().length && !item.disabled);
+      assert(reply, "No visible reply control");
+      reply.click();
+    } else {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "R", shiftKey: true, bubbles: true }));
+    }
+    const compose = await waitFor(async () => {
+      const result = await qa("compose");
+      return (result.mode || result.error) && result;
+    }, "No installed compose window reported for " + mode);
+    assert(!compose.error && compose.mode === mode, JSON.stringify(compose));
+    assert(compose.accountId === sender.id && compose.to === "sender@example.test", "Wrong reply account or recipient");
+    assert(compose.text.split(signature).length === 2, "Expected one signature in the native compose editor");
+    await delay(200);
+  }
+  await qa("log", { line: "Reply and Reply All opened native compose windows with the source mailbox, sender recipient, and one signature." });
+}
+
+async function changeField(input, value) {
+  input.focus();
+  type(input, value);
+  await delay(80);
+  input.blur();
+}
+
+async function verifyModelSettings() {
+  const seedAddress = modelAddress + "/seed";
+  await invoke("save_ai_config", { req: {
+    ...(await invoke("get_ai_config")), enabled: false, providerPreset: "custom",
+    baseUrl: seedAddress, model: "fixture-assistant", apiKey: null,
+  } });
+  await invoke("save_decision_config", { req: {
+    ...(await invoke("get_decision_config")), enabled: false, provider: "custom",
+    baseUrl: seedAddress, model: "fixture-decision", protocol: "chat", apiKey: null,
+  } });
+  const settingsButton = await waitFor(() => [...document.querySelectorAll("button:has(.lucide-settings)")]
+    .find((item) => item.getClientRects().length), "Settings button");
+  settingsButton.click();
+  const settings = await waitFor(() => document.querySelector('[role="dialog"]'), "Settings dialog");
+  (await waitFor(() => button(settings, /^(AI 与安全|AI & Security)$/i), "AI & Security section")).click();
+
+  for (const [field, command, model] of [
+    ["assistant-api-address", "get_ai_config", "fixture-assistant"],
+    ["decision-address", "get_decision_config", "fixture-decision"],
+  ]) {
+    if (field === "decision-address") {
+      (await waitFor(() => button(settings, /^(决策模型|Decision model)$/i), "Decision model tab")).click();
+    }
+    const input = await waitFor(() => {
+      const el = settings.querySelector("#" + field);
+      return el?.value === seedAddress && el;
+    }, "Loaded model address for " + field);
+    assert(document.getElementById(input.getAttribute("aria-describedby"))?.textContent.includes("http://localhost:11434/v1"),
+      "The local HTTP example was not visible for " + field);
+    await changeField(input, "http://192.168.1.20:48733/v1");
+    await waitFor(() => [...document.querySelectorAll("[data-sonner-toast]")].some((toast) => toast.innerText.includes("HTTPS")),
+      "A remote HTTP address needed an HTTPS diagnostic");
+    assert((await invoke(command)).baseUrl === seedAddress, "A rejected HTTP address replaced the saved address");
+    await changeField(input, modelAddress);
+    await waitFor(async () => (await invoke(command)).baseUrl === modelAddress, "Loopback HTTP setting did not save");
+    (await waitFor(() => button(settings, /^(测试连接|Test connection)$/i), "Model Test connection button")).click();
+    await waitFor(() => [...settings.querySelectorAll("span")].some((span) =>
+      /^(连接成功|connected)/i.test(span.innerText.trim()) && span.innerText.includes(model)),
+      "The native model connection probe did not succeed for " + field);
+  }
+  await qa("log", { line: "Both model settings showed the loopback example, rejected LAN HTTP without saving, and saved and tested a local HTTP model." });
 }
 
 async function verifyInlineImages(cached) {
@@ -179,10 +271,16 @@ async function main() {
       return current !== "wait" && current;
     }, "Fixture controller did not start the installed test", 120_000);
     await waitFor(() => typeof window.__TAURI_INTERNALS__?.invoke === "function", "Native IPC is unavailable");
-    assert(await invoke("plugin:app|version") === "0.3.12", "Wrong running candidate version");
+    assert(await invoke("plugin:app|version") === "0.3.13", "Wrong running candidate version");
     if (phase === "add") {
       await add();
+      const sender = await account(fallbackEmail);
+      await invoke("update_account_profile", {
+        accountId: sender.id, displayName: sender.displayName, color: sender.color, signature,
+      });
       await verifyInlineImages(false);
+      await verifyReplySignatures(sender);
+      await verifyModelSettings();
     } else if (phase === "restart") {
       await sendAfterRestart();
       await verifyInlineImages(true);
@@ -193,4 +291,6 @@ async function main() {
   }
 }
 
-void main();
+const currentWindow = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+if (currentWindow?.startsWith("compose-")) void inspectCompose(currentWindow);
+else void main();

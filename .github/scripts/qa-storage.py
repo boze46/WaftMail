@@ -23,7 +23,7 @@ with sqlite3.connect(Path(db).resolve().as_uri() + "?mode=rw", uri=True,timeout=
         seed_legacy_todo(conn)
         conn.commit()
         sys.exit(0)
-    marker = "Waft 0.3.12 upgrade acceptance"
+    marker = "Waft 0.3.13 upgrade acceptance"
     contact = ("upgrade-fixture@example.test", "Upgrade fixture")
     if mode == "windows":
         row = conn.execute("select m.id,b.text,d.state,d.request from messages m join message_bodies b on b.message_id=m.id join draft_payloads d on d.message_id=m.id where m.is_draft=1 and m.subject=?", (marker,)).fetchone()

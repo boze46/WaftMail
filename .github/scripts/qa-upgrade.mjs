@@ -67,11 +67,11 @@ try {
   }
   const accounts = await waitFor(() => invoke("list_accounts"), (values) => values?.some(v => v.provider === "demo"), "Load the stock synthetic mailbox");
   const account = accounts.find(a => a.provider === "demo");
-  const marker = "Waft 0.3.12 upgrade acceptance";
+  const marker = "Waft 0.3.13 upgrade acceptance";
   const contactFile = "Name,Email\nUpgrade fixture,upgrade-fixture@example.test\nDuplicate,UPGRADE-FIXTURE@example.test\n";
   const preference = {enabled:false, providerPreset:"custom", baseUrl:"https://waft-qa.invalid/v1", model:"offline-test", autoAnalyzePhishing:false};
   if (phase === "before") {
-    assert.equal(version,"0.3.11");
+    assert.equal(version,"0.3.12");
     await evaluate("localStorage.setItem('waftmail.firstRun.intro','1'); localStorage.setItem('waftmail.firstRun.tour','1'); true");
     await invoke("save_settings",{settings:{...await invoke("get_settings"),language:"zh-CN",theme:"dark",sendDelaySeconds:10,newMailNotifications:false}});
     const draft = await invoke("save_draft",{req:{accountId:account.id,to:[],cc:[],bcc:[],subject:marker,htmlBody:"<p>"+marker+"</p>",textBody:marker,attachments:[]},notify:false});
@@ -84,7 +84,7 @@ try {
     assert.equal((await invoke("suggest_contacts",{query:"upgrade-fixture@"}))[0].name,"Upgrade fixture");
     execFileSync("python", [fileURLToPath(new URL("./qa-storage.py", import.meta.url)), "seed-todo", dbPath], {stdio:"inherit"});
     await send("Page.reload");
-    await waitFor(() => evaluate("document.querySelector('[data-desktop-update]')?.innerText"), s=>s?.includes("0.3.12"), "Wait for the public 0.3.12 offer");
+    await waitFor(() => evaluate("document.querySelector('[data-desktop-update]')?.innerText"), s=>s?.includes("0.3.13"), "Wait for the public 0.3.13 offer");
     await waitFor(() => evaluate("!!document.querySelector('[data-desktop-update] button:not(:disabled) .lucide-rotate-cw') && !document.querySelector('[data-desktop-update] p[role=status]')"), Boolean,"Wait for the verified update download");
     await evaluate("document.querySelector('[data-desktop-update] > button').click(); true");
     const expectedNotes = readFileSync(new URL("../../docs/releases/v0.3.12.md", import.meta.url), "utf8")
@@ -98,10 +98,10 @@ try {
     const point = await waitFor(() => evaluate("(()=>{const b=document.querySelector('[data-desktop-update] button:not(:disabled) .lucide-rotate-cw')?.closest('button');if(!b)return null;const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;return document.elementFromPoint(x,y)?.closest('button')===b?{x,y}:null;})()"), Boolean, "Locate the unobstructed restart button");
     await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"left",buttons:1,clickCount:1,...point});
     await Promise.race([send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"left",buttons:0,clickCount:1,...point}), delay(2000)]);
-    console.log("Dispatched a Windows pointer click on the enabled 0.3.12 restart control.");
-    console.log("Public 0.3.11 created a synthetic draft and credential, downloaded 0.3.12, opened release notes and selected restart through the sidebar.");
+    console.log("Dispatched a Windows pointer click on the enabled 0.3.13 restart control.");
+    console.log("Public 0.3.12 created a synthetic draft and credential, downloaded 0.3.13, opened release notes and selected restart through the sidebar.");
   } else {
-    assert.equal(version,"0.3.12");
+    assert.equal(version,"0.3.13");
     const settings = await invoke("get_settings");
     assert.equal(settings.theme,"dark");
     assert.equal(settings.language,"zh-CN");
@@ -125,7 +125,7 @@ try {
     const source = JSON.stringify(retained.messageId);
     await waitFor(() => evaluate("[...document.querySelectorAll('[data-tour=reader] [data-message-id]')].some(m=>m.dataset.messageId===" + source + ")"),Boolean,"Open the retained task's source message");
     console.log("Installed Windows client kept automatic extraction off and opened the retained task's original email.");
-    console.log("Verified the running public 0.3.12 with the same account, theme, language, readable synthetic credential and aligned sidebar.");
+    console.log("Verified the running public 0.3.13 with the same account, theme, language, readable synthetic credential and aligned sidebar.");
   }
 } finally {
   clearTimeout(watchdog);

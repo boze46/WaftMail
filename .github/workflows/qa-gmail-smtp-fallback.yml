@@ -1,8 +1,8 @@
-name: Installed Gmail SMTP fallback and inline image regression
+name: Installed community fixes and upgrade
 
 on:
   push:
-    branches: [peng/qa-gmail-smtp-fallback]
+    branches: [peng/qa-community-v0313]
     paths:
       - .github/workflows/qa-gmail-smtp-fallback.yml
       - .github/scripts/stage-update.py
@@ -13,14 +13,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: gmail-smtp-fallback-qa
+  group: waft-community-v0313-qa
   cancel-in-progress: true
 
 jobs:
   installed:
-    name: Gmail, CID images and app update on ${{ matrix.os }}
+    name: Replies, SMTP, model settings and app update on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -36,12 +36,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: v0.3.11
+          ref: v0.3.12
           path: old
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ae358f39dea515d16b0e0fdc68f19a31fb14c94f
+          ref: 09c09ed8ce97a529805149032f3c792a0e741c18
           path: new
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -51,5 +51,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           package_json_file: new/package.json
-      - name: Verify update, Gmail settings, delivery, and inline images from the installed app
+      - name: Verify the website's initial download destinations
+        run: node --test new/tests/unit/websiteDownloads.test.mjs
+      - name: Verify update, replies, Gmail settings, local models and delivery from the installed app
         run: python qa/.github/scripts/stage-update.py
