@@ -80,6 +80,17 @@ if (( $# == 3 )); then
         if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
         echo 'Installed Waft.app from the disk image and launched it with the synthetic mailbox.'
         swift "$repo/.github/scripts/check-macos-context-menu.swift" "$app_pid" "$RUNNER_TEMP/waft-macos-appearance"
+        saved_language=$(/usr/bin/sqlite3 -readonly "$database" "SELECT json_extract(value_json, '$.language') FROM kv_settings WHERE key='app_settings'")
+        if [[ "$saved_language" != zh-CN ]]; then
+          echo "::error::The language selected in Settings was not saved ($saved_language)."
+          exit 1
+        fi
+        kill "$app_pid"
+        wait "$app_pid" 2>/dev/null || true
+        "$install_dir/Waft.app/Contents/MacOS/Waft" >> "$install_dir/launch.log" 2>&1 &
+        app_pid=$!
+        sleep 2
+        swift "$repo/.github/scripts/check-macos-context-menu.swift" "$app_pid" "$RUNNER_TEMP/waft-macos-appearance" --after-language-change
         exit 0
       fi
     fi

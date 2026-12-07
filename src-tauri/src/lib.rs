@@ -119,6 +119,21 @@ pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
     let _ = (app, theme);
 }
 
+#[cfg(target_os = "windows")]
+fn windows_installer_language(bundle_id: &str) -> Option<&'static str> {
+    let key = windows_registry::CURRENT_USER.open(format!("Software\\{bundle_id}")).ok()?;
+    // NSIS stores the Windows language ID for the selected language.
+    match key.get_u32("InstallerLanguage").ok()? {
+        2052 => Some("zh-CN"),
+        1028 => Some("zh-Hant"),
+        1033 => Some("en"),
+        1041 => Some("ja"),
+        1036 => Some("fr"),
+        1034 => Some("es"),
+        _ => None,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -197,6 +212,12 @@ pub fn run() {
                     return Ok(());
                 }
             };
+            #[cfg(target_os = "windows")]
+            if let Some(language) = windows_installer_language(&app.config().identifier) {
+                if let Err(error) = db.initialize_ui_language(language) {
+                    tracing::warn!(%error, "Could not initialize the interface language");
+                }
+            }
             mail::files::set_staging_dir(data_dir.join("staged-attachments"));
             providers::domain_icon::set_cache_dir(data_dir.join("domain-icons"));
             // Sample mail is only for a mailbox with no real account. Once one exists, the

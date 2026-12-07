@@ -25,23 +25,13 @@ $installDir = Join-Path ([IO.Path]::GetTempPath()) "WaftMail-smoke-$([guid]::New
 $binary = Join-Path $installDir 'Waft.exe'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $senderClass = 'HKCU:\Software\Classes\AppUserModelId\app.waftmail.desktop'
+$installerLanguageKey = 'HKCU:\Software\app.waftmail.desktop'
+$testInstallerLanguage = $env:GITHUB_ACTIONS -eq 'true' -and $VisualDirectory
 $app = $null
 $browserPolicy = $null
 $addedBrowserPolicy = $false
 
 try {
-    # NSIS requires /D= to appear last without quoting its value.
-    $installer = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
-    if ($installer.ExitCode -ne 0) {
-        throw "Installation failed (exit code $($installer.ExitCode))."
-    }
-    if ((Get-ItemPropertyValue -LiteralPath $senderClass -Name DisplayName) -ne 'Waft') {
-        throw 'The installed app is missing its Windows notification identity.'
-    }
-    if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
-        throw 'Installation did not create Waft.exe and uninstall.exe.'
-    }
-
     $launch = @{ FilePath = $binary; PassThru = $true }
     if ($VisualDirectory) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -60,7 +50,26 @@ try {
             $launch.Environment = @{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $arguments }
         }
     }
-    $app = Start-Process @launch
+    if ($testInstallerLanguage) {
+        if ((Get-UICulture).TwoLetterISOLanguageName -ne 'en') {
+            throw 'The installer language regression requires an English Windows desktop.'
+        }
+        & (Join-Path $PSScriptRoot 'install-windows-in-chinese.ps1') $installers[0].FullName $installDir
+        $app = Get-Process -Name Waft -ErrorAction SilentlyContinue | Where-Object Path -eq $binary
+    } else {
+        # NSIS requires /D= to appear last without quoting its value.
+        $installer = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+        if ($installer.ExitCode -ne 0) {
+            throw "Installation failed (exit code $($installer.ExitCode))."
+        }
+    }
+    if ((Get-ItemPropertyValue -LiteralPath $senderClass -Name DisplayName) -ne 'Waft') {
+        throw 'The installed app is missing its Windows notification identity.'
+    }
+    if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+        throw 'Installation did not create Waft.exe and uninstall.exe.'
+    }
+    if ($null -eq $app) { $app = Start-Process @launch }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 250
@@ -143,13 +152,15 @@ public static class WaftWindowFrame {
             @{ Theme = 'light'; Width = 740; Language = 'zh-CN' },
             @{ Theme = 'dark'; Width = 740; Language = 'fr' }
         )
+        $firstRun = if ($testInstallerLanguage) { 'check-first-run' } else { '' }
         foreach ($case in $cases) {
             $image = Join-Path $VisualDirectory "$($case.Theme)-$($case.Width)-$($case.Language).png"
             if ($case.Theme -eq 'dark' -and $case.Width -eq 740) {
                 python (Join-Path $PSScriptRoot 'seed-wide-reader.py') $database
                 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the wide demo message.' }
             }
-            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image $database
+            node (Join-Path $PSScriptRoot 'check-windows-window.mjs') $port $case.Theme $case.Width $case.Language $image $database $firstRun
+            $firstRun = ''
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows WebView appearance failed for $($case.Theme) at $($case.Width)px."
             }
@@ -223,6 +234,9 @@ finally {
         }
         if (Get-ItemPropertyValue -LiteralPath $senderClass -Name DisplayName -ErrorAction SilentlyContinue) {
             throw 'The uninstaller left its notification identity registered.'
+        }
+        if (Get-ItemPropertyValue -LiteralPath $installerLanguageKey -Name InstallerLanguage -ErrorAction SilentlyContinue) {
+            throw 'The uninstaller left its initial language registered.'
         }
         Write-Host 'Waft uninstalled successfully.'
     }

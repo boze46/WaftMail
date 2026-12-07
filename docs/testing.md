@@ -47,6 +47,8 @@ pwsh -NoProfile -File .github/scripts/smoke-windows-installer.ps1 -BundleDirecto
 
 Windows CI 为脚本传入 `-VisualDirectory`，从已安装应用的原生标题栏截图取色，并与 WebView 工具栏底色比对。它在浅色、深色和窄窗口中检查工具栏布局、逐封处理的按键与操作文字对比度、邮件正文主题、Ctrl+K 搜索和返回列表，并上传合成邮箱的截图。
 
+Windows GitHub 虚拟机会在英文桌面实际选择简体中文、完成安装并核对首启欢迎页与已保存的应用语言。macOS 虚拟机安装 DMG 后核对英文欢迎页，再在应用设置中切换简体中文并验证重启后的界面。
+
 在交互式测试中，检查语言下拉菜单列出应用支持的六种语言。分别选择简体中文和 English，确认欢迎页、路径页、完成页的文案、品牌图和控件显示完整。
 
 ## 发布候选验收

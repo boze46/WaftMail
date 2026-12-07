@@ -253,8 +253,8 @@ jobs:
             echo "::error::Expected one $MAC_ARCH DMG."
             exit 1
           fi
-          bash .github/scripts/verify-macos-installer.sh "${installers[0]}" "$MAC_ARCH"
           bash .github/scripts/notarize-macos-dmg.sh "${installers[0]}"
+          bash .github/scripts/verify-macos-installer.sh "${installers[0]}" "$MAC_ARCH" --ci-install
       - name: Build the Windows NSIS installer
         if: runner.os == 'Windows'
         shell: pwsh

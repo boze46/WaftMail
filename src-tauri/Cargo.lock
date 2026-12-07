@@ -6151,7 +6151,7 @@ dependencies = [
 
 [[package]]
 name = "waftmail"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "argon2",
  "async-imap",
@@ -6213,6 +6213,7 @@ dependencies = [
  "webpki-roots",
  "window-vibrancy",
  "windows",
+ "windows-registry",
  "windows-sys 0.61.2",
  "zeroize",
 ]

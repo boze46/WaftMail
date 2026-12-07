@@ -2,7 +2,9 @@ import AppKit
 import ApplicationServices
 import Vision
 
-guard CommandLine.arguments.count == 3, let pid = Int32(CommandLine.arguments[1]),
+let afterLanguageChange = CommandLine.arguments.last == "--after-language-change"
+guard CommandLine.arguments.count == (afterLanguageChange ? 4 : 3),
+      let pid = Int32(CommandLine.arguments[1]),
       let app = NSRunningApplication(processIdentifier: pid) else {
     fatalError("Supply the installed Waft process and the screenshot directory.")
 }
@@ -13,6 +15,7 @@ let sink = FileHandle.standardError
 let input = CGEventSource(stateID: .hidSystemState)
 let accessibility = AXUIElementCreateApplication(pid)
 let accessibilityAvailable = AXIsProcessTrusted()
+var recognitionLanguages = afterLanguageChange ? ["zh-Hans", "en-US"] : ["en-US", "zh-Hans"]
 if accessibilityAvailable {
     _ = AXUIElementSetMessagingTimeout(accessibility, 1)
     _ = AXUIElementSetAttributeValue(accessibility, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -54,7 +57,7 @@ func capture(_ name: String = "failure", desktop: Bool = false) -> [VisibleText]
     guard process.terminationStatus == 0 else { fail("Could not capture the installed Waft window.") }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    request.recognitionLanguages = ["en-US", "zh-Hans"]
+    request.recognitionLanguages = recognitionLanguages
     request.customWords = ["Waft", "Ask AI", "Configure AI"]
     do {
         try VNImageRequestHandler(url: path).perform([request])
@@ -161,6 +164,21 @@ func settled(_ description: String, desktop: Bool = false, find: ([VisibleText])
 }
 
 _ = app.activate(options: [.activateAllWindows])
+if afterLanguageChange {
+    _ = settled("The restarted Waft did not keep Simplified Chinese") {
+        $0.first { $0.name.filter { !$0.isWhitespace }.contains("收件箱") }
+    }
+    _ = capture("macos-restart-zh-CN")
+    try? FileManager.default.removeItem(at: snapshot)
+    print("Waft reopened in Simplified Chinese after changing the interface language.")
+    exit(0)
+}
+_ = settled("The installed Waft welcome screen did not follow the English system language") {
+    $0.first { hasLabel($0, ["get started"]) }
+}
+_ = capture("macos-first-launch-en")
+print("The installed Waft welcome screen followed the English system language.")
+
 let otp = settled("Could not open the synthetic inbox") { lines in
     if let onboarding = lines.first(where: {
         ["get started", "skip tour", "开始使用", "跳过引导"].contains($0.name.lowercased())
@@ -266,3 +284,22 @@ guard !nativeMenu(capture("macos-sidebar-right-click", desktop: true)) else {
 }
 try? FileManager.default.removeItem(at: snapshot)
 print("Installed macOS reader passed native selection, right-click, Control-click, Copy, Ask AI, and the sidebar check.")
+
+key(43, flags: .maskCommand) // Command-comma opens Settings.
+let language = settled("Could not find Interface language in Settings") {
+    $0.first { hasLabel($0, ["interface language"]) }
+}
+let currentChoice = settled("Could not find English in the language field") { lines in
+    lines.first { hasLabel($0, ["english"]) && abs($0.point.y - language.point.y) < 20 }
+}
+click(currentChoice.point)
+// The picker opens on English, below Simplified and Traditional Chinese.
+key(126)
+key(126)
+key(36)
+recognitionLanguages = ["zh-Hans", "en-US"]
+_ = settled("The Settings screen did not switch to Simplified Chinese") {
+    $0.first { $0.name.filter { !$0.isWhitespace } == "界面语言" }
+}
+_ = capture("macos-language-zh-CN")
+try? FileManager.default.removeItem(at: snapshot)
