@@ -87,7 +87,7 @@ try {
     await waitFor(() => evaluate("document.querySelector('[data-desktop-update]')?.innerText"), s=>s?.includes("0.3.13"), "Wait for the public 0.3.13 offer");
     await waitFor(() => evaluate("!!document.querySelector('[data-desktop-update] button:not(:disabled) .lucide-rotate-cw') && !document.querySelector('[data-desktop-update] p[role=status]')"), Boolean,"Wait for the verified update download");
     await evaluate("document.querySelector('[data-desktop-update] > button').click(); true");
-    const expectedNotes = readFileSync(new URL("../../docs/releases/v0.3.12.md", import.meta.url), "utf8")
+    const expectedNotes = readFileSync(new URL("../../docs/releases/v0.3.13.md", import.meta.url), "utf8")
       .split("## What's new")[0].split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2).trim());
     assert.ok(expectedNotes.length > 0);
     const notes = await waitFor(() => evaluate("document.querySelector('[data-update-notes]')?.innerText"),
