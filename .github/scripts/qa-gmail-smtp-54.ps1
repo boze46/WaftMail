@@ -1,8 +1,8 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) { throw 'Use a disposable GitHub-hosted Windows desktop.' }
-$profile = [Environment]::GetFolderPath('ApplicationData')
-if (Test-Path (Join-Path $profile 'app.waftmail.desktop\waftmail.sqlite')) { throw 'Use an empty WaftMail profile.' }
+$profileDir = [Environment]::GetFolderPath('ApplicationData')
+if (Test-Path (Join-Path $profileDir 'app.waftmail.desktop\waftmail.sqlite')) { throw 'Use an empty WaftMail profile.' }
 $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'waft-issue-54')).FullName
 $release = "https://github.com/peng2132/WaftMail/releases/download/v$env:WAFT_VERSION"
 $name = "Waft_${env:WAFT_VERSION}_x64-setup.exe"

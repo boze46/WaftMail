@@ -36,14 +36,14 @@ try {
     pending.delete(result.id);
     resolve(result);
   });
-  async function invoke(command, argumentsValue = {}) {
+  async function evaluate(expression) {
     const id = ++serial;
     const response = await new Promise((resolve) => {
       pending.set(id, resolve);
       socket.send(JSON.stringify({
         id, method: "Runtime.evaluate",
         params: {
-          expression: `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argumentsValue)})`,
+          expression,
           awaitPromise: true, returnByValue: true,
         },
       }));
@@ -52,7 +52,16 @@ try {
     assert.equal(response.result.exceptionDetails, undefined, JSON.stringify(response.result.exceptionDetails));
     return response.result.result.value;
   }
+  const invoke = (command, argumentsValue = {}) =>
+    evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argumentsValue)})`);
 
+  let ready = false;
+  const startupDeadline = Date.now() + 30_000;
+  while (!ready && Date.now() < startupDeadline) {
+    ready = await evaluate("typeof window.__TAURI_INTERNALS__?.invoke === 'function'");
+    if (!ready) await delay(250);
+  }
+  assert.ok(ready, "The installed app's Tauri bridge did not finish initializing");
   const version = await invoke("plugin:app|version");
   assert.equal(version, process.env.WAFT_VERSION);
   const gmail = (await invoke("list_provider_presets")).find((preset) => preset.id === "gmail");
