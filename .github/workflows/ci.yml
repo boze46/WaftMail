@@ -18,7 +18,7 @@ jobs:
   platform:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 55
+    timeout-minutes: ${{ matrix.timeout || 55 }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +31,7 @@ jobs:
             runner: macos-26-intel
             target: x86_64-apple-darwin
             arch: x86_64
+            timeout: 75
           - name: Windows (x64)
             runner: windows-2025
             target: x86_64-pc-windows-msvc
