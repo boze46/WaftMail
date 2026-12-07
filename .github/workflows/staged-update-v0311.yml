@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 261f2f32039064dd000b1a63991818c5a8409331
+          ref: 4d4e1b7e483f976d12b80ee52a6bbac5174693d3
           path: new
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1

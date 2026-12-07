@@ -65,12 +65,12 @@ for checkout, version in (("old", "0.3.10"), ("new", "0.3.11")):
             installed.parent.mkdir()
             run("ditto", bundle / "macos/Waft.app", installed)
         else:
-            shutil.copy2(bundle / "nsis/Waft_0.3.9_x64-setup.exe", old_exe)
+            shutil.copy2(bundle / "nsis/Waft_0.3.10_x64-setup.exe", old_exe)
 
-asset = bundle / ("macos/Waft.app.tar.gz" if mac else "nsis/Waft_0.3.10_x64-setup.exe")
+asset = bundle / ("macos/Waft.app.tar.gz" if mac else "nsis/Waft_0.3.11_x64-setup.exe")
 shutil.copy2(asset, public / asset.name)
 signature = Path(str(asset) + ".sig").read_text().strip()
-notes = (workspace / "new/docs/releases/v0.3.10.md").read_text(encoding="utf8")
+notes = (workspace / "new/docs/releases/v0.3.11.md").read_text(encoding="utf8")
 notes = notes.partition("## What's new")[0].partition("## 更新内容")[2].strip()
 manifest = {"version": "0.3.11", "notes": notes,
             "platforms": {target: {"url": f"{url}/{asset.name}", "signature": signature}}}
