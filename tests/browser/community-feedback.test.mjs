@@ -131,12 +131,14 @@ test("community feedback in the full desktop UI", async (t) => {
     const openMenu = "[role=menu][data-state=open]";
     const moveTrigger = openMenu + " [role=menuitem][aria-haspopup=menu]";
     const verifyReaderMenu = async (theme) => {
-      await openReaderMenu();
+      await read("document.querySelector('[data-tour=reader] [aria-label=更多操作]').dispatchEvent(new PointerEvent('pointerdown',{pointerType:'mouse',button:0,bubbles:true,cancelable:true})); void 0");
       await until("!!document.querySelector('" + moveTrigger + "')");
       await read("(()=>{const item=document.querySelector('" + moveTrigger + "');"
         + "item.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'mouse',bubbles:true,button:0}));"
         + "item.click();})()");
-      await until("document.querySelectorAll('" + openMenu + "').length === 2 && !!document.querySelector('" + moveTrigger + "[data-highlighted][data-state=open]')");
+      await until("document.querySelectorAll('" + openMenu + "').length === 2");
+      await read("document.querySelector('" + moveTrigger + "').focus({preventScroll:true}); void 0");
+      await until("!!document.querySelector('" + moveTrigger + "[data-highlighted][data-state=open]')");
       await screenshot("reader-move-menu-" + theme);
       const appearance = await read("(()=>{"
         + "const reference=document.createElement('span');"
