@@ -135,7 +135,7 @@ config_file.write_text(json.dumps(config))
 bundle = run_dir / "target/debug/bundle"
 installed = run_dir / "installed/Waft.app"
 old_exe = run_dir / "old-setup.exe"
-for checkout, version in (("old", "0.3.12"), ("new", "0.3.13")):
+for checkout, version in (("old", "0.3.13"), ("new", "0.3.14")):
     source = workspace / checkout
     assert json.loads((source / "package.json").read_text(encoding="utf8"))["version"] == version
     if checkout == "new":
@@ -149,12 +149,12 @@ for checkout, version in (("old", "0.3.12"), ("new", "0.3.13")):
         else:
             shutil.copy2(bundle / f"nsis/Waft_{version}_x64-setup.exe", old_exe)
 
-asset = bundle / ("macos/Waft.app.tar.gz" if mac else "nsis/Waft_0.3.13_x64-setup.exe")
+asset = bundle / ("macos/Waft.app.tar.gz" if mac else "nsis/Waft_0.3.14_x64-setup.exe")
 shutil.copy2(asset, public / asset.name)
 signature = Path(str(asset) + ".sig").read_text().strip()
-notes = (workspace / "new/docs/releases/v0.3.13.md").read_text(encoding="utf8")
+notes = (workspace / "new/docs/releases/v0.3.14.md").read_text(encoding="utf8")
 notes = notes.partition("## What's new")[0].partition("## 更新内容")[2].strip()
-manifest = {"version": "0.3.13", "notes": notes,
+manifest = {"version": "0.3.14", "notes": notes,
             "platforms": {target: {"url": f"{url}/{asset.name}", "signature": signature}}}
 (public / "latest.json").write_text(json.dumps(manifest), encoding="utf8")
 
@@ -273,7 +273,7 @@ def test_installed_gmail(executable, db):
 
 try:
     if mac:
-        assert app_version() == "0.3.12"
+        assert app_version() == "0.3.13"
         db = Path.home() / "Library/Application Support/app.waftmail.desktop/waftmail.sqlite"
         assert not db.exists()
         run("xcrun", "swiftc", scripts / "qa-mac-restart.swift", "-o", run_dir / "press")
@@ -298,7 +298,7 @@ try:
                     version = app_version()
                 except FileNotFoundError:
                     version = None
-                if version == "0.3.13" and old.poll() is not None and pid.returncode == 0:
+                if version == "0.3.14" and old.poll() is not None and pid.returncode == 0:
                     new_pid = int(pid.stdout)
                     assert new_pid != old.pid
                     time.sleep(3)
@@ -318,8 +318,8 @@ try:
     else:
         environment["WAFT_STAGE_OLD_INSTALLER"] = str(old_exe)
         run("pwsh", "-NoProfile", "-File", scripts / "qa-upgrade.ps1")
-    print(f"{target}: installed 0.3.12 verified its test-signed update over local HTTPS, "
-          "installed 0.3.13, and retained the isolated mailbox.", flush=True)
+    print(f"{target}: installed 0.3.13 verified its test-signed update over local HTTPS, "
+          "installed 0.3.14, and retained the isolated mailbox.", flush=True)
     if mac:
         executable = installed / "Contents/MacOS/Waft"
     else:

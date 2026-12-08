@@ -1,8 +1,8 @@
-name: Installed community fixes and upgrade
+name: Installed reader menu and signed update
 
 on:
   push:
-    branches: [peng/qa-community-v0313]
+    branches: [peng/qa-issue-66-v0314]
     paths:
       - .github/workflows/qa-gmail-smtp-fallback.yml
       - .github/scripts/stage-update.py
@@ -13,12 +13,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: waft-community-v0313-qa
+  group: waft-issue-66-v0314-qa
   cancel-in-progress: true
 
 jobs:
   installed:
-    name: Replies, SMTP, model settings and app update on ${{ matrix.os }}
+    name: Reader menu and signed app update on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     strategy:
@@ -36,12 +36,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: v0.3.12
+          ref: v0.3.13
           path: old
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 09c09ed8ce97a529805149032f3c792a0e741c18
+          ref: b076e0c941b37c9a1e968ad6b60f1734f2d3674b
           path: new
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -53,5 +53,5 @@ jobs:
           package_json_file: new/package.json
       - name: Verify the website's initial download destinations
         run: node --test new/tests/unit/websiteDownloads.test.mjs
-      - name: Verify update, replies, Gmail settings, local models and delivery from the installed app
+      - name: Verify the upgrade and the reading menu in the installed app
         run: python qa/.github/scripts/stage-update.py

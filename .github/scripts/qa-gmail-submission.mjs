@@ -263,6 +263,63 @@ async function verifyInlineImages(cached) {
     : "The installed reader rendered standard, octet-stream, and application/png inline PNGs synced over IMAP." });
 }
 
+async function verifyReaderMenus() {
+  const more = await waitFor(() => document.querySelector(
+    '[data-tour="reader"] button:is([aria-label="More actions"],[aria-label="更多操作"])'), "Reader more actions");
+  const menus = () => [...document.querySelectorAll('[role="menu"][data-state="open"]')];
+  const move = () => menus()[0]?.querySelector('[role="menuitem"][aria-haspopup="menu"]');
+  const key = (target, value) => target.dispatchEvent(new KeyboardEvent("keydown", {
+    key: value, bubbles: true, cancelable: true,
+  }));
+  const openFromKeyboard = () => key(more, "Enter");
+  const pointerDown = (target) => target.dispatchEvent(new PointerEvent("pointerdown", {
+    pointerType: "mouse", button: 0, bubbles: true, cancelable: true,
+  }));
+  const close = async () => {
+    key(document.activeElement, "Escape");
+    await waitFor(() => menus().length === 0, "Escape did not close the reader menu");
+  };
+
+  const root = document.documentElement;
+  const wasDark = root.classList.contains("dark");
+  try {
+    for (const theme of ["light", "dark"]) {
+      root.classList.toggle("dark", theme === "dark");
+      pointerDown(more);
+      const item = await waitFor(move, "Move item in the reader menu");
+      pointerDown(item);
+      item.click();
+      await waitFor(() => menus().length === 2 && item.hasAttribute("data-highlighted") &&
+        item.getAttribute("aria-expanded") === "true", "Move submenu was not open and highlighted in " + theme);
+      const reference = document.createElement("span");
+      reference.style.cssText = "display:none;background:var(--waftmail-surface-elevated);color:var(--waftmail-ink)";
+      document.body.append(reference);
+      const surface = getComputedStyle(reference).backgroundColor;
+      const ink = getComputedStyle(reference).color;
+      reference.remove();
+      const surfaces = menus().map((menu) => getComputedStyle(menu).backgroundColor);
+      assert(surfaces.every((value) => value === surface), theme + " reader menu surfaces: " + surfaces);
+      assert(getComputedStyle(item).color === ink, theme + " open Move text uses the wrong color");
+      await qa("log", { line: "Installed reader menus " + theme + ": parent and submenu have solid " +
+        surface + "; the highlighted open Move item uses " + ink + "." });
+      await close();
+    }
+    openFromKeyboard();
+    const item = await waitFor(move, "Move item opened from the keyboard");
+    item.focus();
+    key(item, "ArrowRight");
+    await waitFor(() => menus().length === 2 && menus()[1].contains(document.activeElement),
+      "ArrowRight did not move keyboard focus into the submenu");
+    key(document.activeElement, "ArrowLeft");
+    await waitFor(() => menus().length === 1 && document.activeElement === item,
+      "ArrowLeft did not return keyboard focus to Move");
+    await close();
+    await qa("log", { line: "Installed reader keyboard opens the submenu, returns focus with ArrowLeft and dismisses with Escape." });
+  } finally {
+    root.classList.toggle("dark", wasDark);
+  }
+}
+
 async function main() {
   let phase;
   try {
@@ -271,7 +328,7 @@ async function main() {
       return current !== "wait" && current;
     }, "Fixture controller did not start the installed test", 120_000);
     await waitFor(() => typeof window.__TAURI_INTERNALS__?.invoke === "function", "Native IPC is unavailable");
-    assert(await invoke("plugin:app|version") === "0.3.13", "Wrong running candidate version");
+    assert(await invoke("plugin:app|version") === "0.3.14", "Wrong running candidate version");
     if (phase === "add") {
       await add();
       const sender = await account(fallbackEmail);
@@ -279,6 +336,7 @@ async function main() {
         accountId: sender.id, displayName: sender.displayName, color: sender.color, signature,
       });
       await verifyInlineImages(false);
+      await verifyReaderMenus();
       await verifyReplySignatures(sender);
       await verifyModelSettings();
     } else if (phase === "restart") {

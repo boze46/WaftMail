@@ -30,7 +30,7 @@ public static class WaftInstallerChoice {
     $live = @()
     do {
         Start-Sleep -Seconds 1
-        $choices = @(Get-Process -Name 'Waft-0.3.13-installer' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Installer language*' -and $_.MainWindowHandle -ne 0 })
+        $choices = @(Get-Process -Name 'Waft-0.3.14-installer' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*Installer language*' -and $_.MainWindowHandle -ne 0 })
         foreach ($choice in $choices) {
             if ($languageAccepted -ge 3) { throw 'The same native language dialog is still open' }
             $language = $choice.MainWindowHandle
@@ -53,7 +53,7 @@ public static class WaftInstallerChoice {
             node "$PSScriptRoot/qa-upgrade.mjs" $port status
             throw 'The previous client remained open after the upgrade action'
         }
-        if (!($info.ProductVersion.StartsWith('0.3.13') -or $info.FileVersion.StartsWith('0.3.13'))) {
+        if (!($info.ProductVersion.StartsWith('0.3.14') -or $info.FileVersion.StartsWith('0.3.14'))) {
             throw 'The previous process exited but the installer did not replace the executable'
         }
         Write-Host 'NO_AUTOMATIC_RELAUNCH on this Windows runner. Starting the updated executable to check data retention.'
