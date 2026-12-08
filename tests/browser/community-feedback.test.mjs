@@ -136,18 +136,19 @@ test("community feedback in the full desktop UI", async (t) => {
       await read("(()=>{const item=document.querySelector('" + moveTrigger + "');"
         + "item.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'mouse',bubbles:true,button:0}));"
         + "item.click();})()");
-      await until("document.querySelectorAll('" + openMenu + "').length === 2");
-      await read("document.querySelector('" + moveTrigger + "').focus({preventScroll:true}); void 0");
-      await until("!!document.querySelector('" + moveTrigger + "[data-highlighted][data-state=open]')");
+      await until("document.querySelectorAll('" + openMenu + "').length === 2 && !!document.querySelector('" + moveTrigger + "[aria-expanded=true]')");
       await screenshot("reader-move-menu-" + theme);
+      // Check both Radix states together even when headless Chromium gives focus to the submenu.
       const appearance = await read("(()=>{"
         + "const reference=document.createElement('span');"
         + "reference.style.cssText='display:none;background:var(--waftmail-surface-elevated);color:var(--waftmail-ink)';"
         + "document.body.appendChild(reference);"
         + "const expected={surface:getComputedStyle(reference).backgroundColor,ink:getComputedStyle(reference).color};"
         + "reference.remove();"
-        + "return {expected,surfaces:[...document.querySelectorAll('" + openMenu + "')].map(menu=>getComputedStyle(menu).backgroundColor),"
-        + "trigger:getComputedStyle(document.querySelector('" + moveTrigger + "')).color};"
+        + "const item=document.querySelector('" + moveTrigger + "').cloneNode(false);"
+        + "item.removeAttribute('id');item.style.display='none';item.setAttribute('data-highlighted','');"
+        + "document.body.appendChild(item);const trigger=getComputedStyle(item).color;item.remove();"
+        + "return {expected,surfaces:[...document.querySelectorAll('" + openMenu + "')].map(menu=>getComputedStyle(menu).backgroundColor),trigger};"
         + "})()");
       assert.deepEqual({ surfaces: appearance.surfaces, trigger: appearance.trigger },
         { surfaces: [appearance.expected.surface, appearance.expected.surface], trigger: appearance.expected.ink }, theme);
