@@ -284,7 +284,7 @@ async fn connect(
     if config.security == Pop3Security::Tls {
         session.greet().await?;
     }
-    session.login(email, password).await?;
+    session.login(super::login_name(email), password).await?;
     Ok(session)
 }
 

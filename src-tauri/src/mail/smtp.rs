@@ -139,7 +139,7 @@ async fn authenticate_smtp(
     email: &str,
     password: &str,
 ) -> Result<AsyncSmtpConnection, String> {
-    let credentials = Credentials::new(email.to_owned(), password.to_owned());
+    let credentials = Credentials::new(super::login_name(email).to_owned(), password.to_owned());
     let response = connection
         .auth(DEFAULT_MECHANISMS, &credentials)
         .await
@@ -286,7 +286,7 @@ pub async fn send_via_smtp(
         identify_message(&mut message, rfc_id, date);
     }
 
-    let creds = Credentials::new(from_email.to_string(), password_or_token.to_string());
+    let creds = Credentials::new(super::login_name(from_email).to_string(), password_or_token.to_string());
     let mailer_res = if cfg.smtp_tls == "starttls" || cfg.smtp_port == 587 {
         AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.smtp_host)
     } else {

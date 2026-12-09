@@ -16,6 +16,15 @@ pub(crate) mod watch;
 
 use crate::db::{Database, SyncWindow};
 
+/// 登录名。老内网服务器只认不带域名的账号（`zhaorundong@bwave` 要用 `zhaorundong` 登录），
+/// 域名不含点时取本地部分，其余情况原样返回。
+pub(crate) fn login_name(email: &str) -> &str {
+    match email.rsplit_once('@') {
+        Some((local, domain)) if !local.is_empty() && !domain.contains('.') => local,
+        _ => email,
+    }
+}
+
 /// How far back the last complete listing of a mailbox (Gmail) or folder (Outlook) reached.
 /// Mail listed since then arrives through the provider's change feed, which only follows
 /// what the listing covered; a longer download range than this needs a new listing.
