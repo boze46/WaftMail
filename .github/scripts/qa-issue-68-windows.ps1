@@ -1,6 +1,8 @@
 using namespace System.Security.Cryptography
 using namespace System.Security.Cryptography.X509Certificates
 
+param([string] $CandidateInstaller, [string] $CandidateSha256)
+
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) {
     throw 'This script only runs in a disposable hosted GitHub Windows VM.'
@@ -17,16 +19,23 @@ $database = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'app.waf
 if (Test-Path -LiteralPath $database) { throw 'Expected a new Waft profile.' }
 New-Item -ItemType Directory -Path $evidence | Out-Null
 
-$release = 'https://github.com/peng2132/WaftMail/releases/download/v0.3.14'
-$sumsFile = Join-Path $data 'SHA256SUMS.txt'
-curl.exe -fsSL --retry 3 "$release/SHA256SUMS.txt" -o $sumsFile
-if ($LASTEXITCODE) { throw 'Could not download published checksums.' }
-curl.exe -fsSL --retry 3 "$release/$installerName" -o $installer
-if ($LASTEXITCODE) { throw 'Could not download the public installer.' }
-$checksum = (Get-Content $sumsFile | Where-Object { $_.EndsWith($installerName) }) -split '\s+'
-$hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-if ($checksum[0] -ne $hash) { throw 'The public installer failed its published SHA-256 check.' }
-Write-Host "Verified public installer SHA-256 $hash"
+if ($CandidateInstaller) {
+    $installer = (Resolve-Path -LiteralPath $CandidateInstaller).Path
+    $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+    if ($CandidateSha256 -ne $hash) { throw 'The candidate installer failed its SHA-256 check.' }
+    Write-Host "Verified candidate installer SHA-256 $hash"
+} else {
+    $release = 'https://github.com/peng2132/WaftMail/releases/download/v0.3.14'
+    $sumsFile = Join-Path $data 'SHA256SUMS.txt'
+    curl.exe -fsSL --retry 3 "$release/SHA256SUMS.txt" -o $sumsFile
+    if ($LASTEXITCODE) { throw 'Could not download published checksums.' }
+    curl.exe -fsSL --retry 3 "$release/$installerName" -o $installer
+    if ($LASTEXITCODE) { throw 'Could not download the public installer.' }
+    $checksum = (Get-Content $sumsFile | Where-Object { $_.EndsWith($installerName) }) -split '\s+'
+    $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+    if ($checksum[0] -ne $hash) { throw 'The public installer failed its published SHA-256 check.' }
+    Write-Host "Verified public installer SHA-256 $hash"
+}
 $setup = Start-Process -FilePath $installer -ArgumentList "/S /D=$install" -Wait -PassThru
 if ($setup.ExitCode -ne 0 -or !(Test-Path -LiteralPath $binary)) { throw 'The public installer did not install Waft.' }
 

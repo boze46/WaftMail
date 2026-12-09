@@ -1,4 +1,4 @@
-name: Verify the SMTP account setup regression against Waft 0.3.14
+name: Verify the SMTP account setup fix on Windows
 
 on:
   push:
@@ -6,40 +6,87 @@ on:
     paths:
       - .github/workflows/qa-issue-68-smtp.yml
       - .github/scripts/qa-issue-68-*
+      - src-tauri/src/mail/**
 
 permissions:
   contents: read
 
 jobs:
-  reproduce:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    outputs:
+      installer-sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Build the candidate Windows installer
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm tauri build --debug --target x86_64-pc-windows-msvc --bundles nsis --ci --no-sign -- --locked
+      - name: Hash the candidate installer
+        id: hash
+        run: |
+          $installer = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
+          if (@($installer).Count -ne 1) { throw 'Expected one candidate installer.' }
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "Candidate $env:GITHUB_SHA SHA-256 $hash"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue-68-candidate-x64
+          path: src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 2
+      - name: Run Windows Rust tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: Verify SMTP setup with trusted and rejected TLS certificates
+        shell: pwsh
+        run: ./.github/scripts/test-windows-mail-tls.ps1
+
+  installed:
+    needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
+        os: [windows-2025, windows-11-arm]
     env:
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          python-version: '3.12'
-          architecture: x64
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-          architecture: x64
-          package-manager-cache: false
-      - name: Compare TLS, AUTH, NOOP and actual delivery in the installed app
+          name: issue-68-candidate-x64
+          path: ${{ runner.temp }}/waft-issue-68-candidate
+      - name: Add and send from the installed candidate with a NOOP-rejecting server
         shell: pwsh
-        run: ./.github/scripts/qa-issue-68-windows.ps1
+        env:
+          CANDIDATE_SHA256: ${{ needs.build.outputs.installer-sha256 }}
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber,OSArchitecture | Format-List
+          python --version
+          node --version
+          $installer = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'waft-issue-68-candidate/*-setup.exe')
+          if (@($installer).Count -ne 1) { throw 'Expected one candidate installer.' }
+          ./.github/scripts/qa-issue-68-windows.ps1 -CandidateInstaller $installer.FullName -CandidateSha256 $env:CANDIDATE_SHA256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: issue-68-${{ matrix.os }}
+          name: issue-68-fixed-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/waft-issue-68/evidence/*.png
             ${{ runner.temp }}/waft-issue-68/evidence/*.txt
