@@ -21,10 +21,19 @@ pub(crate) fn connector() -> Result<TlsConnector, String> {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(windows::MailVerifier(verifier)))
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let config = {
+        let verifier = rustls_platform_verifier::Verifier::new(provider)
+            .map_err(|e| format!("初始化 Linux 邮件证书校验失败: {e}"))?;
+        config
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
     let config = {
         let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        root_store
+            .extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         config.with_root_certificates(root_store)
     };
 
