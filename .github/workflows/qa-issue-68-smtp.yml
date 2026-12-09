@@ -1,4 +1,4 @@
-name: Verify the SMTP account setup fix on Windows
+name: Recheck the same Waft SMTP candidate on Windows
 
 on:
   push:
@@ -10,52 +10,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  build:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    outputs:
-      installer-sha256: ${{ steps.hash.outputs.sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - name: Build the candidate Windows installer
-        run: |
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          pnpm tauri build --debug --target x86_64-pc-windows-msvc --bundles nsis --ci --no-sign -- --locked
-      - name: Hash the candidate installer
-        id: hash
-        run: |
-          $installer = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
-          if (@($installer).Count -ne 1) { throw 'Expected one candidate installer.' }
-          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
-          "sha256=$hash" >> $env:GITHUB_OUTPUT
-          Write-Host "Candidate $env:GITHUB_SHA SHA-256 $hash"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: issue-68-candidate-x64
-          path: src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-          retention-days: 2
-      - name: Run Windows Rust tests
-        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
-      - name: Verify SMTP setup with trusted and rejected TLS certificates
-        shell: pwsh
-        run: ./.github/scripts/test-windows-mail-tls.ps1
-
   installed:
-    needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -71,11 +29,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: issue-68-candidate-x64
+          run-id: 48211255078
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/waft-issue-68-candidate
       - name: Add and send from the installed candidate with a NOOP-rejecting server
         shell: pwsh
         env:
-          CANDIDATE_SHA256: ${{ needs.build.outputs.installer-sha256 }}
+          CANDIDATE_SHA256: 7999A547CA117D1AAC3D02959A4F66399C04B73A8E6C76CFC7F64036ED33CEAD
         run: |
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber,OSArchitecture | Format-List
           python --version

@@ -70,16 +70,24 @@ try {
 
   await waitFor(() => app(() => !!window.__TAURI_INTERNALS__?.invoke), "Wait for native IPC");
   assert.equal(await invoke("plugin:app|version"), "0.3.14");
-  await app(() => {
+  const oldPage = await app(() => {
     localStorage.setItem("waftmail.firstRun.intro", "1");
     localStorage.setItem("waftmail.firstRun.tour", "1");
-    return true;
+    return performance.timeOrigin;
   });
   await invoke("save_settings", {
     settings: { ...await invoke("get_settings"), language: "zh-CN", theme: "light", newMailNotifications: false },
   });
   await cdp("Page.reload");
-  await waitFor(() => app(() => !!document.querySelector('[data-tour="add-account"]')), "Wait for account settings");
+  await waitFor(async () => {
+    try {
+      return await app((oldPage) => performance.timeOrigin !== oldPage &&
+        document.querySelector('[data-tour="add-account"]')?.innerText.trim() === "添加邮箱", oldPage);
+    } catch (error) {
+      if (/context|navigat/i.test(error.message)) return false;
+      throw error;
+    }
+  }, "Wait for the reloaded Chinese account settings");
 
   const click = (pattern) => waitFor(() => app((pattern) => {
     const buttons = document.querySelectorAll('[role="dialog"] button:not(:disabled)');
@@ -95,7 +103,17 @@ try {
 
   async function openCustom(email) {
     await app(() => document.querySelector('[data-tour="add-account"]').click());
-    await click("自定义邮箱");
+    try {
+      await click("自定义邮箱");
+    } catch (error) {
+      console.log("Account chooser:", await app(() => ({
+        language: document.documentElement.lang,
+        dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map((dialog) => dialog.ariaLabel),
+        buttons: Array.from(document.querySelectorAll('[role="dialog"] button')).map((button) => button.innerText.trim()),
+      })));
+      await screenshot("account-chooser-error");
+      throw error;
+    }
     await waitFor(() => app(() => !!document.querySelector("#waft-incoming-host")), "Open custom server fields");
     const settings = await app((email) => {
       const put = (input, value) => {
