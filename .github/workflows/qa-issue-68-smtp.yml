@@ -1,0 +1,52 @@
+name: Reproduce issue 68 with the public Waft 0.3.14 installer
+
+on:
+  push:
+    branches: [peng/qa-issue-68-smtp-465]
+    paths:
+      - .github/workflows/qa-issue-68-smtp.yml
+      - .github/scripts/qa-issue-68-*
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Observe the public 亿邮 endpoints without logging in
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List
+          python .github/scripts/qa-issue-68-fixture.py public
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          architecture: x64
+          package-manager-cache: false
+      - name: Compare TLS, AUTH, NOOP and actual delivery in the installed app
+        shell: pwsh
+        run: ./.github/scripts/qa-issue-68-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: issue-68-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/waft-issue-68/evidence/*.png
+            ${{ runner.temp }}/waft-issue-68/evidence/*.txt
+          if-no-files-found: ignore
+          retention-days: 2
