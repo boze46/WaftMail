@@ -352,7 +352,7 @@ pub(crate) async fn deliver_smtp(
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpSocket;
+    use tokio::net::{TcpListener, TcpSocket};
 
     #[tokio::test]
     async fn smtp_auth_requires_explicit_success() {
@@ -361,8 +361,10 @@ mod tests {
             ("250 2.0.0 command accepted\r\n", false),
             ("535 5.7.8 authentication rejected\r\n", false),
         ] {
-            let (client, server) = tokio::io::duplex(256);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
             let check = async {
+                let client = TcpStream::connect(address).await.unwrap();
                 let hello = ClientId::Domain("[127.0.0.1]".into());
                 let connection = AsyncSmtpConnection::connect_with_transport(Box::new(client), &hello)
                     .await
@@ -370,6 +372,7 @@ mod tests {
                 authenticate_smtp(connection, "fixture@example.test", "fixture").await
             };
             let serve = async {
+                let (server, _) = listener.accept().await.unwrap();
                 let mut peer = BufReader::new(server);
                 peer.get_mut().write_all(b"220 localhost ESMTP\r\n").await.unwrap();
                 let mut line = String::new();
