@@ -48,6 +48,7 @@ import type {
   ComposeRequest,
 } from "@/types/mail";
 import { cn } from "@/lib/cn";
+import { useUiZoom } from "@/hooks/useUiZoom";
 
 const AI_POLISH_ACTIONS = [
   { id: "polish", label: "润色优化" },
@@ -134,6 +135,7 @@ export function ComposeWindowRoot() {
 
 function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   const { accounts, aiConfig, settings } = useWaftmailSelect("accounts", "aiConfig", "settings");
+  useUiZoom(settings.uiZoom);
 
   const [accountId, setAccountId] = useState(compose.accountId);
   const [fromPickerOpen, setFromPickerOpen] = useState(false);

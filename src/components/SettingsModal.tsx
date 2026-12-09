@@ -1052,6 +1052,22 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     { id: "about", label: uiText("关于"), icon: Info },
   ];
 
+  const uiZoomValue = String(settings.uiZoom);
+  const uiZoomOptions = [
+    { value: "0.8", label: uiText("紧凑 (80%)") },
+    { value: "0.9", label: uiText("较小 (90%)") },
+    { value: "1", label: uiText("默认") },
+    { value: "1.1", label: uiText("舒适 (110%)") },
+    { value: "1.25", label: uiText("大号 (125%)") },
+    { value: "1.5", label: uiText("特大 (150%)") },
+  ];
+  if (!uiZoomOptions.some((option) => option.value === uiZoomValue)) {
+    uiZoomOptions.push({
+      value: uiZoomValue,
+      label: `${Math.round(settings.uiZoom * 100)}%`,
+    });
+  }
+
   const zoomValue = String(settings.textZoom);
   const zoomOptions = [
     { value: "0.9", label: uiText("较小 (90%)") },
@@ -1300,6 +1316,13 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                         </SettingsCard>
 
                         <SettingsCard>
+                          <SettingsSelectRow
+                            title={uiText("界面缩放")}
+                            description={uiText("侧栏、列表和设置面板一起等比缩放；邮件正文字号在下面单独调。")}
+                            value={uiZoomValue}
+                            onChange={(v) => void updateSettings({ uiZoom: Number(v) })}
+                            options={uiZoomOptions}
+                          />
                           <SettingsSelectRow
                             title={uiText("文字大小")}
                             value={zoomValue}

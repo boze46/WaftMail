@@ -515,6 +515,9 @@ pub struct AppSettings {
     pub archive_after_reply: bool,
     pub confirm_before_trash: bool,
     pub text_zoom: f64,
+    /// 界面整体缩放（webview zoom），1.0 为 100%。邮件正文字号另由 `text_zoom` 控制。
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f64,
     /// The user's AI reply choices. `None` until they change anything, so the built-in
     /// choices keep following the interface language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -565,6 +568,10 @@ fn default_todo_scan_hours() -> u32 {
     48
 }
 
+fn default_ui_zoom() -> f64 {
+    1.0
+}
+
 /// One AI reply choice: a quick reply (what to say) or a tone (how to say it).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -610,6 +617,7 @@ impl Default for AppSettings {
             archive_after_reply: false,
             confirm_before_trash: false,
             text_zoom: 1.0,
+            ui_zoom: default_ui_zoom(),
             ai_reply: None,
             sync_window_days: None,
             close_to_tray: default_close_to_tray(),

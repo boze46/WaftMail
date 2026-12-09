@@ -312,6 +312,8 @@ export interface AppSettings {
   archiveAfterReply: boolean;
   confirmBeforeTrash: boolean;
   textZoom: number;
+  /** 界面整体缩放（webview zoom），1.0 为 100%。 */
+  uiZoom: number;
   /** Only mail from this many most recent days is downloaded; `null` downloads all mail. */
   syncWindowDays: number | null;
   /** Closing the main window keeps Waft running in the tray (the Dock on macOS) instead of quitting. */

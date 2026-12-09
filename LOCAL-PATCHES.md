@@ -20,6 +20,9 @@
 2. **`local: 域名不是 DNS 名时登录名取本地部分`**
    内网 CMailServer 只认裸账号：`USER zhaorundong` 能过，`USER zhaorundong@bwave` 回 `-ERR the password incorrect`。补丁在 `src-tauri/src/mail/mod.rs` 加 `login_name()`，域名不含点时取 `@` 前面的部分，POP3 / IMAP / SMTP 认证统一走它，发信信封地址不变。
 
+3. **`local: 新增界面缩放设置`**
+   原本只有邮件正文的 `textZoom`（设置 → 阅读 → 文字大小，Ctrl +/-）。补丁加 `uiZoom`（设置 → 阅读 → 界面缩放，80%–150%），用 Tauri webview 自身的 zoom 缩放整窗，而不是改 CSS 根字号——界面里的字号大量是固定 px，改根字号只影响少数元素，还会和列表拖拽测量打架。主窗口与写邮件窗口都应用；`capabilities/default.json` 增加 `core:webview:allow-set-webview-zoom`。
+
 ## 自动化
 
 - `Sync upstream`：每天 05:00（北京时间）把 `main` 快进到上游，再把 `patched` rebase 上去并 force-push；冲突时作业失败并自动开 issue。

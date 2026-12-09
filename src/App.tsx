@@ -29,6 +29,7 @@ import {
   type SettingsTab,
 } from "@/store/useWaftmailStore";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { useUiZoom } from "@/hooks/useUiZoom";
 import { useDesktopUpdater } from "@/hooks/useDesktopUpdater";
 import { api } from "@/lib/tauri";
 import { closeComposeWindows, onComposeFinished, onSettingsRequested } from "@/lib/composeWindow";
@@ -47,6 +48,8 @@ export function App() {
   const todoSelection = useWaftmailStore((s) => s.todoSelection);
   const accountId = useWaftmailStore((s) => s.activeAccountId);
   const isTodoView = viewMode === "todos";
+  // 整窗缩放跟设置项走；邮件正文另有 textZoom。
+  useUiZoom(useWaftmailStore((s) => s.settings.uiZoom));
 
   const [draggingDivider, setDraggingDivider] = useState(false);
   const [animatingReset, setAnimatingReset] = useState(false);

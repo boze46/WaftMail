@@ -202,6 +202,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   archiveAfterReply: false,
   confirmBeforeTrash: false,
   textZoom: 1.0,
+  uiZoom: 1.0,
   syncWindowDays: null,
   autoExtractTodos: false,
   todoScanHours: 48,
