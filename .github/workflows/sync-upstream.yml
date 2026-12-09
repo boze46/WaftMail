@@ -1,0 +1,55 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "0 21 * * *" # UTC 21:00 = 北京时间 05:00
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Mirror upstream main, then rebase the local patches onto it
+        run: |
+          set -euo pipefail
+          git config user.name "boze46"
+          git config user.email "boze462@gmail.com"
+          git remote add upstream https://github.com/peng2132/WaftMail.git
+          git fetch upstream main
+          git checkout -B main upstream/main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            git push origin main
+          fi
+          git checkout -B patched origin/patched
+          if ! git rebase main; then
+            git rebase --abort || true
+            echo "::error::本地补丁与上游冲突，需要手工 rebase。"
+            exit 1
+          fi
+          git push --force-with-lease origin patched
+
+      - name: Open an issue when a rebase conflicts
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="上游同步冲突：需要手工 rebase patched"
+          if gh issue list --state open --search "in:title $title" --json number --jq '.[0].number' | grep -q .; then
+            echo "已有未关闭的冲突 issue，跳过。"
+            exit 0
+          fi
+          gh issue create --title "$title" --body "定时同步上游 main 时本地补丁 rebase 冲突，见 Actions 运行日志。处理方式：本地 \`git fetch upstream && git checkout patched && git rebase upstream/main\`，解冲突后 force-push。"
