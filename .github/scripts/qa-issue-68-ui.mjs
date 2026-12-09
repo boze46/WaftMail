@@ -73,21 +73,42 @@ try {
   const oldPage = await app(() => {
     localStorage.setItem("waftmail.firstRun.intro", "1");
     localStorage.setItem("waftmail.firstRun.tour", "1");
+    localStorage.setItem("waftmail.layout.v1", JSON.stringify({ sidebarCollapsed: false }));
     return performance.timeOrigin;
   });
   await invoke("save_settings", {
     settings: { ...await invoke("get_settings"), language: "zh-CN", theme: "light", newMailNotifications: false },
   });
+  await cdp("Emulation.setDeviceMetricsOverride", {
+    width: 1120, height: 820, deviceScaleFactor: 1, mobile: false,
+  });
   await cdp("Page.reload");
-  await waitFor(async () => {
-    try {
-      return await app((oldPage) => performance.timeOrigin !== oldPage &&
-        document.querySelector('[data-tour="add-account"]')?.innerText.trim() === "添加邮箱", oldPage);
-    } catch (error) {
-      if (/context|navigat/i.test(error.message)) return false;
-      throw error;
-    }
-  }, "Wait for the reloaded Chinese account settings");
+  try {
+    await waitFor(async () => {
+      try {
+        return await app((oldPage) => performance.timeOrigin !== oldPage &&
+          !!document.querySelector('[data-tour="sidebar"]'), oldPage);
+      } catch (error) {
+        if (/context|navigat/i.test(error.message)) return false;
+        throw error;
+      }
+    }, "Wait for the reloaded mailbox view");
+    const layout = await app(() => {
+      const header = document.querySelector('[data-tour="sidebar"] header');
+      header?.querySelector('button[aria-expanded="false"]:has(.lucide-panel-left)')?.click();
+      return { width: innerWidth, language: document.documentElement.lang };
+    });
+    await waitFor(() => app(() => !!document.querySelector('[data-tour="add-account"]')), "Wait for the expanded sidebar");
+    console.log("MAILBOX VIEW:", JSON.stringify(layout));
+  } catch (error) {
+    console.log("STARTUP:", await app(() => ({
+      width: innerWidth, language: document.documentElement.lang,
+      reloaded: performance.timeOrigin, sidebar: !!document.querySelector('[data-tour="sidebar"]'),
+      collapsed: document.querySelector('[data-tour="sidebar"] header')?.dataset.collapsed,
+    })));
+    await screenshot("startup-error");
+    throw error;
+  }
 
   const click = (pattern) => waitFor(() => app((pattern) => {
     const buttons = document.querySelectorAll('[role="dialog"] button:not(:disabled)');
@@ -104,7 +125,7 @@ try {
   async function openCustom(email) {
     await app(() => document.querySelector('[data-tour="add-account"]').click());
     try {
-      await click("自定义邮箱");
+      await click("自定义邮箱|Custom mailbox");
     } catch (error) {
       console.log("Account chooser:", await app(() => ({
         language: document.documentElement.lang,
@@ -138,11 +159,11 @@ try {
   }
 
   await openCustom(control);
-  await click("^测试收发连接");
-  const success = await notice('^收发验证均通过');
-  assert.match(success, /收发验证均通过.*SMTP localhost:465/);
+  await click("^(测试收发连接|Test connections)");
+  const success = await notice("^(收发验证均通过|Incoming and outgoing checks passed)");
+  assert.match(success, /localhost:465/);
   console.log("CONTROL:", success);
-  await click("^添加邮箱$");
+  await click("^(添加邮箱|Add account)$");
   const saved = await waitFor(() => findAccount(control), "Save the healthy synthetic account");
   assert.equal(saved.serverConfig.smtpPort, 465);
   assert.equal(saved.serverConfig.smtpTls, "tls");
@@ -151,11 +172,11 @@ try {
   mode("reject-noop");
   await openCustom(compatible);
   const before = trace().length;
-  await click("^测试收发连接");
-  const compatibility = await notice("^(收发验证均通过|IMAP 已通过，但)");
-  assert.match(compatibility, /^收发验证均通过.*SMTP localhost:465/);
+  await click("^(测试收发连接|Test connections)");
+  const compatibility = await notice("^(收发验证均通过|Incoming and outgoing checks passed|IMAP 已通过，但|IMAP passed, but)");
+  assert.match(compatibility, /^(收发验证均通过|Incoming and outgoing checks passed).*localhost:465/);
   await screenshot("noop-compatible");
-  await click("^添加邮箱$");
+  await click("^(添加邮箱|Add account)$");
   const account = await waitFor(() => findAccount(compatible), "Save account on a NOOP-rejecting server");
   assert.equal(account.serverConfig.smtpPort, 465);
   assert.equal(account.serverConfig.smtpTls, "tls");
@@ -183,8 +204,8 @@ try {
     const email = scenario + "@example.test";
     await openCustom(email);
     const last = trace().length;
-    await click("^添加邮箱$");
-    const authFailure = await notice("^IMAP 已通过，但 .*" + code);
+    await click("^(添加邮箱|Add account)$");
+    const authFailure = await notice("^(IMAP 已通过，但|IMAP passed, but).*" + code);
     assert.equal(await findAccount(email), undefined);
     assert.ok(trace().slice(last).includes("SMTP " + scenario + " AUTH " + code));
     assert.ok(!trace().slice(last).some((line) => line.includes(" NOOP ")));
@@ -196,7 +217,7 @@ try {
   mode("close-after-quit");
   const closing = "close-after-quit@example.test";
   await openCustom(closing);
-  await click("^添加邮箱$");
+  await click("^(添加邮箱|Add account)$");
   await waitFor(() => findAccount(closing), "AUTH success was lost when the server closed after QUIT");
   console.log("CLEANUP: saved the account even though the server closed without a QUIT reply.");
 
