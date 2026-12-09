@@ -99,12 +99,12 @@ class Smtp(BaseRequestHandler):
             assert len(auth) == 3 and auth[:2] == [b"AUTH", b"PLAIN"], "Expected SMTP AUTH PLAIN"
             _, email, password = base64.b64decode(auth[2]).split(b"\0")
             assert email.endswith(b"@example.test") and password == b"fixture", "Expected local fixture credentials"
-            if mode == "reject-auth":
-                log(f"SMTP {mode} AUTH 535")
-                tls.sendall(b"535 5.7.8 synthetic authentication rejection\r\n")
-            else:
-                log(f"SMTP {mode} AUTH 235")
-                tls.sendall(b"235 2.7.0 authenticated\r\n")
+            auth_response = {
+                "reject-auth": b"535 5.7.8 synthetic authentication rejection",
+                "unconfirmed-auth": b"250 2.0.0 command accepted without authentication",
+            }.get(mode, b"235 2.7.0 authenticated")
+            log(f"SMTP {mode} AUTH {auth_response[:3].decode()}")
+            tls.sendall(auth_response + b"\r\n")
 
             for line in peer:
                 command = line.split()[0].upper()
@@ -113,7 +113,7 @@ class Smtp(BaseRequestHandler):
                     log(f"SMTP {mode} NOOP {status[:3].decode()}")
                     tls.sendall(status + b"\r\n")
                 elif command in (b"MAIL", b"RCPT"):
-                    assert mode != "reject-auth"
+                    assert auth_response.startswith(b"235 ")
                     assert b"@example.test>" in line, "Synthetic delivery must stay local"
                     log(f"SMTP {mode} {command.decode()} 250")
                     tls.sendall(b"250 OK\r\n")
@@ -127,6 +127,9 @@ class Smtp(BaseRequestHandler):
                     log(f"SMTP {mode} DATA 250")
                     tls.sendall(b"250 2.0.0 accepted by fixture\r\n")
                 elif command == b"QUIT":
+                    if mode == "close-after-quit":
+                        log(f"SMTP {mode} QUIT connection closed")
+                        return
                     log(f"SMTP {mode} QUIT 221")
                     tls.sendall(b"221 goodbye\r\n")
                     return

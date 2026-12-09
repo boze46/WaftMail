@@ -5,9 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const [port, directory] = process.argv.slice(2);
 const evidence = join(directory, "evidence");
-const failure = "IMAP 已通过，但 SMTP NOOP 测试未通过";
 const control = "control@example.test";
-const blocked = "blocked@example.test";
+const compatible = "compatible@example.test";
 
 async function waitFor(read, description, seconds = 25) {
   const deadline = Date.now() + seconds * 1000;
@@ -124,7 +123,6 @@ try {
   await click("^测试收发连接");
   const success = await notice('^收发验证均通过');
   assert.match(success, /收发验证均通过.*SMTP localhost:465/);
-  assert.ok(trace().some((line) => line === "SMTP normal NOOP 250"));
   console.log("CONTROL:", success);
   await click("^添加邮箱$");
   const saved = await waitFor(() => findAccount(control), "Save the healthy synthetic account");
@@ -132,36 +130,26 @@ try {
   assert.equal(saved.serverConfig.smtpTls, "tls");
   await waitFor(() => app(() => !document.querySelector('[role="dialog"]:has(#waft-account-email)')), "Close the saved mailbox dialog");
 
-  await openCustom(blocked);
   mode("reject-noop");
+  await openCustom(compatible);
   const before = trace().length;
   await click("^测试收发连接");
-  assert.equal(await notice('^' + failure + '$'), failure);
-  await screenshot("noop-rejected");
+  const compatibility = await notice("^(收发验证均通过|IMAP 已通过，但)");
+  assert.match(compatibility, /^收发验证均通过.*SMTP localhost:465/);
+  await screenshot("noop-compatible");
   await click("^添加邮箱$");
-  await waitFor(() => trace().slice(before).filter((line) => line === "SMTP reject-noop NOOP 502").length === 2, "Wait for the Add action to test SMTP again");
-  assert.equal(await notice('^' + failure + '$'), failure);
-  assert.equal(await findAccount(blocked), undefined);
-  const failedTrace = trace().slice(before);
-  assert.equal(failedTrace.filter((line) => line === "SMTP reject-noop AUTH 235").length, 2);
-  assert.equal(failedTrace.filter((line) => line === "SMTP reject-noop NOOP 502").length, 2);
-  console.log("REPRODUCED on both Test connections and Add mailbox:", failure);
-  console.log("The synthetic mailbox was not saved after SMTP AUTH 235 and NOOP 502.");
+  const account = await waitFor(() => findAccount(compatible), "Save account on a NOOP-rejecting server");
+  assert.equal(account.serverConfig.smtpPort, 465);
+  assert.equal(account.serverConfig.smtpTls, "tls");
+  await waitFor(() => app(() => !document.querySelector('[role="dialog"]:has(#waft-account-email)')), "Close the compatible mailbox dialog");
+  const verifiedTrace = trace().slice(before);
+  assert.equal(verifiedTrace.filter((line) => line === "SMTP reject-noop AUTH 235").length, 2);
+  assert.ok(!verifiedTrace.some((line) => line.includes(" NOOP ")));
+  console.log("COMPATIBILITY: test passed and the account was saved after AUTH 235 on the NOOP-rejecting server.");
 
-  mode("reject-auth");
-  const failedAuthStart = trace().length;
-  await click("^测试收发连接");
-  const authFailure = await notice('^IMAP 已通过，但 .*535');
-  assert.match(authFailure, /535/);
-  assert.notEqual(authFailure, failure);
-  assert.ok(trace().slice(failedAuthStart).includes("SMTP reject-auth AUTH 535"));
-  assert.ok(!trace().slice(failedAuthStart).some((line) => line.startsWith("SMTP reject-auth NOOP")));
-  console.log("AUTH CONTROL:", authFailure);
-
-  mode("reject-noop");
   const deliveryStart = trace().length;
   const result = await invoke("send_message", { req: {
-    accountId: saved.id, to: ["recipient@example.test"], cc: [], bcc: [],
+    accountId: account.id, to: ["recipient@example.test"], cc: [], bcc: [],
     subject: "Issue 68 synthetic delivery", textBody: "Fixture data", htmlBody: "", attachments: [],
   } });
   assert.equal(result.outcome, "sent", JSON.stringify(result));
@@ -170,8 +158,30 @@ try {
   assert.ok(sentTrace.includes("SMTP reject-noop MAIL 250"));
   assert.ok(sentTrace.includes("SMTP reject-noop RCPT 250"));
   assert.ok(sentTrace.includes("SMTP reject-noop DATA 250"));
-  assert.ok(!sentTrace.some((line) => line.includes(" NOOP ")));
-  console.log("DELIVERY CONTROL: Waft sent one synthetic message on the same NOOP-rejecting server from the existing account.");
+  console.log("DELIVERY: the newly added account sent one synthetic message.");
+
+  for (const [scenario, code] of [["reject-auth", 535], ["unconfirmed-auth", 250]]) {
+    mode(scenario);
+    const email = scenario + "@example.test";
+    await openCustom(email);
+    const last = trace().length;
+    await click("^添加邮箱$");
+    const authFailure = await notice("^IMAP 已通过，但 .*" + code);
+    assert.equal(await findAccount(email), undefined);
+    assert.ok(trace().slice(last).includes("SMTP " + scenario + " AUTH " + code));
+    assert.ok(!trace().slice(last).some((line) => line.includes(" NOOP ")));
+    console.log("AUTH CONTROL: " + authFailure);
+    await app(() => document.querySelector('[role="dialog"] button:has(.lucide-x)').click());
+    await waitFor(() => app(() => !document.querySelector('[role="dialog"]:has(#waft-account-email)')), "Close the rejected mailbox dialog");
+  }
+
+  mode("close-after-quit");
+  const closing = "close-after-quit@example.test";
+  await openCustom(closing);
+  await click("^添加邮箱$");
+  await waitFor(() => findAccount(closing), "AUTH success was lost when the server closed after QUIT");
+  console.log("CLEANUP: saved the account even though the server closed without a QUIT reply.");
+
 } finally {
   clearTimeout(watchdog);
   socket.close();

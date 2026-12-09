@@ -1,4 +1,4 @@
-name: Reproduce issue 68 with the public Waft 0.3.14 installer
+name: Verify the SMTP account setup regression against Waft 0.3.14
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]
+        os: [windows-2025]
     env:
       PYTHONIOENCODING: utf-8
     steps:
@@ -28,11 +28,6 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Observe the public 亿邮 endpoints without logging in
-        shell: pwsh
-        run: |
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List
-          python .github/scripts/qa-issue-68-fixture.py public
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
