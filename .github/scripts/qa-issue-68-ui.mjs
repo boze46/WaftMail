@@ -161,7 +161,7 @@ try {
   await openCustom(control);
   await click("^(测试收发连接|Test connections)");
   const success = await notice("^(收发验证均通过|Incoming and outgoing checks passed)");
-  assert.match(success, /localhost:465/);
+  assert.match(success, /localhost:\s*465/);
   console.log("CONTROL:", success);
   await click("^(添加邮箱|Add account)$");
   const saved = await waitFor(() => findAccount(control), "Save the healthy synthetic account");
@@ -174,7 +174,7 @@ try {
   const before = trace().length;
   await click("^(测试收发连接|Test connections)");
   const compatibility = await notice("^(收发验证均通过|Incoming and outgoing checks passed|IMAP 已通过，但|IMAP passed, but)");
-  assert.match(compatibility, /^(收发验证均通过|Incoming and outgoing checks passed).*localhost:465/);
+  assert.match(compatibility, /^(收发验证均通过|Incoming and outgoing checks passed).*localhost:\s*465/);
   await screenshot("noop-compatible");
   await click("^(添加邮箱|Add account)$");
   const account = await waitFor(() => findAccount(compatible), "Save account on a NOOP-rejecting server");
